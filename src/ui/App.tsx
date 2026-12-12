@@ -45,7 +45,12 @@ export function App(): React.JSX.Element {
       <div className="actions">
         {!connected && (
           <button type="button" className="primary" disabled={busy} onClick={() => void session.connect()}>
-            {busy ? 'En cours…' : 'Se connecter à la VMI'}
+            {busy ? 'En cours…' : snap.hasKnownDevice ? 'Reconnecter à la VMI' : 'Se connecter à la VMI'}
+          </button>
+        )}
+        {!connected && !busy && snap.hasKnownDevice && (
+          <button type="button" onClick={() => void session.connect({ reselect: true })}>
+            Choisir un autre appareil
           </button>
         )}
         {(connected || snap.status === 'error') && (

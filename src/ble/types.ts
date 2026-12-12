@@ -63,6 +63,8 @@ export interface SessionSnapshot {
   diagnostic: DiagnosticEntry[];
   connectedAt: number | null;
   statusDetail: string | null;
+  /** Appareil déjà sélectionné, réutilisable sans rouvrir le sélecteur. */
+  hasKnownDevice: boolean;
 }
 
 export const STATUS_LABELS: Record<SessionStatus, string> = {

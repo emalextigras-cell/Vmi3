@@ -99,7 +99,8 @@ function makeWorld(opts: {
     addEventListener(_t, l) { disconnectListeners.add(l); },
     removeEventListener(_t, l) { disconnectListeners.delete(l); },
   };
-  const bluetooth: BluetoothLike = { async requestDevice() { return device; } };
+  let requestDeviceCalls = 0;
+  const bluetooth: BluetoothLike = { async requestDevice() { requestDeviceCalls++; return device; } };
   let lockHeld = false;
   const locks: LockManagerLike = {
     async request(_name, _options, callback) {
@@ -115,10 +116,10 @@ function makeWorld(opts: {
       telemetryNotificationsMs: 30, commandNotificationsMs: 30, responseMs: 50,
       pollIntervalMs: 10_000, watchdogMs: 60_000, disconnectMs: 200,
       retryDelayMs: 10, retryLongDelayMs: 10, preNotificationDelayMs: 1, settleAfterConnectMs: 1,
-      postDisconnectCooldownMs: 0, stopNotificationsMs: 50,
+      postDisconnectCooldownMs: 20,
     },
   });
-  return { session, command, telemetry, device, order, fullDiscoveryCalls: () => fullDiscoveryCalls, isLockHeld: () => lockHeld };
+  return { session, command, telemetry, device, order, fullDiscoveryCalls: () => fullDiscoveryCalls, isLockHeld: () => lockHeld, requestDeviceCalls: () => requestDeviceCalls };
 }
 
 describe('VmiBleSession', () => {
@@ -178,23 +179,39 @@ describe('VmiBleSession', () => {
     expect(isLockHeld()).toBe(false);
   });
 
-  it('déconnexion puis reconnexion nominale, stopNotifications avant fermeture', async () => {
-    const { session, telemetry, command, isLockHeld } = makeWorld();
+  it('déconnexion directe sans stopNotifications, reconnexion sur appareil réutilisé après stabilisation', async () => {
+    const { session, telemetry, command, isLockHeld, requestDeviceCalls } = makeWorld();
     await session.connect();
     await sleep(20);
     expect(session.snapshot().status).toBe('connected');
+    expect(requestDeviceCalls()).toBe(1);
     await session.disconnect();
     expect(session.snapshot().status).toBe('idle');
-    expect(telemetry.stopCalls).toBe(1);
-    expect(command.stopCalls).toBe(1);
+    expect(telemetry.stopCalls).toBe(0); // simple gatt.disconnect(), comme Vmi2
+    expect(command.stopCalls).toBe(0);
+    expect(session.snapshot().hasKnownDevice).toBe(true);
     await sleep(0);
     expect(isLockHeld()).toBe(false);
+    const started = Date.now();
     await session.connect();
+    expect(Date.now() - started).toBeGreaterThanOrEqual(15); // délai de stabilisation respecté
     await sleep(20);
     expect(session.snapshot().status).toBe('connected');
     expect(session.snapshot().data.state?.volume).toBe(100);
+    expect(requestDeviceCalls()).toBe(1); // sélecteur non rouvert
+    expect(session.snapshot().diagnostic.some((d) => d.message.includes('appareil réutilisé'))).toBe(true);
     await session.disconnect();
     expect(session.snapshot().status).toBe('idle');
+  });
+
+  it('après échec complet, la prochaine connexion repasse par le sélecteur', async () => {
+    const { session, requestDeviceCalls } = makeWorld({ telemetryHangs: true });
+    await session.connect();
+    expect(session.snapshot().status).toBe('error');
+    expect(requestDeviceCalls()).toBe(1);
+    expect(session.snapshot().hasKnownDevice).toBe(false);
+    await session.connect();
+    expect(requestDeviceCalls()).toBe(2);
   });
 
   it('échec télémétrie puis succès commande d’abord à la tentative 2', async () => {

@@ -35,9 +35,8 @@ export const DEFAULT_TIMEOUTS = {
   preNotificationDelayMs: 3_000,
   /** Stabilisation longue après gatt.connect (dernière tentative). */
   settleAfterConnectMs: 15_000,
-  stopNotificationsMs: 2_000,
-  /** Stabilisation minimale après une déconnexion avant de reconnecter. */
-  postDisconnectCooldownMs: 2_000,
+  /** Stabilisation après déconnexion volontaire avant de réautoriser la connexion (cas réel : reconnexion à 1,2 s = échec systématique). */
+  postDisconnectCooldownMs: 5_000,
 };
 
 const LOCK_NAME = 'vmi3-ble-session';
@@ -144,9 +143,13 @@ export class VmiBleSession {
   private polling = false;
   private waiters = new Map<string, (n: VmiNotification) => void>();
   private disconnectWaiter: (() => void) | null = null;
-  private enabledNotifications: { name: string; char: BleCharacteristic }[] = [];
   private lastDisconnectedAt: number | null = null;
   private statusDetail: string | null = null;
+  /** Appareil connu, réutilisé pour reconnecter sans rouvrir le sélecteur. */
+  private knownDevice: BleDevice | null = null;
+  private listenerDevice: BleDevice | null = null;
+  /** Après un échec complet, la prochaine demande repasse par le sélecteur. */
+  private forceReselect = false;
 
   constructor(deps: SessionDeps = {}) {
     this.bluetooth = deps.bluetooth === null ? undefined : deps.bluetooth
@@ -168,13 +171,14 @@ export class VmiBleSession {
   snapshot(): SessionSnapshot {
     return {
       status: this.status,
-      deviceName: this.device?.name ?? null,
+      deviceName: this.device?.name ?? this.knownDevice?.name ?? null,
       degradedReasons: [...this.degradedReasons],
       lastError: this.lastError,
       data: { ...this.data },
       diagnostic: [...this.diagnostic],
       connectedAt: this.connectedAt,
       statusDetail: this.statusDetail,
+      hasKnownDevice: this.knownDevice !== null && !this.forceReselect,
     };
   }
 
@@ -206,8 +210,8 @@ export class VmiBleSession {
     }
   }
 
-  /** Connexion manuelle. Ne jamais appeler automatiquement. */
-  async connect(): Promise<void> {
+  /** Connexion manuelle. Ne jamais appeler automatiquement. `reselect` force le sélecteur. */
+  async connect(options: { reselect?: boolean } = {}): Promise<void> {
     if (this.status !== 'idle' && this.status !== 'error') {
       this.log('connect', `ignoré : état ${this.status}`);
       return;
@@ -232,21 +236,33 @@ export class VmiBleSession {
         this.fail('Une autre page VMI3 utilise déjà la liaison. Ferme ou déconnecte cette page avant de réessayer.');
         return;
       }
-      this.setStatus('selecting');
-      // Filtres ciblés (service commande OU nom VisionAir) plutôt que
-      // acceptAllDevices : autorisation et cache GATT limités à la VMI.
-      const device = await this.step('requestDevice', 120_000, () =>
-        this.bluetooth!.requestDevice({
-          filters: [{ services: [SERVICE_COMMAND] }, { namePrefix: 'VisionAir' }],
-          optionalServices: [SERVICE_COMMAND, SERVICE_TELEMETRY],
-        }));
-      if (gen !== this.generation) return;
-      this.device = device;
-      device.addEventListener('gattserverdisconnected', this.onGattDisconnected);
-      if (!device.gatt) throw new Error('Appareil sans serveur GATT.');
-
       await this.waitPostDisconnectCooldown(gen);
       if (gen !== this.generation) return;
+
+      let device: BleDevice;
+      if (this.knownDevice && !options.reselect && !this.forceReselect) {
+        device = this.knownDevice;
+        this.log('device', `appareil réutilisé (sans sélecteur) : ${device.name ?? device.id}`);
+      } else {
+        this.setStatus('selecting');
+        // Filtres ciblés (service commande OU nom VisionAir) plutôt que
+        // acceptAllDevices : autorisation et cache GATT limités à la VMI.
+        device = await this.step('requestDevice', 120_000, () =>
+          this.bluetooth!.requestDevice({
+            filters: [{ services: [SERVICE_COMMAND] }, { namePrefix: 'VisionAir' }],
+            optionalServices: [SERVICE_COMMAND, SERVICE_TELEMETRY],
+          }));
+        if (gen !== this.generation) return;
+        this.knownDevice = device;
+        this.forceReselect = false;
+      }
+      this.device = device;
+      if (this.listenerDevice !== device) {
+        this.listenerDevice?.removeEventListener('gattserverdisconnected', this.onGattDisconnected);
+        device.addEventListener('gattserverdisconnected', this.onGattDisconnected);
+        this.listenerDevice = device;
+      }
+      if (!device.gatt) throw new Error('Appareil sans serveur GATT.');
 
       const attempts = Math.max(1, this.timeouts.connectAttempts);
       for (let attempt = 1; attempt <= attempts; attempt++) {
@@ -269,6 +285,8 @@ export class VmiBleSession {
           if (gen !== this.generation) return;
           if (attempt === attempts) {
             await this.teardown(gen, true);
+            this.forceReselect = true;
+            this.log('device', 'prochaine connexion : retour au sélecteur d’appareil');
             this.statusDetail = null;
             this.fail(`Connexion impossible après ${attempts} tentatives (stratégies variées) : `
               + 'la VMI/Chrome refuse l’activation des notifications. Attends une minute '
@@ -381,8 +399,11 @@ export class VmiBleSession {
     if (this.lastDisconnectedAt === null) return;
     const remaining = this.timeouts.postDisconnectCooldownMs - (this.now() - this.lastDisconnectedAt);
     if (remaining <= 0) return;
+    this.statusDetail = `Attente de stabilisation… ${Math.ceil(remaining / 1000)} s`;
+    this.setStatus('retrying');
     this.log('connect.cooldown', `stabilisation après déconnexion : attente ${remaining} ms`);
     await sleep(remaining);
+    this.statusDetail = null;
     void gen;
   }
 
@@ -396,7 +417,6 @@ export class VmiBleSession {
     this.telemetryChar?.removeEventListener('characteristicvaluechanged', this.onNotification);
     this.commandChar = null;
     this.telemetryChar = null;
-    this.enabledNotifications = [];
     const confirmed = await this.disconnectGatt();
     this.lastDisconnectedAt = this.now();
     this.log('connect.abandon', confirmed ? 'liaison fermée, prêt à réessayer' : 'fermeture non confirmée, réessai quand même');
@@ -426,7 +446,6 @@ export class VmiBleSession {
     try {
       await withTimeout(char.startNotifications(), ms, stepName);
       this.log(stepName, 'ok', { durationMs: this.now() - started });
-      this.enabledNotifications = [...this.enabledNotifications, { name: stepName, char }];
     } catch (e) {
       if (e instanceof StepTimeout) {
         this.log(stepName, `pendante après ${ms} ms : tentative à abandonner`,
@@ -563,22 +582,9 @@ export class VmiBleSession {
 
   private async disconnectInternal(gen: number, error: string | null): Promise<void> {
     this.setStatus('disconnecting');
-    // Désactive proprement les notifications avant de fermer, pour aider
-    // la VMI à libérer son état CCCD avant une éventuelle reconnexion.
-    if (this.device?.gatt?.connected) {
-      for (const { name, char } of this.enabledNotifications) {
-        if (!char.stopNotifications) continue;
-        const started = this.now();
-        try {
-          await withTimeout(char.stopNotifications(), this.timeouts.stopNotificationsMs, `${name}.stop`);
-          this.log(`${name}.stop`, 'ok', { durationMs: this.now() - started });
-        } catch (e) {
-          this.log(`${name}.stop`, `échec ignoré : ${errorMessage(e)}`,
-            { durationMs: this.now() - started, errorName: errorName(e) });
-        }
-      }
-    }
-    this.enabledNotifications = [];
+    // Pas de stopNotifications() : simple gatt.disconnect() comme Vmi2
+    // (l’arrêt explicite est un suspect dans l’échec de reconnexion).
+    this.log('disconnect', 'fermeture directe sans stopNotifications (comme Vmi2)');
     const confirmed = await this.disconnectGatt();
     if (confirmed) this.lastDisconnectedAt = this.now();
     await this.teardown(gen, confirmed);
@@ -597,10 +603,9 @@ export class VmiBleSession {
     this.telemetryChar?.removeEventListener('characteristicvaluechanged', this.onNotification);
     this.commandChar = null;
     this.telemetryChar = null;
-    this.enabledNotifications = [];
     this.connectedAt = null;
     if (confirmed || !this.device?.gatt?.connected) {
-      this.device?.removeEventListener('gattserverdisconnected', this.onGattDisconnected);
+      // knownDevice et son écouteur sont conservés pour reconnecter sans sélecteur.
       this.device = null;
       if (this.releaseLock) { const release = this.releaseLock; this.releaseLock = null; release(); }
     }
