@@ -1,6 +1,10 @@
 import type { ProbesNotification, RoomNotification, StateNotification } from '../protocol/vmi';
 
 /** Sous-ensemble Web Bluetooth utilisé — injectable pour les tests. */
+export interface BleDescriptor {
+  uuid?: string;
+  readValue(): Promise<DataView>;
+}
 export interface BleCharacteristic {
   uuid?: string | undefined;
   properties?: {
@@ -10,6 +14,7 @@ export interface BleCharacteristic {
   startNotifications(): Promise<BleCharacteristic>;
   stopNotifications?(): Promise<BleCharacteristic>;
   readValue?(): Promise<DataView>;
+  getDescriptor?(uuid: string | number): Promise<BleDescriptor>;
   writeValueWithResponse?(value: BufferSource): Promise<void>;
   writeValueWithoutResponse?(value: BufferSource): Promise<void>;
   writeValue?(value: BufferSource): Promise<void>;
