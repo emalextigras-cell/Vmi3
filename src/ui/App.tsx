@@ -36,6 +36,7 @@ export function App(): React.JSX.Element {
         <div>
           <strong>{STATUS_LABELS[snap.status]}</strong>
           {snap.deviceName && <div className="muted">{snap.deviceName}</div>}
+          {snap.statusDetail && busy && <div className="muted">{snap.statusDetail}</div>}
           {snap.degradedReasons.map((r) => <div key={r} className="warning">{r}</div>)}
           {snap.lastError && snap.status === 'error' && <div className="error">{snap.lastError}</div>}
         </div>

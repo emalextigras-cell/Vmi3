@@ -29,6 +29,11 @@ export const DEFAULT_TIMEOUTS = {
   connectAttempts: 3,
   /** Délai avant réessai, multiplié par le numéro de tentative échouée. */
   retryDelayMs: 2_000,
+  /** Attente longue avant la dernière tentative (stabilisation VMI/Chrome). */
+  retryLongDelayMs: 12_000,
+  /** Stabilisation après découverte, avant activation (tentatives 2+). */
+  preNotificationDelayMs: 3_000,
+  readMs: 3_000,
   stopNotificationsMs: 2_000,
   /** Stabilisation minimale après une déconnexion avant de reconnecter. */
   postDisconnectCooldownMs: 2_000,
@@ -65,6 +70,32 @@ class NotificationTimeout extends Error {
     super(cause.message);
     this.name = 'TimeoutError';
   }
+}
+
+/** Échec réessayable dans la boucle bornée, avec une autre stratégie. */
+class RetryableAttempt extends Error {
+  constructor(readonly reason: string, cause: Error) {
+    super(cause.message);
+    this.name = cause.name;
+  }
+}
+
+interface AttemptStrategy {
+  name: string;
+  commandFirst: boolean;
+  fullDiscovery: boolean;
+  preNotificationDelay: boolean;
+  readBeforeNotify: boolean;
+}
+
+/**
+ * Stratégies variées par tentative (cas réel 2026-12-12 19:05 : répéter la
+ * même séquence a échoué 2 fois, puis cache GATT incohérent NotFoundError).
+ */
+function strategyFor(attempt: number): AttemptStrategy {
+  if (attempt <= 1) return { name: 'standard (télémétrie d’abord)', commandFirst: false, fullDiscovery: false, preNotificationDelay: false, readBeforeNotify: false };
+  if (attempt === 2) return { name: 'commande d’abord + stabilisation + lecture préalable', commandFirst: true, fullDiscovery: false, preNotificationDelay: true, readBeforeNotify: true };
+  return { name: 'découverte complète getPrimaryServices + lecture préalable', commandFirst: false, fullDiscovery: true, preNotificationDelay: true, readBeforeNotify: true };
 }
 
 const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
@@ -114,6 +145,7 @@ export class VmiBleSession {
   private disconnectWaiter: (() => void) | null = null;
   private enabledNotifications: { name: string; char: BleCharacteristic }[] = [];
   private lastDisconnectedAt: number | null = null;
+  private statusDetail: string | null = null;
 
   constructor(deps: SessionDeps = {}) {
     this.bluetooth = deps.bluetooth === null ? undefined : deps.bluetooth
@@ -141,6 +173,7 @@ export class VmiBleSession {
       data: { ...this.data },
       diagnostic: [...this.diagnostic],
       connectedAt: this.connectedAt,
+      statusDetail: this.statusDetail,
     };
   }
 
@@ -211,27 +244,34 @@ export class VmiBleSession {
 
       const attempts = Math.max(1, this.timeouts.connectAttempts);
       for (let attempt = 1; attempt <= attempts; attempt++) {
-        this.log('connect.attempt', `tentative ${attempt}/${attempts}`);
+        const strategy = strategyFor(attempt);
+        this.statusDetail = `Tentative ${attempt}/${attempts} — ${strategy.name}`;
+        this.log('connect.attempt', `tentative ${attempt}/${attempts} — stratégie : ${strategy.name}`);
         this.degradedReasons = [];
         try {
-          await this.setupAttempt(device);
+          await this.setupAttempt(device, strategy);
         } catch (e) {
           if (gen !== this.generation) return;
-          if (!(e instanceof NotificationTimeout)) throw e;
-          // Promesse pendante : la file GATT est bloquée, le polling ne
-          // passerait pas. On abandonne cette liaison et on réessaie.
+          if (!(e instanceof NotificationTimeout) && !(e instanceof RetryableAttempt)) throw e;
+          // Promesse pendante (file GATT bloquée) ou cache GATT incohérent :
+          // on abandonne cette liaison et on réessaie autrement.
+          const reason = e instanceof NotificationTimeout
+            ? `${e.stepName} pendante, file GATT bloquée` : e.reason;
           this.log('connect.attempt',
-            `tentative ${attempt}/${attempts} abandonnée : ${e.stepName} pendante, file GATT bloquée`);
+            `tentative ${attempt}/${attempts} abandonnée : ${reason}`);
           await this.abandonAttempt();
           if (gen !== this.generation) return;
           if (attempt === attempts) {
             await this.teardown(gen, true);
-            this.fail(`Activation des notifications impossible après ${attempts} tentatives : `
-              + 'la VMI ne répond pas à cette étape. Attends quelques secondes puis réessaie ; '
-              + 'si ça persiste, ferme VMI+ et les autres onglets VMI, puis reconnecte-toi.');
+            this.statusDetail = null;
+            this.fail(`Connexion impossible après ${attempts} tentatives (stratégies variées) : `
+              + 'la VMI/Chrome refuse l’activation des notifications. Attends une minute '
+              + 'pour laisser la VMI se stabiliser, ferme VMI+ et les autres onglets VMI, puis réessaie.');
             return;
           }
-          const delay = this.timeouts.retryDelayMs * attempt;
+          const delay = attempt >= 2 ? this.timeouts.retryLongDelayMs : this.timeouts.retryDelayMs;
+          this.statusDetail = `Échec tentative ${attempt}/${attempts} — attente de stabilisation `
+            + `${Math.round(delay / 1000)} s avant la tentative ${attempt + 1} (autre stratégie)…`;
           this.setStatus('retrying');
           this.log('connect.retry', `attente de stabilisation ${delay} ms avant tentative ${attempt + 1}/${attempts}`);
           await sleep(delay);
@@ -242,6 +282,7 @@ export class VmiBleSession {
         break;
       }
 
+      this.statusDetail = null;
       this.connectedAt = this.now();
       this.lastValidFrameAt = this.now();
       this.setStatus(this.degradedReasons.length > 0 ? 'degraded' : 'connected');
@@ -256,33 +297,62 @@ export class VmiBleSession {
     }
   }
 
-  /** Une tentative complète : GATT, découverte, notifications. */
-  private async setupAttempt(device: BleDevice): Promise<void> {
+  /** Une tentative complète : GATT, découverte, notifications (stratégie variée). */
+  private async setupAttempt(device: BleDevice, strategy: AttemptStrategy): Promise<void> {
     this.setStatus('connecting');
     const server = await this.step('gatt.connect', this.timeouts.gattConnectMs, () => device.gatt!.connect());
 
     this.setStatus('discovering');
-    const commandService = await this.step('service.command', this.timeouts.discoveryMs,
-      () => server.getPrimaryService(SERVICE_COMMAND));
-    this.commandChar = await this.step('characteristic.command', this.timeouts.discoveryMs,
-      () => commandService.getCharacteristic(CHAR_COMMAND));
-    const telemetryService = await this.step('service.telemetry', this.timeouts.discoveryMs,
-      () => server.getPrimaryService(SERVICE_TELEMETRY));
-    this.telemetryChar = await this.step('characteristic.telemetry', this.timeouts.discoveryMs,
-      () => telemetryService.getCharacteristic(CHAR_TELEMETRY));
+    try {
+      let commandService; let telemetryService;
+      if (strategy.fullDiscovery && server.getPrimaryServices) {
+        // Rafraîchit le cache GATT de Chrome après un NotFoundError.
+        const services = await this.step('discovery.full', this.timeouts.discoveryMs,
+          () => server.getPrimaryServices!());
+        this.log('discovery.full', `${services.length} service(s) : ${services.map((x) => x.uuid ?? '?').join(', ')}`);
+        commandService = services.find((x) => x.uuid?.toLowerCase() === SERVICE_COMMAND);
+        telemetryService = services.find((x) => x.uuid?.toLowerCase() === SERVICE_TELEMETRY);
+        if (!commandService || !telemetryService) {
+          throw Object.assign(new Error('Services VMI absents de la découverte complète.'), { name: 'NotFoundError' });
+        }
+      } else {
+        commandService = await this.step('service.command', this.timeouts.discoveryMs,
+          () => server.getPrimaryService(SERVICE_COMMAND));
+        telemetryService = await this.step('service.telemetry', this.timeouts.discoveryMs,
+          () => server.getPrimaryService(SERVICE_TELEMETRY));
+      }
+      this.commandChar = await this.step('characteristic.command', this.timeouts.discoveryMs,
+        () => commandService.getCharacteristic(CHAR_COMMAND));
+      this.telemetryChar = await this.step('characteristic.telemetry', this.timeouts.discoveryMs,
+        () => telemetryService.getCharacteristic(CHAR_TELEMETRY));
+    } catch (e) {
+      if (errorName(e) === 'NotFoundError') {
+        throw new RetryableAttempt(`cache GATT incohérent (${errorMessage(e)})`, e instanceof Error ? e : new Error(String(e)));
+      }
+      throw e;
+    }
 
     this.commandChar.addEventListener('characteristicvaluechanged', this.onNotification);
     this.telemetryChar.addEventListener('characteristicvaluechanged', this.onNotification);
 
+    if (strategy.preNotificationDelay && this.timeouts.preNotificationDelayMs > 0) {
+      this.log('notifications.stabilisation', `attente ${this.timeouts.preNotificationDelayMs} ms avant activation`);
+      await sleep(this.timeouts.preNotificationDelayMs);
+    }
+
     this.setStatus('enabling-notifications');
-    // Télémétrie d’abord (comme Vmi2). Rejet franc = dégradé viable ;
-    // timeout (promesse pendante) = NotificationTimeout, tentative abandonnée.
-    await this.enableNotifications(this.telemetryChar, 'notifications.telemetry',
+    const telemetry = () => this.enableNotifications(this.telemetryChar!, 'notifications.telemetry',
       this.timeouts.telemetryNotificationsMs,
-      'Notifications télémétrie indisponibles : données via polling commande uniquement.');
-    await this.enableNotifications(this.commandChar, 'notifications.command',
+      'Notifications télémétrie indisponibles : données via polling commande uniquement.',
+      strategy.readBeforeNotify);
+    const command = () => this.enableNotifications(this.commandChar!, 'notifications.command',
       this.timeouts.commandNotificationsMs,
-      'Notifications commande indisponibles : réponses possiblement absentes.');
+      'Notifications commande indisponibles : réponses possiblement absentes.',
+      strategy.readBeforeNotify);
+    // Rejet franc = dégradé viable ; timeout (promesse pendante) =
+    // NotificationTimeout, tentative abandonnée puis autre stratégie.
+    if (strategy.commandFirst) { await command(); await telemetry(); }
+    else { await telemetry(); await command(); }
   }
 
   private async waitPostDisconnectCooldown(gen: number): Promise<void> {
@@ -328,7 +398,23 @@ export class VmiBleSession {
 
   private async enableNotifications(
     char: BleCharacteristic, stepName: string, ms: number, degradedReason: string,
+    readBeforeNotify = false,
   ): Promise<void> {
+    if (readBeforeNotify && char.properties?.read && char.readValue) {
+      const readStarted = this.now();
+      this.log(`${stepName}.read`, 'lecture préalable (readValue)');
+      try {
+        await withTimeout(char.readValue(), this.timeouts.readMs, `${stepName}.read`);
+        this.log(`${stepName}.read`, 'ok', { durationMs: this.now() - readStarted });
+      } catch (e) {
+        if (e instanceof StepTimeout) {
+          // Lecture pendante = file GATT bloquée, comme les notifications.
+          throw new NotificationTimeout(`${stepName}.read`, e);
+        }
+        this.log(`${stepName}.read`, `échec ignoré : ${errorMessage(e)}`,
+          { durationMs: this.now() - readStarted, errorName: errorName(e) });
+      }
+    }
     const started = this.now();
     this.log(stepName, `début (notify=${String(char.properties?.notify === true)})`);
     try {
