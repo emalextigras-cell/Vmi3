@@ -3,7 +3,7 @@ import {
   commandFrame, decodeNotification, type VmiNotification,
 } from '../protocol/vmi';
 import type {
-  BleCharacteristic, BleDevice, BleValueEvent, BluetoothLike, DiagnosticEntry,
+  BleCharacteristic, BleDevice, BleService, BleValueEvent, BluetoothLike, DiagnosticEntry,
   LiveData, LockManagerLike, SessionSnapshot, SessionStatus,
 } from './types';
 
@@ -33,7 +33,8 @@ export const DEFAULT_TIMEOUTS = {
   retryLongDelayMs: 12_000,
   /** Stabilisation après découverte, avant activation (tentatives 2+). */
   preNotificationDelayMs: 3_000,
-  readMs: 3_000,
+  /** Stabilisation longue après gatt.connect (dernière tentative). */
+  settleAfterConnectMs: 15_000,
   stopNotificationsMs: 2_000,
   /** Stabilisation minimale après une déconnexion avant de reconnecter. */
   postDisconnectCooldownMs: 2_000,
@@ -85,7 +86,7 @@ interface AttemptStrategy {
   commandFirst: boolean;
   fullDiscovery: boolean;
   preNotificationDelay: boolean;
-  readBeforeNotify: boolean;
+  settleAfterConnect: boolean;
 }
 
 /**
@@ -93,9 +94,9 @@ interface AttemptStrategy {
  * même séquence a échoué 2 fois, puis cache GATT incohérent NotFoundError).
  */
 function strategyFor(attempt: number): AttemptStrategy {
-  if (attempt <= 1) return { name: 'standard (télémétrie d’abord)', commandFirst: false, fullDiscovery: false, preNotificationDelay: false, readBeforeNotify: false };
-  if (attempt === 2) return { name: 'commande d’abord + stabilisation + lecture préalable', commandFirst: true, fullDiscovery: false, preNotificationDelay: true, readBeforeNotify: true };
-  return { name: 'découverte complète getPrimaryServices + lecture préalable', commandFirst: false, fullDiscovery: true, preNotificationDelay: true, readBeforeNotify: true };
+  if (attempt <= 1) return { name: 'standard (télémétrie d’abord)', commandFirst: false, fullDiscovery: false, preNotificationDelay: false, settleAfterConnect: false };
+  if (attempt === 2) return { name: 'commande d’abord + stabilisation', commandFirst: true, fullDiscovery: false, preNotificationDelay: true, settleAfterConnect: false };
+  return { name: 'stabilisation longue après connexion + découverte complète', commandFirst: false, fullDiscovery: true, preNotificationDelay: true, settleAfterConnect: true };
 }
 
 const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
@@ -232,8 +233,13 @@ export class VmiBleSession {
         return;
       }
       this.setStatus('selecting');
+      // Filtres ciblés (service commande OU nom VisionAir) plutôt que
+      // acceptAllDevices : autorisation et cache GATT limités à la VMI.
       const device = await this.step('requestDevice', 120_000, () =>
-        this.bluetooth!.requestDevice({ acceptAllDevices: true, optionalServices: [SERVICE_COMMAND, SERVICE_TELEMETRY] }));
+        this.bluetooth!.requestDevice({
+          filters: [{ services: [SERVICE_COMMAND] }, { namePrefix: 'VisionAir' }],
+          optionalServices: [SERVICE_COMMAND, SERVICE_TELEMETRY],
+        }));
       if (gen !== this.generation) return;
       this.device = device;
       device.addEventListener('gattserverdisconnected', this.onGattDisconnected);
@@ -302,9 +308,16 @@ export class VmiBleSession {
     this.setStatus('connecting');
     const server = await this.step('gatt.connect', this.timeouts.gattConnectMs, () => device.gatt!.connect());
 
+    if (strategy.settleAfterConnect && this.timeouts.settleAfterConnectMs > 0) {
+      // Laisse retomber les notifications spontanées éventuelles de la VMI
+      // avant toute opération sur caractéristique (file GATT Chrome).
+      this.log('connect.settle', `stabilisation ${this.timeouts.settleAfterConnectMs} ms après connexion, avant découverte`);
+      await sleep(this.timeouts.settleAfterConnectMs);
+    }
+
     this.setStatus('discovering');
     try {
-      let commandService; let telemetryService;
+      let commandService: BleService | null | undefined; let telemetryService: BleService | null | undefined;
       if (strategy.fullDiscovery && server.getPrimaryServices) {
         // Rafraîchit le cache GATT de Chrome après un NotFoundError.
         const services = await this.step('discovery.full', this.timeouts.discoveryMs,
@@ -316,15 +329,24 @@ export class VmiBleSession {
           throw Object.assign(new Error('Services VMI absents de la découverte complète.'), { name: 'NotFoundError' });
         }
       } else {
+        // Ordre entrelacé service→caractéristique, celui de la session
+        // réussie du 2026-12-12 18:55 et de Vmi2.
         commandService = await this.step('service.command', this.timeouts.discoveryMs,
           () => server.getPrimaryService(SERVICE_COMMAND));
+        this.commandChar = await this.step('characteristic.command', this.timeouts.discoveryMs,
+          () => commandService!.getCharacteristic(CHAR_COMMAND));
         telemetryService = await this.step('service.telemetry', this.timeouts.discoveryMs,
           () => server.getPrimaryService(SERVICE_TELEMETRY));
+        this.telemetryChar = await this.step('characteristic.telemetry', this.timeouts.discoveryMs,
+          () => telemetryService!.getCharacteristic(CHAR_TELEMETRY));
+        commandService = null; telemetryService = null;
       }
-      this.commandChar = await this.step('characteristic.command', this.timeouts.discoveryMs,
-        () => commandService.getCharacteristic(CHAR_COMMAND));
-      this.telemetryChar = await this.step('characteristic.telemetry', this.timeouts.discoveryMs,
-        () => telemetryService.getCharacteristic(CHAR_TELEMETRY));
+      if (commandService && telemetryService) {
+        this.commandChar = await this.step('characteristic.command', this.timeouts.discoveryMs,
+          () => commandService!.getCharacteristic(CHAR_COMMAND));
+        this.telemetryChar = await this.step('characteristic.telemetry', this.timeouts.discoveryMs,
+          () => telemetryService!.getCharacteristic(CHAR_TELEMETRY));
+      }
     } catch (e) {
       if (errorName(e) === 'NotFoundError') {
         throw new RetryableAttempt(`cache GATT incohérent (${errorMessage(e)})`, e instanceof Error ? e : new Error(String(e)));
@@ -332,8 +354,8 @@ export class VmiBleSession {
       throw e;
     }
 
-    this.commandChar.addEventListener('characteristicvaluechanged', this.onNotification);
-    this.telemetryChar.addEventListener('characteristicvaluechanged', this.onNotification);
+    this.commandChar!.addEventListener('characteristicvaluechanged', this.onNotification);
+    this.telemetryChar!.addEventListener('characteristicvaluechanged', this.onNotification);
 
     if (strategy.preNotificationDelay && this.timeouts.preNotificationDelayMs > 0) {
       this.log('notifications.stabilisation', `attente ${this.timeouts.preNotificationDelayMs} ms avant activation`);
@@ -344,11 +366,11 @@ export class VmiBleSession {
     const telemetry = () => this.enableNotifications(this.telemetryChar!, 'notifications.telemetry',
       this.timeouts.telemetryNotificationsMs,
       'Notifications télémétrie indisponibles : données via polling commande uniquement.',
-      strategy.readBeforeNotify);
+      );
     const command = () => this.enableNotifications(this.commandChar!, 'notifications.command',
       this.timeouts.commandNotificationsMs,
       'Notifications commande indisponibles : réponses possiblement absentes.',
-      strategy.readBeforeNotify);
+      );
     // Rejet franc = dégradé viable ; timeout (promesse pendante) =
     // NotificationTimeout, tentative abandonnée puis autre stratégie.
     if (strategy.commandFirst) { await command(); await telemetry(); }
@@ -398,23 +420,7 @@ export class VmiBleSession {
 
   private async enableNotifications(
     char: BleCharacteristic, stepName: string, ms: number, degradedReason: string,
-    readBeforeNotify = false,
   ): Promise<void> {
-    if (readBeforeNotify && char.properties?.read && char.readValue) {
-      const readStarted = this.now();
-      this.log(`${stepName}.read`, 'lecture préalable (readValue)');
-      try {
-        await withTimeout(char.readValue(), this.timeouts.readMs, `${stepName}.read`);
-        this.log(`${stepName}.read`, 'ok', { durationMs: this.now() - readStarted });
-      } catch (e) {
-        if (e instanceof StepTimeout) {
-          // Lecture pendante = file GATT bloquée, comme les notifications.
-          throw new NotificationTimeout(`${stepName}.read`, e);
-        }
-        this.log(`${stepName}.read`, `échec ignoré : ${errorMessage(e)}`,
-          { durationMs: this.now() - readStarted, errorName: errorName(e) });
-      }
-    }
     const started = this.now();
     this.log(stepName, `début (notify=${String(char.properties?.notify === true)})`);
     try {

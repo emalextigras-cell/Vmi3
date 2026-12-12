@@ -114,7 +114,7 @@ function makeWorld(opts: {
     timeouts: {
       telemetryNotificationsMs: 30, commandNotificationsMs: 30, responseMs: 50,
       pollIntervalMs: 10_000, watchdogMs: 60_000, disconnectMs: 200,
-      retryDelayMs: 10, retryLongDelayMs: 10, preNotificationDelayMs: 1, readMs: 50,
+      retryDelayMs: 10, retryLongDelayMs: 10, preNotificationDelayMs: 1, settleAfterConnectMs: 1,
       postDisconnectCooldownMs: 0, stopNotificationsMs: 50,
     },
   });
@@ -204,7 +204,7 @@ describe('VmiBleSession', () => {
     expect(session.snapshot().status).toBe('connected');
     // Tentative 1 : telemetry (pendante). Tentative 2 : command puis telemetry.
     expect(order).toEqual(['telemetry', 'command', 'telemetry']);
-    expect(command.readCalls).toBeGreaterThan(0);
+    expect(command.readCalls).toBe(0); // plus de readValue préalable (il pend aussi)
     expect(session.snapshot().diagnostic.some((d) => d.message.includes('commande d’abord'))).toBe(true);
     await session.disconnect();
   });
