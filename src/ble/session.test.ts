@@ -8,9 +8,22 @@ class FakeChar implements BleCharacteristic {
   properties = { notify: true, indicate: false };
   listeners = new Set<(e: BleValueEvent) => void>();
   writes: Uint8Array[] = [];
-  constructor(private opts: { hangNotifications?: boolean; onWrite?: (f: Uint8Array) => void } = {}) {}
+  startCalls = 0;
+  stopCalls = 0;
+  constructor(private opts: {
+    hangNotifications?: boolean; hangTimes?: number; rejectNotifications?: boolean;
+    onWrite?: (f: Uint8Array) => void;
+  } = {}) {}
   async startNotifications(): Promise<BleCharacteristic> {
-    if (this.opts.hangNotifications) return new Promise(() => { /* bloque comme sur le terrain */ });
+    this.startCalls++;
+    if (this.opts.rejectNotifications) throw new Error('notifications refusées');
+    if (this.opts.hangNotifications || this.startCalls <= (this.opts.hangTimes ?? 0)) {
+      return new Promise(() => { /* pendante comme sur le terrain */ });
+    }
+    return this;
+  }
+  async stopNotifications(): Promise<BleCharacteristic> {
+    this.stopCalls++;
     return this;
   }
   async writeValueWithResponse(value: BufferSource): Promise<void> {
@@ -39,8 +52,15 @@ function stateFrame(): Uint8Array {
   return bytes;
 }
 
-function makeWorld(opts: { telemetryHangs?: boolean; lockAvailable?: boolean; withLocks?: boolean } = {}) {
-  const telemetry = new FakeChar({ hangNotifications: opts.telemetryHangs ?? false });
+function makeWorld(opts: {
+  telemetryHangs?: boolean; telemetryHangTimes?: number; telemetryRejects?: boolean;
+  lockAvailable?: boolean; withLocks?: boolean;
+} = {}) {
+  const telemetry = new FakeChar({
+    hangNotifications: opts.telemetryHangs ?? false,
+    hangTimes: opts.telemetryHangTimes ?? 0,
+    rejectNotifications: opts.telemetryRejects ?? false,
+  });
   const command = new FakeChar({
     onWrite: (frame) => { if (frame[5] === 3) queueMicrotask(() => command.emit(stateFrame())); },
   });
@@ -76,6 +96,7 @@ function makeWorld(opts: { telemetryHangs?: boolean; lockAvailable?: boolean; wi
     timeouts: {
       telemetryNotificationsMs: 30, commandNotificationsMs: 30, responseMs: 50,
       pollIntervalMs: 10_000, watchdogMs: 60_000, disconnectMs: 200,
+      retryDelayMs: 10, postDisconnectCooldownMs: 0, stopNotificationsMs: 50,
     },
   });
   return { session, command, telemetry, device, isLockHeld: () => lockHeld };
@@ -96,15 +117,63 @@ describe('VmiBleSession', () => {
     expect(isLockHeld()).toBe(false);
   });
 
-  it('télémétrie bloquée -> mode dégradé, session vivante (cas réel Vmi2)', async () => {
-    const { session } = makeWorld({ telemetryHangs: true });
+  it('télémétrie rejetée franchement -> mode dégradé viable, polling OK', async () => {
+    const { session } = makeWorld({ telemetryRejects: true });
     await session.connect();
     await sleep(20);
     const snap = session.snapshot();
     expect(snap.status).toBe('degraded');
     expect(snap.degradedReasons.join(' ')).toContain('télémétrie');
-    expect(snap.data.state?.volume).toBe(100); // polling commande fonctionne
+    expect(snap.data.state?.volume).toBe(100); // file GATT libre, polling fonctionne
+    await session.disconnect();
+    expect(session.snapshot().status).toBe('idle');
+  });
+
+  it('notifications pendantes à la 1re tentative puis OK à la 2e -> connecté (cas réel 2026-12-12)', async () => {
+    const { session, telemetry, isLockHeld } = makeWorld({ telemetryHangTimes: 1 });
+    await session.connect();
+    await sleep(20);
+    const snap = session.snapshot();
+    expect(snap.status).toBe('connected');
+    expect(snap.degradedReasons).toEqual([]);
+    expect(telemetry.startCalls).toBe(2);
+    expect(snap.data.state?.volume).toBe(100);
+    expect(isLockHeld()).toBe(true);
+    expect(snap.diagnostic.some((d) => d.step === 'connect.attempt' && d.message.includes('tentative 2/3'))).toBe(true);
     expect(snap.diagnostic.some((d) => d.step === 'notifications.telemetry' && d.errorName === 'TimeoutError')).toBe(true);
+    await session.disconnect();
+    expect(session.snapshot().status).toBe('idle');
+  });
+
+  it('notifications toujours pendantes -> erreur bornée, verrou libéré, pas de dégradé fantôme', async () => {
+    const { session, telemetry, device, isLockHeld } = makeWorld({ telemetryHangs: true });
+    await session.connect();
+    const snap = session.snapshot();
+    expect(snap.status).toBe('error');
+    expect(snap.lastError).toContain('3 tentatives');
+    expect(snap.lastError).toContain('Attends quelques secondes');
+    expect(snap.degradedReasons).toEqual([]);
+    expect(telemetry.startCalls).toBe(3);
+    expect(device.gatt?.connected).toBe(false);
+    await sleep(0);
+    expect(isLockHeld()).toBe(false);
+  });
+
+  it('déconnexion puis reconnexion nominale, stopNotifications avant fermeture', async () => {
+    const { session, telemetry, command, isLockHeld } = makeWorld();
+    await session.connect();
+    await sleep(20);
+    expect(session.snapshot().status).toBe('connected');
+    await session.disconnect();
+    expect(session.snapshot().status).toBe('idle');
+    expect(telemetry.stopCalls).toBe(1);
+    expect(command.stopCalls).toBe(1);
+    await sleep(0);
+    expect(isLockHeld()).toBe(false);
+    await session.connect();
+    await sleep(20);
+    expect(session.snapshot().status).toBe('connected');
+    expect(session.snapshot().data.state?.volume).toBe(100);
     await session.disconnect();
     expect(session.snapshot().status).toBe('idle');
   });

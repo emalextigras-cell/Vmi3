@@ -25,6 +25,13 @@ export const DEFAULT_TIMEOUTS = {
   disconnectMs: 5_000,
   pollIntervalMs: 12_000,
   watchdogMs: 35_000,
+  /** Tentatives totales de connexion (même appareil, sans rouvrir le sélecteur). */
+  connectAttempts: 3,
+  /** Délai avant réessai, multiplié par le numéro de tentative échouée. */
+  retryDelayMs: 2_000,
+  stopNotificationsMs: 2_000,
+  /** Stabilisation minimale après une déconnexion avant de reconnecter. */
+  postDisconnectCooldownMs: 2_000,
 };
 
 const LOCK_NAME = 'vmi3-ble-session';
@@ -47,6 +54,21 @@ function withTimeout<T>(promise: Promise<T>, ms: number, step: string): Promise<
   });
 }
 
+/**
+ * Activation de notifications restée pendante (timeout) : la promesse
+ * startNotifications() non résolue bloque la file GATT de Chrome, donc
+ * aucune écriture/polling ne passera sur cette liaison. La tentative doit
+ * être abandonnée (déconnexion) puis réessayée, pas dégradée.
+ */
+class NotificationTimeout extends Error {
+  constructor(readonly stepName: string, cause: Error) {
+    super(cause.message);
+    this.name = 'TimeoutError';
+  }
+}
+
+const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
+
 const errorName = (e: unknown): string => (e instanceof Error ? e.name : 'Error');
 const errorMessage = (e: unknown): string => (e instanceof Error ? e.message : String(e));
 
@@ -58,8 +80,12 @@ const errorMessage = (e: unknown): string => (e instanceof Error ? e.message : S
  * - connexion manuelle uniquement, aucune reconnexion automatique ;
  * - verrou Web Locks inter-onglets fail-closed (absent/refusé = pas de connexion) ;
  * - timeout court par étape ;
- * - notifications télémétrie ET commande optionnelles : un blocage passe en
- *   mode dégradé explicite au lieu de tuer la session ;
+ * - activation de notifications rejetée franchement : mode dégradé explicite
+ *   (la file GATT n’est pas bloquée) ; activation pendante (timeout, cas réel
+ *   du 2026-12-12 à la reconnexion) : la promesse pendante bloque la file
+ *   GATT de Chrome, donc abandon de la tentative, déconnexion, attente
+ *   croissante et réessai borné au même appareil sans rouvrir le sélecteur —
+ *   jamais de fausse session dégradée sans données ;
  * - déconnexion confirmée avant libération du verrou ;
  * - watchdog seulement quand des données sont attendues (polling actif).
  */
@@ -86,6 +112,8 @@ export class VmiBleSession {
   private polling = false;
   private waiters = new Map<string, (n: VmiNotification) => void>();
   private disconnectWaiter: (() => void) | null = null;
+  private enabledNotifications: { name: string; char: BleCharacteristic }[] = [];
+  private lastDisconnectedAt: number | null = null;
 
   constructor(deps: SessionDeps = {}) {
     this.bluetooth = deps.bluetooth === null ? undefined : deps.bluetooth
@@ -178,34 +206,41 @@ export class VmiBleSession {
       device.addEventListener('gattserverdisconnected', this.onGattDisconnected);
       if (!device.gatt) throw new Error('Appareil sans serveur GATT.');
 
-      this.setStatus('connecting');
-      const server = await this.step('gatt.connect', this.timeouts.gattConnectMs, () => device.gatt!.connect());
+      await this.waitPostDisconnectCooldown(gen);
       if (gen !== this.generation) return;
 
-      this.setStatus('discovering');
-      const commandService = await this.step('service.command', this.timeouts.discoveryMs,
-        () => server.getPrimaryService(SERVICE_COMMAND));
-      this.commandChar = await this.step('characteristic.command', this.timeouts.discoveryMs,
-        () => commandService.getCharacteristic(CHAR_COMMAND));
-      const telemetryService = await this.step('service.telemetry', this.timeouts.discoveryMs,
-        () => server.getPrimaryService(SERVICE_TELEMETRY));
-      this.telemetryChar = await this.step('characteristic.telemetry', this.timeouts.discoveryMs,
-        () => telemetryService.getCharacteristic(CHAR_TELEMETRY));
-      if (gen !== this.generation) return;
-
-      this.commandChar.addEventListener('characteristicvaluechanged', this.onNotification);
-      this.telemetryChar.addEventListener('characteristicvaluechanged', this.onNotification);
-
-      this.setStatus('enabling-notifications');
-      // Télémétrie d’abord (comme Vmi2) mais OPTIONNELLE : c’est l’étape qui
-      // bloquait 28 s sur le terrain. Un échec dégrade, ne tue pas la session.
-      await this.enableNotifications(this.telemetryChar, 'notifications.telemetry',
-        this.timeouts.telemetryNotificationsMs,
-        'Notifications télémétrie indisponibles : données via polling commande uniquement.');
-      await this.enableNotifications(this.commandChar, 'notifications.command',
-        this.timeouts.commandNotificationsMs,
-        'Notifications commande indisponibles : réponses possiblement absentes.');
-      if (gen !== this.generation) return;
+      const attempts = Math.max(1, this.timeouts.connectAttempts);
+      for (let attempt = 1; attempt <= attempts; attempt++) {
+        this.log('connect.attempt', `tentative ${attempt}/${attempts}`);
+        this.degradedReasons = [];
+        try {
+          await this.setupAttempt(device);
+        } catch (e) {
+          if (gen !== this.generation) return;
+          if (!(e instanceof NotificationTimeout)) throw e;
+          // Promesse pendante : la file GATT est bloquée, le polling ne
+          // passerait pas. On abandonne cette liaison et on réessaie.
+          this.log('connect.attempt',
+            `tentative ${attempt}/${attempts} abandonnée : ${e.stepName} pendante, file GATT bloquée`);
+          await this.abandonAttempt();
+          if (gen !== this.generation) return;
+          if (attempt === attempts) {
+            await this.teardown(gen, true);
+            this.fail(`Activation des notifications impossible après ${attempts} tentatives : `
+              + 'la VMI ne répond pas à cette étape. Attends quelques secondes puis réessaie ; '
+              + 'si ça persiste, ferme VMI+ et les autres onglets VMI, puis reconnecte-toi.');
+            return;
+          }
+          const delay = this.timeouts.retryDelayMs * attempt;
+          this.setStatus('retrying');
+          this.log('connect.retry', `attente de stabilisation ${delay} ms avant tentative ${attempt + 1}/${attempts}`);
+          await sleep(delay);
+          if (gen !== this.generation) return;
+          continue;
+        }
+        if (gen !== this.generation) return;
+        break;
+      }
 
       this.connectedAt = this.now();
       this.lastValidFrameAt = this.now();
@@ -221,6 +256,76 @@ export class VmiBleSession {
     }
   }
 
+  /** Une tentative complète : GATT, découverte, notifications. */
+  private async setupAttempt(device: BleDevice): Promise<void> {
+    this.setStatus('connecting');
+    const server = await this.step('gatt.connect', this.timeouts.gattConnectMs, () => device.gatt!.connect());
+
+    this.setStatus('discovering');
+    const commandService = await this.step('service.command', this.timeouts.discoveryMs,
+      () => server.getPrimaryService(SERVICE_COMMAND));
+    this.commandChar = await this.step('characteristic.command', this.timeouts.discoveryMs,
+      () => commandService.getCharacteristic(CHAR_COMMAND));
+    const telemetryService = await this.step('service.telemetry', this.timeouts.discoveryMs,
+      () => server.getPrimaryService(SERVICE_TELEMETRY));
+    this.telemetryChar = await this.step('characteristic.telemetry', this.timeouts.discoveryMs,
+      () => telemetryService.getCharacteristic(CHAR_TELEMETRY));
+
+    this.commandChar.addEventListener('characteristicvaluechanged', this.onNotification);
+    this.telemetryChar.addEventListener('characteristicvaluechanged', this.onNotification);
+
+    this.setStatus('enabling-notifications');
+    // Télémétrie d’abord (comme Vmi2). Rejet franc = dégradé viable ;
+    // timeout (promesse pendante) = NotificationTimeout, tentative abandonnée.
+    await this.enableNotifications(this.telemetryChar, 'notifications.telemetry',
+      this.timeouts.telemetryNotificationsMs,
+      'Notifications télémétrie indisponibles : données via polling commande uniquement.');
+    await this.enableNotifications(this.commandChar, 'notifications.command',
+      this.timeouts.commandNotificationsMs,
+      'Notifications commande indisponibles : réponses possiblement absentes.');
+  }
+
+  private async waitPostDisconnectCooldown(gen: number): Promise<void> {
+    if (this.lastDisconnectedAt === null) return;
+    const remaining = this.timeouts.postDisconnectCooldownMs - (this.now() - this.lastDisconnectedAt);
+    if (remaining <= 0) return;
+    this.log('connect.cooldown', `stabilisation après déconnexion : attente ${remaining} ms`);
+    await sleep(remaining);
+    void gen;
+  }
+
+  /**
+   * Abandonne la tentative en cours : déconnexion GATT (confirmée ou timeout),
+   * nettoyage des caractéristiques, mais appareil et verrou conservés pour
+   * réessayer sans rouvrir le sélecteur.
+   */
+  private async abandonAttempt(): Promise<void> {
+    this.commandChar?.removeEventListener('characteristicvaluechanged', this.onNotification);
+    this.telemetryChar?.removeEventListener('characteristicvaluechanged', this.onNotification);
+    this.commandChar = null;
+    this.telemetryChar = null;
+    this.enabledNotifications = [];
+    const confirmed = await this.disconnectGatt();
+    this.lastDisconnectedAt = this.now();
+    this.log('connect.abandon', confirmed ? 'liaison fermée, prêt à réessayer' : 'fermeture non confirmée, réessai quand même');
+  }
+
+  /** Ferme le GATT et attend la confirmation (événement ou état), borné. */
+  private async disconnectGatt(): Promise<boolean> {
+    const device = this.device;
+    if (!device?.gatt?.connected) return true;
+    const started = this.now();
+    const confirmed = await new Promise<boolean>((resolve) => {
+      const timer = setTimeout(() => { this.disconnectWaiter = null; resolve(!device.gatt?.connected); },
+        this.timeouts.disconnectMs);
+      this.disconnectWaiter = () => { clearTimeout(timer); resolve(true); };
+      try { device.gatt?.disconnect(); } catch { /* confirmation par état */ }
+      if (!device.gatt?.connected) { clearTimeout(timer); this.disconnectWaiter = null; resolve(true); }
+    });
+    this.log('disconnect', confirmed ? 'confirmée' : 'NON confirmée', { durationMs: this.now() - started });
+    return confirmed;
+  }
+
   private async enableNotifications(
     char: BleCharacteristic, stepName: string, ms: number, degradedReason: string,
   ): Promise<void> {
@@ -229,7 +334,15 @@ export class VmiBleSession {
     try {
       await withTimeout(char.startNotifications(), ms, stepName);
       this.log(stepName, 'ok', { durationMs: this.now() - started });
+      this.enabledNotifications = [...this.enabledNotifications, { name: stepName, char }];
     } catch (e) {
+      if (e instanceof StepTimeout) {
+        this.log(stepName, `pendante après ${ms} ms : tentative à abandonner`,
+          { durationMs: this.now() - started, errorName: errorName(e) });
+        throw new NotificationTimeout(stepName, e);
+      }
+      // Rejet franc : la promesse est résolue, la file GATT reste libre,
+      // le mode dégradé par polling est réellement viable.
       this.log(stepName, `dégradé : ${errorMessage(e)}`,
         { durationMs: this.now() - started, errorName: errorName(e) });
       this.degradedReasons = [...this.degradedReasons, degradedReason];
@@ -289,6 +402,7 @@ export class VmiBleSession {
     }
     if (this.status === 'connected' || this.status === 'degraded') {
       // Perte de liaison : aucune reconnexion automatique.
+      this.lastDisconnectedAt = this.now();
       const gen = ++this.generation;
       void this.teardown(gen, true).then(() => {
         this.fail('Liaison Bluetooth perdue. Reconnexion manuelle requise.');
@@ -357,19 +471,24 @@ export class VmiBleSession {
 
   private async disconnectInternal(gen: number, error: string | null): Promise<void> {
     this.setStatus('disconnecting');
-    const device = this.device;
-    let confirmed = !device?.gatt?.connected;
-    if (device?.gatt?.connected) {
-      const started = this.now();
-      confirmed = await new Promise<boolean>((resolve) => {
-        const timer = setTimeout(() => { this.disconnectWaiter = null; resolve(!device.gatt?.connected); },
-          this.timeouts.disconnectMs);
-        this.disconnectWaiter = () => { clearTimeout(timer); resolve(true); };
-        try { device.gatt?.disconnect(); } catch { /* confirmation par état */ }
-        if (!device.gatt?.connected) { clearTimeout(timer); this.disconnectWaiter = null; resolve(true); }
-      });
-      this.log('disconnect', confirmed ? 'confirmée' : 'NON confirmée', { durationMs: this.now() - started });
+    // Désactive proprement les notifications avant de fermer, pour aider
+    // la VMI à libérer son état CCCD avant une éventuelle reconnexion.
+    if (this.device?.gatt?.connected) {
+      for (const { name, char } of this.enabledNotifications) {
+        if (!char.stopNotifications) continue;
+        const started = this.now();
+        try {
+          await withTimeout(char.stopNotifications(), this.timeouts.stopNotificationsMs, `${name}.stop`);
+          this.log(`${name}.stop`, 'ok', { durationMs: this.now() - started });
+        } catch (e) {
+          this.log(`${name}.stop`, `échec ignoré : ${errorMessage(e)}`,
+            { durationMs: this.now() - started, errorName: errorName(e) });
+        }
+      }
     }
+    this.enabledNotifications = [];
+    const confirmed = await this.disconnectGatt();
+    if (confirmed) this.lastDisconnectedAt = this.now();
     await this.teardown(gen, confirmed);
     if (error) this.fail(error);
     else if (!confirmed) this.fail('Déconnexion GATT non confirmée : verrou conservé, réessaie la déconnexion.');
@@ -386,6 +505,7 @@ export class VmiBleSession {
     this.telemetryChar?.removeEventListener('characteristicvaluechanged', this.onNotification);
     this.commandChar = null;
     this.telemetryChar = null;
+    this.enabledNotifications = [];
     this.connectedAt = null;
     if (confirmed || !this.device?.gatt?.connected) {
       this.device?.removeEventListener('gattserverdisconnected', this.onGattDisconnected);
