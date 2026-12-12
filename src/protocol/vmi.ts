@@ -1,0 +1,134 @@
+/**
+ * Protocole Bluetooth VMI (Purevent) — constantes et décodage validés dans Vmi2.
+ * Aucune dépendance navigateur ni React : fonctions pures, testables.
+ */
+export const SERVICE_COMMAND = '0003cbbb-0000-1000-8000-00805f9b0131';
+export const CHAR_COMMAND = '0003cbb1-0000-1000-8000-00805f9b0131';
+export const SERVICE_TELEMETRY = '0003cab5-0000-1000-8000-00805f9b0131';
+export const CHAR_TELEMETRY = '0003caa2-0000-1000-8000-00805f9b0131';
+
+/** Registres de lecture utilisés par le polling Vmi2 (valeur 0). */
+export const POLL_REGISTERS = [
+  { register: 3, kind: 'state' },
+  { register: 6, kind: 'room' },
+  { register: 7, kind: 'probes' },
+] as const;
+
+export function crc(data: Iterable<number>): number {
+  let c = 0;
+  for (const b of data) {
+    c ^= b;
+    for (let i = 0; i < 8; i++) c = c & 0x80 ? ((c << 1) ^ 1) & 255 : (c << 1) & 255;
+  }
+  return c ^ 0x13;
+}
+
+function assertByte(name: string, value: number): void {
+  if (!Number.isInteger(value) || value < 0 || value > 255) {
+    throw new RangeError(`${name} doit être un entier compris entre 0 et 255.`);
+  }
+}
+
+export function commandFrame(register: number, value: number): Uint8Array<ArrayBuffer> {
+  assertByte('register', register);
+  assertByte('value', value);
+  const d = [0xa5, 0xb6, 0x10, 0x06, 0x05, register, 0, 0, 0, value];
+  return new Uint8Array([...d, crc(d)]);
+}
+
+export function timeFrame(d: Date): Uint8Array<ArrayBuffer> {
+  const b = [0xa5, 0xb6, 0x1a, 0x06, 0x06, d.getFullYear() % 100, d.getMonth() + 1,
+    d.getDate(), d.getHours(), d.getMinutes(), d.getSeconds()];
+  return new Uint8Array([...b, crc(b)]);
+}
+
+export const toHex = (a: ArrayLike<number>): string =>
+  Array.from(a, (x) => x.toString(16).padStart(2, '0')).join('');
+
+export type VmiNotification =
+  | { kind: 'invalid'; type: number; length: number; reason: 'truncated' | 'length' | 'checksum' }
+  | { kind: 'history'; valid: boolean; length: number }
+  | { kind: 'history-count'; count: number; length: number }
+  | { kind: 'ack'; length: number }
+  | {
+      kind: 'state'; filter: number; days: number; volume: number; maxTemperature: number;
+      rawSpeed: number; boost: boolean; holiday: boolean; vacationDays: number;
+      surventilation: boolean; preheatSetpoint: number; summerLimit: number;
+      fixedAirflow: boolean; renewal: number; airChangesPerHour: number;
+      airflowM3h: number; preheatOn: boolean; rawFrame: number[];
+    }
+  | { kind: 'room'; temperature: number; humidity: number }
+  | {
+      kind: 'probes'; firstLocation: number; firstTemperature: number; firstHumidity: number;
+      secondLocation: number; secondTemperature: number; secondHumidity: number;
+    }
+  | { kind: 'unknown'; type: number; length: number };
+
+export type StateNotification = Extract<VmiNotification, { kind: 'state' }>;
+export type RoomNotification = Extract<VmiNotification, { kind: 'room' }>;
+export type ProbesNotification = Extract<VmiNotification, { kind: 'probes' }>;
+
+function hasValidChecksum(bytes: Uint8Array, frameLength: number): boolean {
+  let checksum = 0;
+  for (let i = 2; i < frameLength - 2; i++) checksum ^= bytes[i] ?? 0;
+  return checksum === bytes[frameLength - 1];
+}
+
+/**
+ * Décodage pur des notifications VMI observées (port typé du décodeur Vmi2).
+ * Températures négatives volontairement non interprétées (références divergentes).
+ */
+export function decodeNotification(input: Uint8Array | ArrayBuffer | number[]): VmiNotification | null {
+  const bytes = input instanceof Uint8Array ? input : new Uint8Array(input as ArrayBuffer);
+  if (bytes.length < 3 || bytes[0] !== 0xa5 || bytes[1] !== 0xb6) return null;
+  const type = bytes[2] ?? 0;
+  const requiredLengths: Record<number, number> = { 0x01: 61, 0x02: 15, 0x03: 15, 0x04: 11, 0x23: 6, 0x30: 116 };
+  const requiredLength = requiredLengths[type];
+  if (!requiredLength) return { kind: 'unknown', type, length: bytes.length };
+  const invalid = (reason: 'truncated' | 'length' | 'checksum'): VmiNotification =>
+    type === 0x30
+      ? { kind: 'history', valid: false, length: bytes.length }
+      : { kind: 'invalid', type, length: bytes.length, reason };
+
+  if (bytes.length < 5) return invalid('truncated');
+  const frameLength = (bytes[4] ?? 0) + 6;
+  if (frameLength < requiredLength) return invalid('length');
+  if (bytes.length < frameLength) return invalid('truncated');
+  if (!hasValidChecksum(bytes, frameLength)) return invalid('checksum');
+
+  const u16 = (i: number): number => (bytes[i] ?? 0) | ((bytes[i + 1] ?? 0) << 8);
+  const u8 = (i: number): number => bytes[i] ?? 0;
+
+  if (type === 0x30) return { kind: 'history', valid: true, length: frameLength };
+  if (type === 0x01) {
+    const volume = u16(22);
+    const renewal = u16(47);
+    return {
+      kind: 'state',
+      rawFrame: Array.from(bytes.slice(0, frameLength)),
+      filter: u16(28), days: u16(26), volume,
+      maxTemperature: u8(38), rawSpeed: u8(34),
+      boost: u8(44) === 1, holiday: u8(43) > 0, vacationDays: u8(43),
+      surventilation: u8(33) === 0, // Purevent 6.4.002 : 0 = surventilation active
+      preheatSetpoint: u8(35), summerLimit: u8(38),
+      fixedAirflow: u8(45) === 1, renewal,
+      airChangesPerHour: renewal / 1000,
+      airflowM3h: Math.round((renewal * volume) / 1000),
+      preheatOn: u8(53) === 1,
+    };
+  }
+  if (type === 0x02) {
+    if (u8(10) !== 0x03) return { kind: 'unknown', type, length: frameLength };
+    return { kind: 'room', temperature: u8(11), humidity: u8(13) };
+  }
+  if (type === 0x03) {
+    return {
+      kind: 'probes',
+      firstLocation: u8(5), firstTemperature: u8(6), firstHumidity: u8(8),
+      secondLocation: u8(10), secondTemperature: u8(11), secondHumidity: u8(13),
+    };
+  }
+  if (type === 0x04 && u8(5) === 0x02) return { kind: 'history-count', count: u16(6), length: frameLength };
+  if (type === 0x23) return { kind: 'ack', length: frameLength };
+  return { kind: 'unknown', type, length: frameLength };
+}

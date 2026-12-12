@@ -1,0 +1,4 @@
+node_modules/
+dist/
+*.muse-github-snapshot-sync.json
+*.muse-github-snapshot-sync.json.tmp-*
