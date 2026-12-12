@@ -39,6 +39,10 @@ export const DEFAULT_TIMEOUTS = {
   postDisconnectCooldownMs: 5_000,
   /** Timeout d’abonnement d’une caractéristique annexe (notify/indicate hors canaux données). */
   extraNotificationsMs: 8_000,
+  /** Lecture diagnostique du CCCD (0x2902) avant abonnement, bornée. */
+  cccdReadMs: 2_000,
+  /** Plafond par canal pour stopNotifications() à la déconnexion volontaire. */
+  stopNotificationsMs: 500,
 };
 
 const LOCK_NAME = 'vmi3-ble-session';
@@ -132,10 +136,13 @@ const errorMessage = (e: unknown): string => (e instanceof Error ? e.message : S
  * Contournement : énumérer TOUTES les caractéristiques des deux services,
  * attacher un écouteur à chacune dès la découverte (aucune notification
  * « sans wrapper »), puis s’abonner à toutes les notify/indicate.
- * Pas de stopNotifications() à la déconnexion : choix conservé de
- * l’itération 4 (simple gatt.disconnect() comme Vmi2) ; l’abonnement total
- * ne change pas cette donne, désabonner proprement réintroduirait des
- * écritures CCCD supplémentaires sur une file possiblement fragile.
+ * Itération 6 (2026-12-12 20:27 : 3 sessions réussies d’affilée avec
+ * l’énumération/écouteurs, puis blocage revenu) : stopNotifications()
+ * plafonné (500 ms/canal) réintroduit à la déconnexion volontaire pour
+ * tester l’hypothèse d’un état CCCD persistant côté VMI/Chrome
+ * (notifications restées activées, réécriture CCCD pendante), dans la
+ * combinaison actuelle. Lecture diagnostique du CCCD avant abonnement
+ * pour savoir s’il est déjà à 1 quand ça pend.
  */
 export class VmiBleSession {
   private readonly bluetooth: BluetoothLike | undefined;
@@ -171,6 +178,8 @@ export class VmiBleSession {
   private listenerDevice: BleDevice | null = null;
   /** Après un échec complet, la prochaine demande repasse par le sélecteur. */
   private forceReselect = false;
+  /** Sessions réussies depuis l’ouverture de la page (quota/temporisation ?). */
+  private successfulSessions = 0;
 
   constructor(deps: SessionDeps = {}) {
     this.bluetooth = deps.bluetooth === null ? undefined : deps.bluetooth
@@ -310,8 +319,12 @@ export class VmiBleSession {
             this.log('device', 'prochaine connexion : retour au sélecteur d’appareil');
             this.statusDetail = null;
             this.fail(`Connexion impossible après ${attempts} tentatives (stratégies variées) : `
-              + 'la VMI/Chrome refuse l’activation des notifications. Attends une minute '
-              + 'pour laisser la VMI se stabiliser, ferme VMI+ et les autres onglets VMI, puis réessaie.');
+              + 'la VMI/Chrome refuse l’activation des notifications. '
+              + (this.successfulSessions >= 1
+                ? `${this.successfulSessions} session(s) réussie(s) avant ce blocage : `
+                  + 'attends quelques minutes avant de réessayer plutôt que d’enchaîner les tentatives, '
+                : 'Attends une minute pour laisser la VMI se stabiliser, ')
+              + 'ferme VMI+ et les autres onglets VMI, puis réessaie.');
             return;
           }
           const delay = attempt >= 2 ? this.timeouts.retryLongDelayMs : this.timeouts.retryDelayMs;
@@ -331,7 +344,9 @@ export class VmiBleSession {
       this.connectedAt = this.now();
       this.lastValidFrameAt = this.now();
       this.setStatus(this.degradedReasons.length > 0 ? 'degraded' : 'connected');
-      this.log('session', this.degradedReasons.length > 0 ? 'connecté en mode dégradé' : 'connecté');
+      this.successfulSessions++;
+      this.log('session', `${this.degradedReasons.length > 0 ? 'connecté en mode dégradé' : 'connecté'}`
+        + ` — session réussie n°${this.successfulSessions} dans cette page`);
       this.startPolling(gen);
     } catch (e) {
       if (gen !== this.generation) return;
@@ -422,6 +437,10 @@ export class VmiBleSession {
     // Abonnement à TOUTES les notify/indicate : annexes d’abord, pour que
     // plus aucune notification spontanée ne puisse bloquer la file GATT
     // pendant l’activation des canaux données. Ordre journalisé.
+    // Diagnostic CCCD avant tout abonnement : si la lecture pend, la file
+    // GATT est déjà bloquée, abandonner sans enchaîner startNotifications.
+    await this.readCccd(this.telemetryChar!, 'cccd.telemetry');
+    await this.readCccd(this.commandChar!, 'cccd.command');
     const mainOrder = strategy.commandFirst ? ['commande', 'télémétrie'] : ['télémétrie', 'commande'];
     this.log('notifications.order',
       `ordre d’abonnement : ${[...this.extraChars.map((x) => x.label), ...mainOrder].join(' → ')}`);
@@ -542,6 +561,63 @@ export class VmiBleSession {
     }
     this.listenedChars = [];
     this.extraChars = [];
+  }
+
+  /**
+   * Lecture diagnostique du descripteur CCCD (0x2902) : valeur journalisée
+   * (bit0=notify, bit1=indicate), erreur journalisée et ignorée, mais
+   * lecture pendante = file GATT bloquée -> abandon borné de la tentative.
+   */
+  private async readCccd(char: BleCharacteristic, stepName: string): Promise<void> {
+    if (!char.getDescriptor) {
+      this.log(stepName, 'getDescriptor indisponible');
+      return;
+    }
+    const started = this.now();
+    try {
+      const value = await withTimeout(
+        char.getDescriptor(0x2902).then((d) => d.readValue()),
+        this.timeouts.cccdReadMs, stepName);
+      const raw = value.byteLength >= 2 ? value.getUint16(0, true)
+        : value.byteLength === 1 ? value.getUint8(0) : 0;
+      this.log(stepName,
+        `CCCD=0x${raw.toString(16).padStart(4, '0')} (notify=${raw & 1 ? 'oui' : 'non'}, indicate=${raw & 2 ? 'oui' : 'non'})`,
+        { durationMs: this.now() - started });
+    } catch (e) {
+      if (e instanceof StepTimeout) {
+        this.log(stepName, `lecture CCCD pendante après ${this.timeouts.cccdReadMs} ms : tentative à abandonner`,
+          { durationMs: this.now() - started, errorName: errorName(e) });
+        throw new NotificationTimeout(stepName, e);
+      }
+      this.log(stepName, `lecture CCCD en échec, ignorée : ${errorMessage(e)}`,
+        { durationMs: this.now() - started, errorName: errorName(e) });
+    }
+  }
+
+  /**
+   * stopNotifications() plafonné par canal à la déconnexion volontaire
+   * (hypothèse CCCD persistant) : erreurs/timeouts journalisés et ignorés,
+   * la fermeture GATT suit dans tous les cas.
+   */
+  private async stopNotificationsCapped(): Promise<void> {
+    const channels: [BleCharacteristic | null, string][] = [
+      [this.telemetryChar, 'notifications.stop.telemetry'],
+      [this.commandChar, 'notifications.stop.command'],
+    ];
+    for (const [char, stepName] of channels) {
+      if (!char?.stopNotifications) {
+        this.log(stepName, 'stopNotifications indisponible');
+        continue;
+      }
+      const started = this.now();
+      try {
+        await withTimeout(char.stopNotifications(), this.timeouts.stopNotificationsMs, stepName);
+        this.log(stepName, 'ok', { durationMs: this.now() - started });
+      } catch (e) {
+        this.log(stepName, `ignoré : ${errorMessage(e)}`,
+          { durationMs: this.now() - started, errorName: errorName(e) });
+      }
+    }
   }
 
   private async enableNotifications(
@@ -694,9 +770,15 @@ export class VmiBleSession {
 
   private async disconnectInternal(gen: number, error: string | null): Promise<void> {
     this.setStatus('disconnecting');
-    // Pas de stopNotifications() : simple gatt.disconnect() comme Vmi2
-    // (l’arrêt explicite est un suspect dans l’échec de reconnexion).
-    this.log('disconnect', 'fermeture directe sans stopNotifications (comme Vmi2)');
+    if (error === null) {
+      // Déconnexion volontaire : désabonnement CCCD plafonné puis fermeture
+      // (itération 6, hypothèse CCCD persistant). Sur erreur/watchdog, la
+      // file peut être bloquée : fermeture directe.
+      this.log('disconnect', 'stopNotifications plafonné puis fermeture GATT');
+      await this.stopNotificationsCapped();
+    } else {
+      this.log('disconnect', 'fermeture directe (erreur, pas de stopNotifications)');
+    }
     const confirmed = await this.disconnectGatt();
     if (confirmed) this.lastDisconnectedAt = this.now();
     await this.teardown(gen, confirmed);
