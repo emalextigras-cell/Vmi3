@@ -3,7 +3,7 @@ import {
   commandFrame, decodeNotification, type VmiNotification,
 } from '../protocol/vmi';
 import type {
-  BleCharacteristic, BleDevice, BleService, BleValueEvent, BluetoothLike, DiagnosticEntry,
+  BleCharacteristic, BleDevice, BleServer, BleService, BleValueEvent, BluetoothLike, DiagnosticEntry,
   LiveData, LockManagerLike, SessionSnapshot, SessionStatus,
 } from './types';
 
@@ -39,8 +39,6 @@ export const DEFAULT_TIMEOUTS = {
   postDisconnectCooldownMs: 5_000,
   /** Timeout d’abonnement d’une caractéristique annexe (notify/indicate hors canaux données). */
   extraNotificationsMs: 8_000,
-  /** Lecture diagnostique du CCCD (0x2902) avant abonnement, bornée. */
-  cccdReadMs: 2_000,
   /** Plafond par canal pour stopNotifications() à la déconnexion volontaire. */
   stopNotificationsMs: 500,
 };
@@ -141,8 +139,9 @@ const errorMessage = (e: unknown): string => (e instanceof Error ? e.message : S
  * plafonné (500 ms/canal) réintroduit à la déconnexion volontaire pour
  * tester l’hypothèse d’un état CCCD persistant côté VMI/Chrome
  * (notifications restées activées, réécriture CCCD pendante), dans la
- * combinaison actuelle. Lecture diagnostique du CCCD avant abonnement
- * pour savoir s’il est déjà à 1 quand ça pend.
+ * combinaison actuelle. (Lecture diagnostique du CCCD retirée le
+ * 2026-12-12 20:38 : elle pendait elle-même dans l’état bloqué, sans
+ * livrer l’info — un point de pendaison de plus, rien d’autre.)
  */
 export class VmiBleSession {
   private readonly bluetooth: BluetoothLike | undefined;
@@ -319,7 +318,7 @@ export class VmiBleSession {
             this.log('device', 'prochaine connexion : retour au sélecteur d’appareil');
             this.statusDetail = null;
             this.fail(`Connexion impossible après ${attempts} tentatives (stratégies variées) : `
-              + 'la VMI/Chrome refuse l’activation des notifications. '
+              + 'la VMI/Chrome refuse la connexion (dernière cause : ' + reason + '). '
               + (this.successfulSessions >= 1
                 ? `${this.successfulSessions} session(s) réussie(s) avant ce blocage : `
                   + 'attends quelques minutes avant de réessayer plutôt que d’enchaîner les tentatives, '
@@ -362,7 +361,18 @@ export class VmiBleSession {
     this.extraChars = [];
     this.listenedChars = [];
     this.setStatus('connecting');
-    const server = await this.step('gatt.connect', this.timeouts.gattConnectMs, () => device.gatt!.connect());
+    let server: BleServer;
+    try {
+      server = await this.step('gatt.connect', this.timeouts.gattConnectMs, () => device.gatt!.connect());
+    } catch (e) {
+      // Cas réel 2026-12-12 20:38 : gatt.connect pend 15 s à la tentative 2
+      // et l’échec n’était pas réessayé. Un timeout GATT est réessayable
+      // dans la boucle bornée, comme un timeout de notifications.
+      if (e instanceof StepTimeout) {
+        throw new RetryableAttempt('gatt.connect pendante (timeout)', e);
+      }
+      throw e;
+    }
 
     if (strategy.settleAfterConnect && this.timeouts.settleAfterConnectMs > 0) {
       // Laisse retomber les notifications spontanées éventuelles de la VMI
@@ -437,10 +447,6 @@ export class VmiBleSession {
     // Abonnement à TOUTES les notify/indicate : annexes d’abord, pour que
     // plus aucune notification spontanée ne puisse bloquer la file GATT
     // pendant l’activation des canaux données. Ordre journalisé.
-    // Diagnostic CCCD avant tout abonnement : si la lecture pend, la file
-    // GATT est déjà bloquée, abandonner sans enchaîner startNotifications.
-    await this.readCccd(this.telemetryChar!, 'cccd.telemetry');
-    await this.readCccd(this.commandChar!, 'cccd.command');
     const mainOrder = strategy.commandFirst ? ['commande', 'télémétrie'] : ['télémétrie', 'commande'];
     this.log('notifications.order',
       `ordre d’abonnement : ${[...this.extraChars.map((x) => x.label), ...mainOrder].join(' → ')}`);
@@ -530,6 +536,11 @@ export class VmiBleSession {
    * réessayer sans rouvrir le sélecteur.
    */
   private async abandonAttempt(): Promise<void> {
+    // Si gatt.connect() est encore pendante, disconnect() la fait échouer
+    // côté Chrome au lieu de laisser une liaison fantôme arriver plus tard.
+    if (this.device?.gatt && !this.device.gatt.connected) {
+      try { this.device.gatt.disconnect(); } catch { /* rien à fermer */ }
+    }
     this.detachCharacteristicListeners();
     this.commandChar = null;
     this.telemetryChar = null;
@@ -561,37 +572,6 @@ export class VmiBleSession {
     }
     this.listenedChars = [];
     this.extraChars = [];
-  }
-
-  /**
-   * Lecture diagnostique du descripteur CCCD (0x2902) : valeur journalisée
-   * (bit0=notify, bit1=indicate), erreur journalisée et ignorée, mais
-   * lecture pendante = file GATT bloquée -> abandon borné de la tentative.
-   */
-  private async readCccd(char: BleCharacteristic, stepName: string): Promise<void> {
-    if (!char.getDescriptor) {
-      this.log(stepName, 'getDescriptor indisponible');
-      return;
-    }
-    const started = this.now();
-    try {
-      const value = await withTimeout(
-        char.getDescriptor(0x2902).then((d) => d.readValue()),
-        this.timeouts.cccdReadMs, stepName);
-      const raw = value.byteLength >= 2 ? value.getUint16(0, true)
-        : value.byteLength === 1 ? value.getUint8(0) : 0;
-      this.log(stepName,
-        `CCCD=0x${raw.toString(16).padStart(4, '0')} (notify=${raw & 1 ? 'oui' : 'non'}, indicate=${raw & 2 ? 'oui' : 'non'})`,
-        { durationMs: this.now() - started });
-    } catch (e) {
-      if (e instanceof StepTimeout) {
-        this.log(stepName, `lecture CCCD pendante après ${this.timeouts.cccdReadMs} ms : tentative à abandonner`,
-          { durationMs: this.now() - started, errorName: errorName(e) });
-        throw new NotificationTimeout(stepName, e);
-      }
-      this.log(stepName, `lecture CCCD en échec, ignorée : ${errorMessage(e)}`,
-        { durationMs: this.now() - started, errorName: errorName(e) });
-    }
   }
 
   /**

@@ -16,7 +16,6 @@ class FakeChar implements BleCharacteristic {
     hangNotifications?: boolean; hangTimes?: number; rejectNotifications?: boolean;
     onWrite?: (f: Uint8Array) => void; label?: string; order?: string[];
     uuid?: string; indicateOnly?: boolean; emitOnStart?: boolean;
-    cccdValue?: number | undefined; cccdHang?: boolean | undefined; cccdReject?: boolean | undefined;
     stopHang?: boolean | undefined; stopReject?: boolean | undefined; hangFromCall?: number | undefined;
   } = {}) {
     this.uuid = opts.uuid;
@@ -33,21 +32,6 @@ class FakeChar implements BleCharacteristic {
       return new Promise(() => { /* pendante comme sur le terrain */ });
     }
     return this;
-  }
-  cccdReads = 0;
-  async getDescriptor(_uuid: string | number) {
-    this.cccdReads++;
-    const opts = this.opts;
-    return {
-      uuid: '00002902-0000-1000-8000-00805f9b0131',
-      async readValue(): Promise<DataView> {
-        if (opts.cccdReject) throw new Error('CCCD illisible');
-        if (opts.cccdHang) return new Promise<DataView>(() => { /* pendante */ });
-        const buf = new ArrayBuffer(2);
-        new DataView(buf).setUint16(0, opts.cccdValue ?? 0, true);
-        return new DataView(buf);
-      },
-    };
   }
   async stopNotifications(): Promise<BleCharacteristic> {
     this.stopCalls++;
@@ -90,8 +74,7 @@ function makeWorld(opts: {
   telemetryHangs?: boolean; telemetryHangTimes?: number; telemetryRejects?: boolean;
   lockAvailable?: boolean; withLocks?: boolean; serviceNotFoundTimes?: number;
   extras?: ExtraSpec[];
-  telemetryCccdValue?: number; telemetryCccdHang?: boolean; telemetryCccdReject?: boolean;
-  stopHang?: boolean; telemetryHangFromCall?: number;
+  stopHang?: boolean; telemetryHangFromCall?: number; gattHangTimes?: number;
 } = {}) {
   const order: string[] = [];
   const telemetry = new FakeChar({
@@ -100,8 +83,7 @@ function makeWorld(opts: {
     hangTimes: opts.telemetryHangTimes ?? 0,
     rejectNotifications: opts.telemetryRejects ?? false,
     label: 'telemetry', order,
-    cccdValue: opts.telemetryCccdValue, cccdHang: opts.telemetryCccdHang,
-    cccdReject: opts.telemetryCccdReject, stopHang: opts.stopHang,
+    stopHang: opts.stopHang,
     hangFromCall: opts.telemetryHangFromCall,
   });
   const command = new FakeChar({
@@ -131,13 +113,17 @@ function makeWorld(opts: {
       async getCharacteristics() { return [main, ...mine]; },
     };
   };
-  let serviceCalls = 0; let fullDiscoveryCalls = 0;
+  let serviceCalls = 0; let fullDiscoveryCalls = 0; let gattConnectCalls = 0;
   const disconnectListeners = new Set<() => void>();
   const device: BleDevice = {
     id: 'vmi-1', name: 'VMI Purevent',
     gatt: {
       connected: false,
-      async connect() { this.connected = true; return this; },
+      async connect() {
+        gattConnectCalls++;
+        if (gattConnectCalls <= (opts.gattHangTimes ?? 0)) return new Promise(() => { /* pendante */ });
+        this.connected = true; return this;
+      },
       disconnect() {
         this.connected = false;
         queueMicrotask(() => disconnectListeners.forEach((l) => l()));
@@ -178,10 +164,10 @@ function makeWorld(opts: {
       pollIntervalMs: 10_000, watchdogMs: 60_000, disconnectMs: 200,
       retryDelayMs: 10, retryLongDelayMs: 10, preNotificationDelayMs: 1, settleAfterConnectMs: 1,
       extraNotificationsMs: 30,
-      postDisconnectCooldownMs: 20, cccdReadMs: 20, stopNotificationsMs: 20,
+      postDisconnectCooldownMs: 20, stopNotificationsMs: 20, gattConnectMs: 30,
     },
   });
-  return { session, command, telemetry, extras, device, order, fullDiscoveryCalls: () => fullDiscoveryCalls, isLockHeld: () => lockHeld, requestDeviceCalls: () => requestDeviceCalls };
+  return { session, command, telemetry, extras, device, order, fullDiscoveryCalls: () => fullDiscoveryCalls, gattConnectCalls: () => gattConnectCalls, isLockHeld: () => lockHeld, requestDeviceCalls: () => requestDeviceCalls };
 }
 
 describe('VmiBleSession', () => {
@@ -404,43 +390,8 @@ describe('VmiBleSession', () => {
     await session.disconnect();
   });
 
-  it('lecture CCCD journalisée avant abonnement (valeur déjà à 1 visible)', async () => {
-    const { session, telemetry } = makeWorld({ telemetryCccdValue: 1 });
-    await session.connect();
-    await sleep(20);
-    const snap = session.snapshot();
-    expect(snap.status).toBe('connected');
-    expect(telemetry.cccdReads).toBe(1);
-    expect(snap.diagnostic.some((d) => d.step === 'cccd.telemetry'
-      && d.message.includes('CCCD=0x0001') && d.message.includes('notify=oui'))).toBe(true);
-    expect(snap.diagnostic.some((d) => d.step === 'cccd.command'
-      && d.message.includes('CCCD=0x0000'))).toBe(true);
-    expect(snap.diagnostic.some((d) => d.message.includes('session réussie n°1'))).toBe(true);
-    await session.disconnect();
-  });
 
-  it('lecture CCCD rejetée franchement -> journalisée, connexion normale', async () => {
-    const { session } = makeWorld({ telemetryCccdReject: true });
-    await session.connect();
-    await sleep(20);
-    expect(session.snapshot().status).toBe('connected');
-    expect(session.snapshot().diagnostic.some((d) => d.step === 'cccd.telemetry'
-      && d.message.includes('ignorée'))).toBe(true);
-    await session.disconnect();
-  });
 
-  it('lecture CCCD pendante -> abandon borné sans startNotifications, verrou libéré', async () => {
-    const { session, telemetry, device, isLockHeld } = makeWorld({ telemetryCccdHang: true });
-    await session.connect();
-    const snap = session.snapshot();
-    expect(snap.status).toBe('error');
-    expect(snap.lastError).toContain('3 tentatives');
-    expect(telemetry.cccdReads).toBe(3);
-    expect(telemetry.startCalls).toBe(0); // file possiblement bloquée : pas d’enchaînement
-    expect(device.gatt?.connected).toBe(false);
-    await sleep(0);
-    expect(isLockHeld()).toBe(false);
-  });
 
   it('stopNotifications pendant -> plafonné, déconnexion quand même confirmée', async () => {
     const { session, telemetry, command, isLockHeld } = makeWorld({ stopHang: true });
@@ -455,6 +406,44 @@ describe('VmiBleSession', () => {
     expect(session.snapshot().status).toBe('idle');
     expect(session.snapshot().diagnostic.some((d) => d.step === 'notifications.stop.telemetry'
       && d.message.includes('ignoré'))).toBe(true);
+    await sleep(0);
+    expect(isLockHeld()).toBe(false);
+  });
+
+  it('aucune lecture CCCD avant abonnement (retirée : elle pendait dans l’état bloqué)', async () => {
+    const { session } = makeWorld();
+    await session.connect();
+    await sleep(20);
+    expect(session.snapshot().status).toBe('connected');
+    expect(session.snapshot().diagnostic.some((d) => d.step.startsWith('cccd.'))).toBe(false);
+    expect(session.snapshot().diagnostic.some((d) => d.message.includes('session réussie n°1'))).toBe(true);
+    await session.disconnect();
+  });
+
+  it('gatt.connect pendante à la 1re tentative puis OK à la 2e -> connecté (cas réel 20:38)', async () => {
+    const { session, gattConnectCalls, isLockHeld } = makeWorld({ gattHangTimes: 1 });
+    await session.connect();
+    await sleep(20);
+    const snap = session.snapshot();
+    expect(snap.status).toBe('connected');
+    expect(gattConnectCalls()).toBe(2);
+    expect(snap.data.state?.volume).toBe(100);
+    expect(isLockHeld()).toBe(true);
+    expect(snap.diagnostic.some((d) => d.step === 'connect.attempt'
+      && d.message.includes('gatt.connect pendante'))).toBe(true);
+    await session.disconnect();
+    expect(session.snapshot().status).toBe('idle');
+  });
+
+  it('gatt.connect toujours pendante -> erreur bornée après 3 tentatives, verrou libéré', async () => {
+    const { session, gattConnectCalls, device, isLockHeld } = makeWorld({ gattHangTimes: 99 });
+    await session.connect();
+    const snap = session.snapshot();
+    expect(snap.status).toBe('error');
+    expect(snap.lastError).toContain('3 tentatives');
+    expect(snap.lastError).toContain('gatt.connect pendante');
+    expect(gattConnectCalls()).toBe(3);
+    expect(device.gatt?.connected).toBe(false);
     await sleep(0);
     expect(isLockHeld()).toBe(false);
   });
