@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { VmiBleSession } from './session';
 import type { BleCharacteristic, BleDevice, BleValueEvent, BluetoothLike, LockManagerLike } from './types';
+import type { VisibilityLike, WakeLockLike, WakeLockSentinelLike } from './wake-lock';
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
@@ -99,6 +100,7 @@ function makeWorld(opts: {
   extras?: ExtraSpec[];
   stopHang?: boolean; telemetryHangFromCall?: number; gattHangTimes?: number;
   clockAck?: boolean; historyInactivityMs?: number; historyResponder?: (frame: Uint8Array, emit: (b: Uint8Array) => void) => void;
+  wakeLock?: WakeLockLike | null; visibility?: VisibilityLike | null;
 } = {}) {
   const order: string[] = [];
   const telemetry = new FakeChar({
@@ -202,6 +204,8 @@ function makeWorld(opts: {
       clockAckMs: 30, historyInactivityMs: opts.historyInactivityMs ?? 60, historyResponseMs: 50,
     },
     storage: memoryStorage,
+    wakeLock: opts.wakeLock ?? null,
+    visibility: opts.visibility ?? null,
   });
   return { session, command, telemetry, extras, device, order, memory, fullDiscoveryCalls: () => fullDiscoveryCalls, gattConnectCalls: () => gattConnectCalls, isLockHeld: () => lockHeld, requestDeviceCalls: () => requestDeviceCalls };
 }
@@ -584,6 +588,78 @@ describe('mise à l’heure et historique', () => {
     expect(snap.history.status).toBe('cancelled');
     expect(snap.history.store.rows.length).toBeGreaterThan(0);
     expect(snap.history.store.rows[0]?.partial).toBe(true);
+    await session.disconnect();
+  });
+
+  it('wake lock : tenu dès la connexion, libéré en fin de transfert puis redemandé, libéré à la déconnexion', async () => {
+    const sentinels: (WakeLockSentinelLike & { releaseCalls: number })[] = [];
+    const wakeLock: WakeLockLike = {
+      async request() {
+        const listeners = new Set<() => void>();
+        const sentinel = {
+          released: false, releaseCalls: 0,
+          async release() { this.releaseCalls++; this.released = true; listeners.forEach((l) => l()); },
+          addEventListener(_t: 'release', l: () => void) { listeners.add(l); },
+          removeEventListener(_t: 'release', l: () => void) { listeners.delete(l); },
+        };
+        sentinels.push(sentinel);
+        return sentinel;
+      },
+    };
+    let floods = 0;
+    const { session } = makeWorld({
+      wakeLock,
+      historyInactivityMs: 5_000,
+      historyResponder: (frame, emit) => {
+        if (frame[5] === 0x2c) queueMicrotask(() => emit(notificationFrame(0x50, new Array(15).fill(0))));
+        if (frame[5] === 0x20) queueMicrotask(() => emit(notificationFrame(0x04, [0x02, 1, 0, 0, 0])));
+        // Second transfert : flood sans fin, pour tester l'annulation.
+        if (frame[5] === 0x22 && ++floods > 1) return;
+        if (frame[5] === 0x22) queueMicrotask(() => {
+          emit(historyFrame(0, 0, 'Date;Event;Vol\r'));
+          for (let chunk = 0; chunk < 50; chunk += 10) {
+            emit(historyFrame(1, chunk, chunk === 0
+              ? '\n02/01/2026 10:00:00;1;2;3;4;5;6;7;8;9;10;43;' : ';'));
+          }
+        });
+      },
+    });
+    await session.connect();
+    await sleep(20);
+    expect(session.snapshot().wakeLockSupported).toBe(true);
+    expect(session.snapshot().wakeLockHeld).toBe(true);
+    expect(session.snapshot().diagnostic.some((d) => d.step === 'wake-lock'
+      && d.message.includes('tenu'))).toBe(true);
+
+    await session.downloadHistory();
+    expect(session.snapshot().history.status).toBe('done');
+    expect(session.snapshot().wakeLockHeld).toBe(false);
+    expect(sentinels[0]?.releaseCalls).toBe(1);
+
+    // Nouveau transfert : redemandé au démarrage, libéré à l'annulation.
+    const downloading = session.downloadHistory();
+    await sleep(30);
+    expect(session.snapshot().wakeLockHeld).toBe(true);
+    session.cancelHistory();
+    await downloading;
+    expect(session.snapshot().wakeLockHeld).toBe(false);
+
+    await session.disconnect();
+    expect(session.snapshot().wakeLockHeld).toBe(false);
+  });
+
+  it('wake lock refusé : session et transfert sans maintien d’écran, échec silencieux', async () => {
+    const wakeLock: WakeLockLike = {
+      async request() { throw Object.assign(new Error('refusé'), { name: 'NotAllowedError' }); },
+    };
+    const { session } = makeWorld({ wakeLock });
+    await session.connect();
+    await sleep(20);
+    const snap = session.snapshot();
+    expect(snap.status).toBe('connected');
+    expect(snap.wakeLockHeld).toBe(false);
+    expect(snap.diagnostic.some((d) => d.step === 'wake-lock'
+      && d.message.includes('silencieux'))).toBe(true);
     await session.disconnect();
   });
 });
