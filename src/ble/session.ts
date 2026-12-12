@@ -1,10 +1,15 @@
 import {
   CHAR_COMMAND, CHAR_TELEMETRY, POLL_REGISTERS, SERVICE_COMMAND, SERVICE_TELEMETRY,
-  commandFrame, decodeNotification, type VmiNotification,
+  commandFrame, decodeNotification, timeFrame, type VmiNotification,
 } from '../protocol/vmi';
+import { HISTORY_REGISTERS, HistoryAssembler } from '../protocol/history';
+import {
+  baselineKeys, loadHistory, mergeHistoryRows, parseHistoryRow, saveHistory,
+  type HistoryRow, type HistoryStore, type StorageLike,
+} from '../domain/history';
 import type {
   BleCharacteristic, BleDevice, BleServer, BleService, BleValueEvent, BluetoothLike, DiagnosticEntry,
-  LiveData, LockManagerLike, SessionSnapshot, SessionStatus,
+  HistorySnapshot, LiveData, LockManagerLike, SessionSnapshot, SessionStatus,
 } from './types';
 
 export interface SessionDeps {
@@ -12,6 +17,8 @@ export interface SessionDeps {
   locks?: LockManagerLike | null;
   now?: () => number;
   timeouts?: Partial<typeof DEFAULT_TIMEOUTS>;
+  /** Stockage local de l'historique (localStorage par défaut, injectable). */
+  storage?: StorageLike | null;
 }
 
 export const DEFAULT_TIMEOUTS = {
@@ -41,6 +48,12 @@ export const DEFAULT_TIMEOUTS = {
   extraNotificationsMs: 8_000,
   /** Plafond par canal pour stopNotifications() à la déconnexion volontaire. */
   stopNotificationsMs: 500,
+  /** Attente bornée de l'ack 0x23 après mise à l'heure (non bloquante). */
+  clockAckMs: 3_000,
+  /** Inactivité historique avant fin de transfert (Vmi2 : 20 s). */
+  historyInactivityMs: 20_000,
+  /** Attente des réponses 0x50/0x04 pendant la séquence historique. */
+  historyResponseMs: 5_000,
 };
 
 const LOCK_NAME = 'vmi3-ble-session';
@@ -179,6 +192,18 @@ export class VmiBleSession {
   private forceReselect = false;
   /** Sessions réussies depuis l’ouverture de la page (quota/temporisation ?). */
   private successfulSessions = 0;
+  private clockSynced: boolean | null = null;
+  private readonly storage: StorageLike | null | undefined;
+  private historyStore: HistoryStore;
+  private history: Omit<HistorySnapshot, 'store'> = {
+    status: 'idle', announced: null, receivedRows: 0, newRows: 0,
+    fragments: 0, gaps: 0, invalidFrames: 0, message: null,
+  };
+  private historyAssembler: HistoryAssembler | null = null;
+  private historyRows: HistoryRow[] = [];
+  private historyBaseline = new Set<string>();
+  private historyInactivityTimer: ReturnType<typeof setTimeout> | null = null;
+  private historyFinish: ((reason: string) => void) | null = null;
 
   constructor(deps: SessionDeps = {}) {
     this.bluetooth = deps.bluetooth === null ? undefined : deps.bluetooth
@@ -189,6 +214,8 @@ export class VmiBleSession {
       ?? (typeof navigator !== 'undefined' ? (navigator as Navigator & { locks?: LockManagerLike }).locks : undefined);
     this.now = deps.now ?? Date.now;
     this.timeouts = { ...DEFAULT_TIMEOUTS, ...deps.timeouts };
+    this.storage = deps.storage;
+    this.historyStore = loadHistory(deps.storage);
   }
 
   subscribe(listener: (s: SessionSnapshot) => void): () => void {
@@ -208,6 +235,8 @@ export class VmiBleSession {
       connectedAt: this.connectedAt,
       statusDetail: this.statusDetail,
       hasKnownDevice: this.knownDevice !== null && !this.forceReselect,
+      clockSynced: this.clockSynced,
+      history: { ...this.history, store: this.historyStore },
     };
   }
 
@@ -346,6 +375,11 @@ export class VmiBleSession {
       this.successfulSessions++;
       this.log('session', `${this.degradedReasons.length > 0 ? 'connecté en mode dégradé' : 'connecté'}`
         + ` — session réussie n°${this.successfulSessions} dans cette page`);
+      // Mise à l'heure comme VMI+ (capture BTSnoop : trame 0x1A après les
+      // premières lectures, ack 0x23). Écriture autorisée par Alexis le
+      // 2026-12-12 ; attente bornée, un ack absent ne bloque pas la session.
+      await this.syncClock(gen);
+      if (gen !== this.generation) return;
       this.startPolling(gen);
     } catch (e) {
       if (gen !== this.generation) return;
@@ -658,7 +692,18 @@ export class VmiBleSession {
     if (!value) return;
     const bytes = new Uint8Array(value.buffer, value.byteOffset, value.byteLength);
     const decoded = decodeNotification(bytes);
-    if (!decoded) return;
+    if (!decoded) {
+      if (this.historyAssembler) this.onHistoryInvalid('en-tête absent');
+      return;
+    }
+    if (decoded.kind === 'history' && this.historyAssembler) {
+      if (decoded.valid) {
+        const accepted = this.historyAssembler.accept(decoded);
+        if (accepted) this.onHistoryFragment();
+      } else {
+        this.onHistoryInvalid(decoded.reason);
+      }
+    }
     if (decoded.kind === 'state' || decoded.kind === 'room' || decoded.kind === 'probes') {
       this.lastValidFrameAt = this.now();
       this.data = { ...this.data, [decoded.kind]: decoded, updatedAt: this.now() };
@@ -698,6 +743,10 @@ export class VmiBleSession {
   private async poll(gen: number): Promise<void> {
     if (this.polling || gen !== this.generation) return;
     if (this.status !== 'connected' && this.status !== 'degraded') return;
+    // Polling suspendu pendant le transfert d'historique (mieux que VMI+,
+    // dont le polling concurrent corrompt des trames dans la capture) :
+    // pas d'écriture concurrente, pas de watchdog sur les données live.
+    if (this.historyAssembler) return;
     // Watchdog : des données sont attendues puisque le polling est actif.
     if (this.now() - this.lastValidFrameAt > this.timeouts.watchdogMs) {
       this.log('watchdog', `aucune trame valide depuis ${Math.round((this.now() - this.lastValidFrameAt) / 1000)} s : fermeture`);
@@ -741,6 +790,216 @@ export class VmiBleSession {
     return response;
   }
 
+
+  /** Écrit une trame et attend une notification du type donné, borné. */
+  private async writeFrameAndWait(
+    frame: Uint8Array<ArrayBuffer>, kind: string, ms: number,
+  ): Promise<VmiNotification | null> {
+    const char = this.commandChar;
+    if (!char) return null;
+    const response = new Promise<VmiNotification | null>((resolve) => {
+      const timer = setTimeout(() => { this.waiters.delete(kind); resolve(null); }, ms);
+      this.waiters.set(kind, (n) => { clearTimeout(timer); resolve(n); });
+    });
+    try {
+      const write = char.writeValueWithResponse?.bind(char)
+        ?? char.writeValue?.bind(char)
+        ?? char.writeValueWithoutResponse?.bind(char);
+      if (!write) throw new Error('Caractéristique commande non inscriptible.');
+      await withTimeout(write(frame), this.timeouts.writeMs, 'gatt.write');
+    } catch (e) {
+      this.waiters.delete(kind);
+      this.log('gatt.write', `échec : ${errorMessage(e)}`, { errorName: errorName(e) });
+      return null;
+    }
+    return response;
+  }
+
+  /**
+   * Mise à l'heure de la VMI (trame 0x1A), comme VMI+ à chaque connexion.
+   * Écriture signalée dans le diagnostic et l'interface ; ack 0x23 attendu
+   * de façon bornée, son absence ne bloque pas la session.
+   */
+  private async syncClock(gen: number): Promise<void> {
+    if (gen !== this.generation || !this.commandChar) return;
+    const nowDate = new Date(this.now());
+    this.log('clock.sync', `mise à l’heure de la VMI : ${nowDate.toLocaleString('fr-FR')} (écriture 0x1A, comme VMI+)`);
+    const ack = await this.writeFrameAndWait(timeFrame(nowDate), 'ack', this.timeouts.clockAckMs);
+    this.clockSynced = ack !== null;
+    this.log('clock.sync', ack ? 'ack 0x23 reçu, horloge VMI synchronisée'
+      : 'pas d’ack 0x23 dans le délai, session poursuivie sans confirmation');
+    this.emit();
+  }
+
+  /**
+   * Téléchargement de l'historique (séquence vérifiée capture VMI+ / Vmi2) :
+   * 0x2C → 0x50, 0x20 → compteur annoncé, 0x22 → flood 0x30.
+   * Polling suspendu pendant le transfert ; fin sur compteur atteint,
+   * borne déjà connue (transfert certifié précédent), inactivité 20 s
+   * ou annulation. Session longue recommandée : ne pas déconnecter.
+   */
+  async downloadHistory(): Promise<void> {
+    if (this.status !== 'connected' && this.status !== 'degraded') {
+      this.log('history', 'ignoré : non connecté');
+      return;
+    }
+    if (this.historyAssembler) {
+      this.log('history', 'ignoré : transfert déjà en cours');
+      return;
+    }
+    const gen = this.generation;
+    this.historyRows = [];
+    this.historyBaseline = baselineKeys(this.historyStore);
+    this.history = {
+      status: 'downloading', announced: null, receivedRows: 0, newRows: 0,
+      fragments: 0, gaps: 0, invalidFrames: 0,
+      message: 'Préparation du transfert… garde la session ouverte (plusieurs minutes).',
+    };
+    this.historyAssembler = new HistoryAssembler((line, isHeader) => {
+      if (isHeader) {
+        this.historyStore = { ...this.historyStore, header: line };
+        this.log('history', 'en-tête CSV reçu');
+        return;
+      }
+      const parsed = parseHistoryRow(line);
+      if (!parsed) {
+        this.log('history', `ligne datée invalide ignorée : ${line.slice(0, 40)}…`);
+        return;
+      }
+      this.history.receivedRows++;
+      if (this.historyBaseline.has(parsed.key)) {
+        // Borne connue d'un transfert certifié : arrêt anticipé (Vmi2).
+        this.log('history', `borne déjà connue atteinte (${parsed.date}) : arrêt anticipé`);
+        this.finishHistory('borne déjà connue', true);
+        return;
+      }
+      this.historyRows.push({ ...parsed, partial: true });
+      if (this.history.announced !== null && this.history.receivedRows >= this.history.announced) {
+        this.finishHistory('compteur annoncé atteint', this.history.gaps === 0);
+      }
+      this.emit();
+    });
+    this.emit();
+    this.log('history', 'démarrage : polling suspendu pendant le transfert');
+    // Laisse finir un polling en cours avant les écritures du transfert.
+    while (this.polling && gen === this.generation) await sleep(25);
+    if (gen !== this.generation || !this.historyAssembler) return;
+
+    const done = new Promise<string>((resolve) => { this.historyFinish = resolve; });
+    try {
+      this.log('history.prepare', 'registre 0x2C');
+      await this.writeFrameAndWait(commandFrame(HISTORY_REGISTERS.prepare, 0),
+        'history-prepare', this.timeouts.historyResponseMs);
+      if (!this.historyAssembler) return;
+      this.log('history.count', 'registre 0x20 : demande du compteur');
+      const count = await this.writeFrameAndWait(commandFrame(HISTORY_REGISTERS.count, 0),
+        'history-count', this.timeouts.historyResponseMs);
+      if (!this.historyAssembler) return;
+      if (count?.kind === 'history-count') {
+        this.history.announced = count.count;
+        this.history.message = `${count.count} lignes annoncées · réception en cours…`;
+        this.log('history.count', `${count.count} lignes annoncées par la VMI`);
+      } else {
+        this.log('history.count', 'compteur non reçu, transfert poursuivi sans total annoncé');
+      }
+      this.emit();
+      this.log('history.start', 'registre 0x22 : début du flood 0x30');
+      const started = await this.writeFrameAndWait(commandFrame(HISTORY_REGISTERS.start, 0),
+        'history', 1); // pas de réponse attendue : écriture seule, flood ensuite
+      void started;
+      if (!this.historyAssembler) return;
+      this.armHistoryInactivity();
+      const reason = await done;
+      this.log('history', `transfert terminé : ${reason}`);
+    } catch (e) {
+      this.finishHistory(`erreur : ${errorMessage(e)}`, false);
+    }
+  }
+
+  /** Annulation manuelle : la VMI peut continuer d'émettre, on ignore. */
+  cancelHistory(): void {
+    if (!this.historyAssembler) return;
+    this.log('history', 'annulation demandée par l’utilisateur');
+    this.finishHistory('annulé', false);
+    this.history = { ...this.history, status: 'cancelled' };
+    this.emit();
+  }
+
+  private armHistoryInactivity(): void {
+    if (this.historyInactivityTimer) clearTimeout(this.historyInactivityTimer);
+    this.historyInactivityTimer = setTimeout(() => {
+      this.finishHistory(
+        `inactivité ${Math.round(this.timeouts.historyInactivityMs / 1000)} s sans fragment`,
+        this.history.gaps === 0 && this.history.announced !== null
+          && this.history.receivedRows >= this.history.announced);
+    }, this.timeouts.historyInactivityMs);
+  }
+
+  private onHistoryFragment(): void {
+    const stats = this.historyAssembler?.stats;
+    if (!stats) return;
+    this.history.fragments = stats.fragmentsAccepted;
+    this.history.gaps = stats.gaps;
+    this.history.invalidFrames = stats.invalidFrames;
+    this.lastValidFrameAt = this.now();
+    if (stats.fragmentsAccepted % 100 === 0) {
+      this.log('history', `${stats.fragmentsAccepted} fragments · ${this.history.receivedRows}`
+        + `${this.history.announced !== null ? `/${this.history.announced}` : ''} lignes`);
+    }
+    this.armHistoryInactivity();
+    this.emit();
+  }
+
+  private onHistoryInvalid(reason: string): void {
+    if (!this.historyAssembler) return;
+    this.historyAssembler.acceptInvalid();
+    const stats = this.historyAssembler.stats;
+    this.history.gaps = stats.gaps;
+    this.history.invalidFrames = stats.invalidFrames;
+    this.log('history', `trame invalide (${reason}) : ligne condamnée, transfert marqué lacunaire`);
+    this.armHistoryInactivity();
+    this.emit();
+  }
+
+  private finishingHistory = false;
+
+  private finishHistory(reason: string, certified: boolean): void {
+    if (!this.historyAssembler || this.finishingHistory) return;
+    this.finishingHistory = true;
+    try {
+      this.historyAssembler.finish();
+    } finally {
+      this.finishingHistory = false;
+    }
+    const stats = this.historyAssembler.stats;
+    this.historyAssembler = null;
+    if (this.historyInactivityTimer) {
+      clearTimeout(this.historyInactivityTimer);
+      this.historyInactivityTimer = null;
+    }
+    const rows = this.historyRows.map((r) => ({ ...r, partial: !certified }));
+    this.historyRows = [];
+    const added = mergeHistoryRows(this.historyStore, rows);
+    const saved = saveHistory(this.historyStore, this.storage);
+    this.history = {
+      ...this.history,
+      status: reason === 'annulé' ? 'cancelled' : 'done',
+      newRows: added,
+      fragments: stats.fragmentsAccepted,
+      gaps: stats.gaps,
+      invalidFrames: stats.invalidFrames,
+      message: `Terminé (${reason}) : ${this.history.receivedRows} lignes reçues, `
+        + `${added} nouvelles, ${this.historyStore.rows.length} au total en local`
+        + `${stats.gaps > 0 ? ` · ${stats.gaps} lacune(s)` : ''}`
+        + `${saved ? '' : ' · stockage local indisponible'}.`,
+    };
+    this.log('history.finish', this.history.message ?? reason);
+    const finish = this.historyFinish;
+    this.historyFinish = null;
+    finish?.(reason);
+    this.emit();
+  }
+
   /** Déconnexion manuelle, confirmée avant libération du verrou. */
   async disconnect(): Promise<void> {
     if (this.status === 'idle' || this.status === 'disconnecting') return;
@@ -771,6 +1030,7 @@ export class VmiBleSession {
   }
 
   private async teardown(gen: number, confirmed: boolean): Promise<void> {
+    if (this.historyAssembler) this.finishHistory('déconnexion', false);
     if (this.pollTimer) { clearInterval(this.pollTimer); this.pollTimer = null; }
     this.waiters.clear();
     this.detachCharacteristicListeners();

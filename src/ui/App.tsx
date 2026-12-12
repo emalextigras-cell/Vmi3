@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { VmiBleSession } from '../ble/session';
 import { STATUS_LABELS, type SessionSnapshot } from '../ble/types';
 import { formatDiagnostic } from '../domain/diagnostic';
+import { historyToCsv } from '../domain/history';
 
 const BUSY = new Set(['acquiring-lock', 'selecting', 'connecting', 'discovering', 'enabling-notifications', 'retrying', 'disconnecting']);
 
@@ -13,6 +14,19 @@ export function App(): React.JSX.Element {
   useEffect(() => session.subscribe(setSnap), [session]);
 
   const connected = snap.status === 'connected' || snap.status === 'degraded';
+  const history = snap.history;
+  const downloading = history.status === 'downloading';
+  const storedRows = history.store.rows;
+
+  const exportCsv = (): void => {
+    const blob = new Blob([historyToCsv(history.store)], { type: 'text/csv;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `vmi-historique-${new Date().toISOString().slice(0, 10)}.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
   const busy = BUSY.has(snap.status);
   const { state, room, probes, updatedAt } = snap.data;
 
@@ -85,6 +99,47 @@ export function App(): React.JSX.Element {
           </>}
         </div>
         {updatedAt && <p className="muted small">Dernière trame valide : {new Date(updatedAt).toLocaleTimeString('fr-FR')}</p>}
+      </section>
+
+      <section aria-label="Historique">
+        <h2>Historique</h2>
+        <p className="muted small">
+          À la connexion, l’horloge de la VMI est mise à l’heure (comme VMI+)
+          {snap.clockSynced === true ? ' — confirmée ✓' : snap.clockSynced === false ? ' — sans confirmation' : ''}.
+          Le téléchargement complet prend plusieurs minutes : garde cette session
+          ouverte sans déconnecter, le polling est suspendu pendant le transfert.
+        </p>
+        <div className="actions">
+          <button type="button" className="primary" disabled={!connected || downloading}
+            onClick={() => void session.downloadHistory()}>
+            {downloading ? 'Téléchargement en cours…' : 'Télécharger l’historique'}
+          </button>
+          {downloading && (
+            <button type="button" onClick={() => session.cancelHistory()}>Annuler</button>
+          )}
+          <button type="button" disabled={storedRows.length === 0} onClick={exportCsv}>
+            Exporter en CSV ({storedRows.length} lignes)
+          </button>
+        </div>
+        {downloading && history.announced !== null && history.announced > 0 && (
+          <progress value={history.receivedRows} max={history.announced} style={{ width: '100%' }} />
+        )}
+        <p className="muted" aria-live="polite">
+          {downloading
+            ? `${history.receivedRows}${history.announced !== null ? `/${history.announced}` : ''} lignes reçues`
+              + ` · ${history.fragments} fragments`
+              + (history.gaps > 0 ? ` · ${history.gaps} lacune(s)` : '')
+            : history.message ?? (storedRows.length > 0
+              ? `${storedRows.length} lignes en local, de ${storedRows[storedRows.length - 1]?.date} à ${storedRows[0]?.date}.`
+              : 'Aucun historique téléchargé pour le moment.')}
+        </p>
+        {storedRows.length > 0 && (
+          <ol className="journal">
+            {storedRows.slice(0, 10).map((row) => (
+              <li key={row.key}><code>{row.date}</code>{row.partial ? ' (partiel)' : ''}</li>
+            ))}
+          </ol>
+        )}
       </section>
 
       <section aria-label="Diagnostic">

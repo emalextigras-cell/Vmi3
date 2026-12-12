@@ -47,7 +47,9 @@ export const toHex = (a: ArrayLike<number>): string =>
 
 export type VmiNotification =
   | { kind: 'invalid'; type: number; length: number; reason: 'truncated' | 'length' | 'checksum' }
-  | { kind: 'history'; valid: boolean; length: number }
+  | { kind: 'history'; valid: true; length: number; sequence: number; chunkIndex: number; blockType: number; payload: Uint8Array }
+  | { kind: 'history'; valid: false; length: number; reason: 'truncated' | 'length' | 'checksum' }
+  | { kind: 'history-prepare'; length: number }
   | { kind: 'history-count'; count: number; length: number }
   | { kind: 'ack'; length: number }
   | {
@@ -82,12 +84,12 @@ export function decodeNotification(input: Uint8Array | ArrayBuffer | number[]): 
   const bytes = input instanceof Uint8Array ? input : new Uint8Array(input as ArrayBuffer);
   if (bytes.length < 3 || bytes[0] !== 0xa5 || bytes[1] !== 0xb6) return null;
   const type = bytes[2] ?? 0;
-  const requiredLengths: Record<number, number> = { 0x01: 61, 0x02: 15, 0x03: 15, 0x04: 11, 0x23: 6, 0x30: 116 };
+  const requiredLengths: Record<number, number> = { 0x01: 61, 0x02: 15, 0x03: 15, 0x04: 11, 0x23: 6, 0x30: 116, 0x50: 21 };
   const requiredLength = requiredLengths[type];
   if (!requiredLength) return { kind: 'unknown', type, length: bytes.length };
   const invalid = (reason: 'truncated' | 'length' | 'checksum'): VmiNotification =>
     type === 0x30
-      ? { kind: 'history', valid: false, length: bytes.length }
+      ? { kind: 'history', valid: false, length: bytes.length, reason }
       : { kind: 'invalid', type, length: bytes.length, reason };
 
   if (bytes.length < 5) return invalid('truncated');
@@ -99,7 +101,18 @@ export function decodeNotification(input: Uint8Array | ArrayBuffer | number[]): 
   const u16 = (i: number): number => (bytes[i] ?? 0) | ((bytes[i + 1] ?? 0) << 8);
   const u8 = (i: number): number => bytes[i] ?? 0;
 
-  if (type === 0x30) return { kind: 'history', valid: true, length: frameLength };
+  if (type === 0x30) {
+    // Capture VMI+ : séquence u16 octets 9-10, bloc octet 11, fragment
+    // octet 12 (pas de 10), texte CSV latin-1 dès l'octet 14.
+    let end = 14;
+    while (end < frameLength - 1 && bytes[end] !== 0) end++;
+    return {
+      kind: 'history', valid: true, length: frameLength,
+      sequence: u16(9), chunkIndex: u8(12), blockType: u8(11),
+      payload: bytes.slice(14, end),
+    };
+  }
+  if (type === 0x50) return { kind: 'history-prepare', length: frameLength };
   if (type === 0x01) {
     const volume = u16(22);
     const renewal = u16(47);

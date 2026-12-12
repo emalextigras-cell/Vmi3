@@ -1,4 +1,5 @@
 import type { ProbesNotification, RoomNotification, StateNotification } from '../protocol/vmi';
+import type { HistoryStore } from '../domain/history';
 
 /** Sous-ensemble Web Bluetooth utilisé — injectable pour les tests. */
 export interface BleDescriptor {
@@ -67,6 +68,24 @@ export interface DiagnosticEntry {
   errorName?: string;
 }
 
+export type HistoryStatus = 'idle' | 'downloading' | 'done' | 'cancelled' | 'error';
+
+export interface HistorySnapshot {
+  status: HistoryStatus;
+  /** Lignes annoncées par la VMI (registre 0x20), null si inconnu. */
+  announced: number | null;
+  /** Lignes datées reçues pendant ce transfert. */
+  receivedRows: number;
+  /** Nouvelles lignes ajoutées au stockage local. */
+  newRows: number;
+  fragments: number;
+  gaps: number;
+  invalidFrames: number;
+  message: string | null;
+  /** Historique stocké localement (dédupliqué), pour liste et export. */
+  store: HistoryStore;
+}
+
 export interface SessionSnapshot {
   status: SessionStatus;
   deviceName: string | null;
@@ -78,6 +97,9 @@ export interface SessionSnapshot {
   statusDetail: string | null;
   /** Appareil déjà sélectionné, réutilisable sans rouvrir le sélecteur. */
   hasKnownDevice: boolean;
+  /** Mise à l'heure envoyée à la connexion (comme VMI+) : ack reçu ou non. */
+  clockSynced: boolean | null;
+  history: HistorySnapshot;
 }
 
 export const STATUS_LABELS: Record<SessionStatus, string> = {
