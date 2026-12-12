@@ -5,7 +5,8 @@ import type { BleCharacteristic, BleDevice, BleValueEvent, BluetoothLike, LockMa
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 class FakeChar implements BleCharacteristic {
-  properties = { notify: true, indicate: false, read: true };
+  uuid: string | undefined;
+  properties = { notify: true, indicate: false, read: true, write: true, writeWithoutResponse: false };
   readCalls = 0;
   listeners = new Set<(e: BleValueEvent) => void>();
   writes: Uint8Array[] = [];
@@ -14,11 +15,16 @@ class FakeChar implements BleCharacteristic {
   constructor(private opts: {
     hangNotifications?: boolean; hangTimes?: number; rejectNotifications?: boolean;
     onWrite?: (f: Uint8Array) => void; label?: string; order?: string[];
-  } = {}) {}
+    uuid?: string; indicateOnly?: boolean; emitOnStart?: boolean;
+  } = {}) {
+    this.uuid = opts.uuid;
+    if (opts.indicateOnly) this.properties = { ...this.properties, notify: false, indicate: true };
+  }
   async readValue(): Promise<DataView> { this.readCalls++; return new DataView(new ArrayBuffer(1)); }
   async startNotifications(): Promise<BleCharacteristic> {
     this.startCalls++;
     this.opts.order?.push(this.opts.label ?? '?');
+    if (this.opts.emitOnStart) this.emit(new Uint8Array([0xde, 0xad]));
     if (this.opts.rejectNotifications) throw new Error('notifications refusées');
     if (this.opts.hangNotifications || this.startCalls <= (this.opts.hangTimes ?? 0)) {
       return new Promise(() => { /* pendante comme sur le terrain */ });
@@ -55,21 +61,51 @@ function stateFrame(): Uint8Array {
   return bytes;
 }
 
+interface ExtraSpec {
+  service: 'command' | 'telemetry'; uuid: string; label: string;
+  hang?: boolean; reject?: boolean; indicateOnly?: boolean; emitOnStart?: boolean;
+}
+
 function makeWorld(opts: {
   telemetryHangs?: boolean; telemetryHangTimes?: number; telemetryRejects?: boolean;
   lockAvailable?: boolean; withLocks?: boolean; serviceNotFoundTimes?: number;
+  extras?: ExtraSpec[];
 } = {}) {
   const order: string[] = [];
   const telemetry = new FakeChar({
+    uuid: '0003caa2-0000-1000-8000-00805f9b0131',
     hangNotifications: opts.telemetryHangs ?? false,
     hangTimes: opts.telemetryHangTimes ?? 0,
     rejectNotifications: opts.telemetryRejects ?? false,
     label: 'telemetry', order,
   });
   const command = new FakeChar({
+    uuid: '0003cbb1-0000-1000-8000-00805f9b0131',
     label: 'command', order,
     onWrite: (frame) => { if (frame[5] === 3) queueMicrotask(() => command.emit(stateFrame())); },
   });
+  const extras = (opts.extras ?? []).map((spec) => ({
+    spec,
+    char: new FakeChar({
+      uuid: spec.uuid, label: spec.label, order,
+      hangNotifications: spec.hang ?? false,
+      rejectNotifications: spec.reject ?? false,
+      indicateOnly: spec.indicateOnly ?? false,
+      emitOnStart: spec.emitOnStart ?? false,
+    }),
+  }));
+  const serviceFor = (uuid: string) => {
+    const isCommand = uuid.includes('cbbb');
+    const main = isCommand ? command : telemetry;
+    const mine = extras.filter((x) => (x.spec.service === 'command') === isCommand).map((x) => x.char);
+    return {
+      uuid,
+      async getCharacteristic(u: string) {
+        return [main, ...mine].find((c) => c.uuid === u) ?? main;
+      },
+      async getCharacteristics() { return [main, ...mine]; },
+    };
+  };
   let serviceCalls = 0; let fullDiscoveryCalls = 0;
   const disconnectListeners = new Set<() => void>();
   const device: BleDevice = {
@@ -86,13 +122,13 @@ function makeWorld(opts: {
         if (serviceCalls <= (opts.serviceNotFoundTimes ?? 0)) {
           throw Object.assign(new Error(`No Services matching UUID ${uuid} found in Device.`), { name: 'NotFoundError' });
         }
-        return { uuid, async getCharacteristic() { return uuid.includes('cbbb') ? command : telemetry; } };
+        return serviceFor(uuid);
       },
       async getPrimaryServices() {
         fullDiscoveryCalls++;
         return [
-          { uuid: '0003cbbb-0000-1000-8000-00805f9b0131', async getCharacteristic() { return command; } },
-          { uuid: '0003cab5-0000-1000-8000-00805f9b0131', async getCharacteristic() { return telemetry; } },
+          serviceFor('0003cbbb-0000-1000-8000-00805f9b0131'),
+          serviceFor('0003cab5-0000-1000-8000-00805f9b0131'),
         ];
       },
     },
@@ -116,10 +152,11 @@ function makeWorld(opts: {
       telemetryNotificationsMs: 30, commandNotificationsMs: 30, responseMs: 50,
       pollIntervalMs: 10_000, watchdogMs: 60_000, disconnectMs: 200,
       retryDelayMs: 10, retryLongDelayMs: 10, preNotificationDelayMs: 1, settleAfterConnectMs: 1,
+      extraNotificationsMs: 30,
       postDisconnectCooldownMs: 20,
     },
   });
-  return { session, command, telemetry, device, order, fullDiscoveryCalls: () => fullDiscoveryCalls, isLockHeld: () => lockHeld, requestDeviceCalls: () => requestDeviceCalls };
+  return { session, command, telemetry, extras, device, order, fullDiscoveryCalls: () => fullDiscoveryCalls, isLockHeld: () => lockHeld, requestDeviceCalls: () => requestDeviceCalls };
 }
 
 describe('VmiBleSession', () => {
@@ -269,5 +306,76 @@ describe('VmiBleSession', () => {
     expect(session.snapshot().lastError).toContain('manuelle');
     await sleep(30);
     expect(session.snapshot().status).toBe('error'); // toujours pas reconnecté
+  });
+
+  it('énumère et s’abonne à toutes les caractéristiques notify/indicate, inventaire journalisé', async () => {
+    const { session, extras, order } = makeWorld({
+      extras: [
+        { service: 'command', uuid: '0003cbb2-0000-1000-8000-00805f9b0131', label: 'extra-cmd' },
+        { service: 'telemetry', uuid: '0003caa3-0000-1000-8000-00805f9b0131', label: 'extra-tel', indicateOnly: true },
+      ],
+    });
+    await session.connect();
+    await sleep(20);
+    const snap = session.snapshot();
+    expect(snap.status).toBe('connected');
+    expect(snap.data.state?.volume).toBe(100);
+    // Annexes abonnées avant les canaux données, ordre journalisé.
+    expect(order).toEqual(['extra-cmd', 'extra-tel', 'telemetry', 'command']);
+    for (const x of extras) expect(x.char.startCalls).toBe(1);
+    const inventory = snap.diagnostic.filter((d) => d.step === 'characteristics.inventory');
+    expect(inventory).toHaveLength(4);
+    expect(inventory.some((d) => d.message.includes('0003cbb1-0000-1000-8000-00805f9b0131')
+      && d.message.includes('notify') && d.message.includes('canal données'))).toBe(true);
+    expect(inventory.some((d) => d.message.includes('0003caa3-0000-1000-8000-00805f9b0131')
+      && d.message.includes('indicate'))).toBe(true);
+    expect(snap.diagnostic.some((d) => d.step === 'notifications.order')).toBe(true);
+    expect(snap.diagnostic.some((d) => d.step === 'characteristics.listeners')).toBe(true);
+    await session.disconnect();
+    expect(session.snapshot().status).toBe('idle');
+  });
+
+  it('notification spontanée sur caractéristique annexe : comptée, ignorée, session intacte', async () => {
+    const { session, extras } = makeWorld({
+      extras: [{ service: 'telemetry', uuid: '0003caa3-0000-1000-8000-00805f9b0131', label: 'extra-tel', emitOnStart: true }],
+    });
+    await session.connect();
+    await sleep(20);
+    expect(session.snapshot().status).toBe('connected');
+    extras[0]!.char.emit(new Uint8Array([1, 2, 3]));
+    const snap = session.snapshot();
+    expect(snap.status).toBe('connected');
+    expect(snap.data.state?.volume).toBe(100);
+    const notes = snap.diagnostic.filter((d) => d.step === 'notifications.extra');
+    expect(notes.some((d) => d.message.includes('n°1'))).toBe(true);
+    expect(notes.some((d) => d.message.includes('n°2'))).toBe(true);
+    await session.disconnect();
+  });
+
+  it('abonnement annexe pendant -> abandon borné, erreur propre, verrou libéré', async () => {
+    const { session, extras, device, isLockHeld } = makeWorld({
+      extras: [{ service: 'command', uuid: '0003cbb2-0000-1000-8000-00805f9b0131', label: 'extra-cmd', hang: true }],
+    });
+    await session.connect();
+    const snap = session.snapshot();
+    expect(snap.status).toBe('error');
+    expect(snap.lastError).toContain('3 tentatives');
+    expect(extras[0]!.char.startCalls).toBe(3);
+    expect(device.gatt?.connected).toBe(false);
+    await sleep(0);
+    expect(isLockHeld()).toBe(false);
+  });
+
+  it('abonnement annexe rejeté franchement -> ignoré, pas de mode dégradé', async () => {
+    const { session } = makeWorld({
+      extras: [{ service: 'command', uuid: '0003cbb2-0000-1000-8000-00805f9b0131', label: 'extra-cmd', reject: true }],
+    });
+    await session.connect();
+    await sleep(20);
+    const snap = session.snapshot();
+    expect(snap.status).toBe('connected');
+    expect(snap.degradedReasons).toEqual([]);
+    expect(snap.diagnostic.some((d) => d.message.includes('rejetée, ignorée'))).toBe(true);
+    await session.disconnect();
   });
 });
