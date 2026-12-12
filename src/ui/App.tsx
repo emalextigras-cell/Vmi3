@@ -3,7 +3,7 @@ import { VmiBleSession } from '../ble/session';
 import { STATUS_LABELS, type SessionSnapshot } from '../ble/types';
 import { formatDiagnostic } from '../domain/diagnostic';
 
-const BUSY = new Set(['acquiring-lock', 'selecting', 'connecting', 'discovering', 'enabling-notifications', 'disconnecting']);
+const BUSY = new Set(['acquiring-lock', 'selecting', 'connecting', 'discovering', 'enabling-notifications', 'retrying', 'disconnecting']);
 
 export function App(): React.JSX.Element {
   const session = useMemo(() => new VmiBleSession(), []);

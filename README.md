@@ -9,8 +9,10 @@ Bluetooth fiable. Vmi2 reste le repli.
 - `src/protocol/` — protocole VMI pur (UUID, CRC, trames, décodage), validé dans Vmi2, testé.
 - `src/ble/` — noyau BLE TypeScript pur, sans React : machine à états explicite,
   événements typés (snapshots), verrou Web Locks inter-onglets fail-closed,
-  timeouts par étape, notifications télémétrie/commande optionnelles (mode
-  dégradé explicite), déconnexion confirmée, aucune reconnexion automatique.
+  timeouts par étape, activation de notifications rejetée = mode dégradé
+  explicite, activation pendante = abandon + réessais bornés au même appareil
+  (la promesse pendante bloque la file GATT), déconnexion confirmée avec
+  `stopNotifications()`, aucune reconnexion automatique.
 - `src/domain/` — diagnostic structuré copiable.
 - `src/ui/` — interface React (affichage + intentions uniquement).
 

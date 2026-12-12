@@ -4,6 +4,7 @@ import type { ProbesNotification, RoomNotification, StateNotification } from '..
 export interface BleCharacteristic {
   properties?: { notify?: boolean; indicate?: boolean };
   startNotifications(): Promise<BleCharacteristic>;
+  stopNotifications?(): Promise<BleCharacteristic>;
   writeValueWithResponse?(value: BufferSource): Promise<void>;
   writeValueWithoutResponse?(value: BufferSource): Promise<void>;
   writeValue?(value: BufferSource): Promise<void>;
@@ -34,7 +35,7 @@ export interface LockManagerLike {
 
 export type SessionStatus =
   | 'idle' | 'acquiring-lock' | 'selecting' | 'connecting' | 'discovering'
-  | 'enabling-notifications' | 'connected' | 'degraded' | 'disconnecting' | 'error';
+  | 'enabling-notifications' | 'retrying' | 'connected' | 'degraded' | 'disconnecting' | 'error';
 
 export interface LiveData {
   state?: StateNotification;
@@ -68,6 +69,7 @@ export const STATUS_LABELS: Record<SessionStatus, string> = {
   connecting: 'Connexion GATT…',
   discovering: 'Découverte des services…',
   'enabling-notifications': 'Activation des notifications…',
+  retrying: 'Nouvelle tentative de connexion…',
   connected: 'Connecté',
   degraded: 'Connecté (mode dégradé)',
   disconnecting: 'Déconnexion…',
