@@ -29,7 +29,7 @@ export interface BleDevice {
   removeEventListener(type: 'gattserverdisconnected', listener: () => void): void;
 }
 export interface BluetoothLike {
-  requestDevice(options: { acceptAllDevices: boolean; optionalServices: string[] }): Promise<BleDevice>;
+  requestDevice(options: { filters: { services?: string[]; namePrefix?: string }[]; optionalServices: string[] }): Promise<BleDevice>;
 }
 export interface LockManagerLike {
   request<T>(name: string, options: { ifAvailable: true }, callback: (lock: object | null) => Promise<T>): Promise<T>;
