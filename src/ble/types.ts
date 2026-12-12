@@ -2,9 +2,10 @@ import type { ProbesNotification, RoomNotification, StateNotification } from '..
 
 /** Sous-ensemble Web Bluetooth utilisé — injectable pour les tests. */
 export interface BleCharacteristic {
-  properties?: { notify?: boolean; indicate?: boolean };
+  properties?: { notify?: boolean; indicate?: boolean; read?: boolean };
   startNotifications(): Promise<BleCharacteristic>;
   stopNotifications?(): Promise<BleCharacteristic>;
+  readValue?(): Promise<DataView>;
   writeValueWithResponse?(value: BufferSource): Promise<void>;
   writeValueWithoutResponse?(value: BufferSource): Promise<void>;
   writeValue?(value: BufferSource): Promise<void>;
@@ -12,12 +13,13 @@ export interface BleCharacteristic {
   removeEventListener(type: 'characteristicvaluechanged', listener: (e: BleValueEvent) => void): void;
 }
 export interface BleValueEvent { target: BleCharacteristic & { value?: DataView } }
-export interface BleService { getCharacteristic(uuid: string): Promise<BleCharacteristic> }
+export interface BleService { uuid?: string; getCharacteristic(uuid: string): Promise<BleCharacteristic> }
 export interface BleServer {
   connected: boolean;
   connect(): Promise<BleServer>;
   disconnect(): void;
   getPrimaryService(uuid: string): Promise<BleService>;
+  getPrimaryServices?(): Promise<BleService[]>;
 }
 export interface BleDevice {
   id: string;
@@ -60,6 +62,7 @@ export interface SessionSnapshot {
   data: LiveData;
   diagnostic: DiagnosticEntry[];
   connectedAt: number | null;
+  statusDetail: string | null;
 }
 
 export const STATUS_LABELS: Record<SessionStatus, string> = {

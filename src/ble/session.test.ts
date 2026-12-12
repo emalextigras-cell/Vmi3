@@ -5,17 +5,20 @@ import type { BleCharacteristic, BleDevice, BleValueEvent, BluetoothLike, LockMa
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 class FakeChar implements BleCharacteristic {
-  properties = { notify: true, indicate: false };
+  properties = { notify: true, indicate: false, read: true };
+  readCalls = 0;
   listeners = new Set<(e: BleValueEvent) => void>();
   writes: Uint8Array[] = [];
   startCalls = 0;
   stopCalls = 0;
   constructor(private opts: {
     hangNotifications?: boolean; hangTimes?: number; rejectNotifications?: boolean;
-    onWrite?: (f: Uint8Array) => void;
+    onWrite?: (f: Uint8Array) => void; label?: string; order?: string[];
   } = {}) {}
+  async readValue(): Promise<DataView> { this.readCalls++; return new DataView(new ArrayBuffer(1)); }
   async startNotifications(): Promise<BleCharacteristic> {
     this.startCalls++;
+    this.opts.order?.push(this.opts.label ?? '?');
     if (this.opts.rejectNotifications) throw new Error('notifications refusées');
     if (this.opts.hangNotifications || this.startCalls <= (this.opts.hangTimes ?? 0)) {
       return new Promise(() => { /* pendante comme sur le terrain */ });
@@ -54,16 +57,20 @@ function stateFrame(): Uint8Array {
 
 function makeWorld(opts: {
   telemetryHangs?: boolean; telemetryHangTimes?: number; telemetryRejects?: boolean;
-  lockAvailable?: boolean; withLocks?: boolean;
+  lockAvailable?: boolean; withLocks?: boolean; serviceNotFoundTimes?: number;
 } = {}) {
+  const order: string[] = [];
   const telemetry = new FakeChar({
     hangNotifications: opts.telemetryHangs ?? false,
     hangTimes: opts.telemetryHangTimes ?? 0,
     rejectNotifications: opts.telemetryRejects ?? false,
+    label: 'telemetry', order,
   });
   const command = new FakeChar({
+    label: 'command', order,
     onWrite: (frame) => { if (frame[5] === 3) queueMicrotask(() => command.emit(stateFrame())); },
   });
+  let serviceCalls = 0; let fullDiscoveryCalls = 0;
   const disconnectListeners = new Set<() => void>();
   const device: BleDevice = {
     id: 'vmi-1', name: 'VMI Purevent',
@@ -75,7 +82,18 @@ function makeWorld(opts: {
         queueMicrotask(() => disconnectListeners.forEach((l) => l()));
       },
       async getPrimaryService(uuid: string) {
-        return { async getCharacteristic() { return uuid.includes('cbbb') ? command : telemetry; } };
+        serviceCalls++;
+        if (serviceCalls <= (opts.serviceNotFoundTimes ?? 0)) {
+          throw Object.assign(new Error(`No Services matching UUID ${uuid} found in Device.`), { name: 'NotFoundError' });
+        }
+        return { uuid, async getCharacteristic() { return uuid.includes('cbbb') ? command : telemetry; } };
+      },
+      async getPrimaryServices() {
+        fullDiscoveryCalls++;
+        return [
+          { uuid: '0003cbbb-0000-1000-8000-00805f9b0131', async getCharacteristic() { return command; } },
+          { uuid: '0003cab5-0000-1000-8000-00805f9b0131', async getCharacteristic() { return telemetry; } },
+        ];
       },
     },
     addEventListener(_t, l) { disconnectListeners.add(l); },
@@ -96,10 +114,11 @@ function makeWorld(opts: {
     timeouts: {
       telemetryNotificationsMs: 30, commandNotificationsMs: 30, responseMs: 50,
       pollIntervalMs: 10_000, watchdogMs: 60_000, disconnectMs: 200,
-      retryDelayMs: 10, postDisconnectCooldownMs: 0, stopNotificationsMs: 50,
+      retryDelayMs: 10, retryLongDelayMs: 10, preNotificationDelayMs: 1, readMs: 50,
+      postDisconnectCooldownMs: 0, stopNotificationsMs: 50,
     },
   });
-  return { session, command, telemetry, device, isLockHeld: () => lockHeld };
+  return { session, command, telemetry, device, order, fullDiscoveryCalls: () => fullDiscoveryCalls, isLockHeld: () => lockHeld };
 }
 
 describe('VmiBleSession', () => {
@@ -151,7 +170,7 @@ describe('VmiBleSession', () => {
     const snap = session.snapshot();
     expect(snap.status).toBe('error');
     expect(snap.lastError).toContain('3 tentatives');
-    expect(snap.lastError).toContain('Attends quelques secondes');
+    expect(snap.lastError).toContain('Attends une minute');
     expect(snap.degradedReasons).toEqual([]);
     expect(telemetry.startCalls).toBe(3);
     expect(device.gatt?.connected).toBe(false);
@@ -176,6 +195,37 @@ describe('VmiBleSession', () => {
     expect(session.snapshot().data.state?.volume).toBe(100);
     await session.disconnect();
     expect(session.snapshot().status).toBe('idle');
+  });
+
+  it('échec télémétrie puis succès commande d’abord à la tentative 2', async () => {
+    const { session, order, command } = makeWorld({ telemetryHangTimes: 1 });
+    await session.connect();
+    await sleep(20);
+    expect(session.snapshot().status).toBe('connected');
+    // Tentative 1 : telemetry (pendante). Tentative 2 : command puis telemetry.
+    expect(order).toEqual(['telemetry', 'command', 'telemetry']);
+    expect(command.readCalls).toBeGreaterThan(0);
+    expect(session.snapshot().diagnostic.some((d) => d.message.includes('commande d’abord'))).toBe(true);
+    await session.disconnect();
+  });
+
+  it('NotFoundError de service réessayable puis succès', async () => {
+    const { session } = makeWorld({ serviceNotFoundTimes: 1 });
+    await session.connect();
+    await sleep(20);
+    expect(session.snapshot().status).toBe('connected');
+    expect(session.snapshot().diagnostic.some((d) => d.message.includes('cache GATT incohérent'))).toBe(true);
+    await session.disconnect();
+  });
+
+  it('deux échecs puis découverte complète à la tentative 3', async () => {
+    const { session, fullDiscoveryCalls } = makeWorld({ telemetryHangTimes: 2 });
+    await session.connect();
+    await sleep(20);
+    expect(session.snapshot().status).toBe('connected');
+    expect(fullDiscoveryCalls()).toBe(1);
+    expect(session.snapshot().diagnostic.some((d) => d.step === 'discovery.full')).toBe(true);
+    await session.disconnect();
   });
 
   it('verrou refusé (autre onglet) -> fail-closed, pas de sélection', async () => {
