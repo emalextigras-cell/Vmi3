@@ -11,6 +11,8 @@ export function formatDiagnostic(snap: SessionSnapshot, now = new Date()): strin
     `Mode dégradé : ${snap.degradedReasons.length ? snap.degradedReasons.join(' ; ') : 'non'}`,
     `Dernière erreur : ${snap.lastError ?? '—'}`,
     `Dernière donnée : ${snap.data.updatedAt ? new Date(snap.data.updatedAt).toLocaleTimeString('fr-FR') : 'aucune'}`,
+    `Horloge VMI : ${snap.clockSynced === true ? 'mise à l’heure confirmée' : snap.clockSynced === false ? 'mise à l’heure sans ack' : '—'}`,
+    `Historique : ${snap.history.status} · ${snap.history.receivedRows}${snap.history.announced !== null ? `/${snap.history.announced}` : ''} lignes reçues · ${snap.history.store.rows.length} en local · lacunes ${snap.history.gaps}`,
     '',
     'Journal des étapes :',
   ];

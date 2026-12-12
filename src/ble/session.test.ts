@@ -65,6 +65,29 @@ function stateFrame(): Uint8Array {
   return bytes;
 }
 
+function notificationFrame(type: number, payload: number[]): Uint8Array {
+  const frameLength = payload.length + 6;
+  const bytes = new Uint8Array(Math.max(frameLength, 6));
+  bytes[0] = 0xa5; bytes[1] = 0xb6; bytes[2] = type; bytes[4] = frameLength - 6;
+  bytes.set(payload, 5);
+  let checksum = 0;
+  for (let i = 2; i < frameLength - 2; i++) checksum ^= bytes[i] ?? 0;
+  bytes[frameLength - 1] = checksum;
+  return bytes;
+}
+
+function historyFrame(sequence: number, chunkIndex: number, text: string): Uint8Array {
+  const bytes = new Uint8Array(116);
+  bytes.set([0xa5, 0xb6, 0x30, 0x06, 0x6e], 0);
+  bytes[9] = sequence & 0xff; bytes[10] = sequence >> 8;
+  bytes[11] = 5; bytes[12] = chunkIndex;
+  for (let i = 0; i < text.length && 14 + i < 99; i++) bytes[14 + i] = text.charCodeAt(i) & 0xff;
+  let checksum = 0;
+  for (let i = 2; i < 114; i++) checksum ^= bytes[i] ?? 0;
+  bytes[115] = checksum;
+  return bytes;
+}
+
 interface ExtraSpec {
   service: 'command' | 'telemetry'; uuid: string; label: string;
   hang?: boolean; reject?: boolean; indicateOnly?: boolean; emitOnStart?: boolean;
@@ -75,6 +98,7 @@ function makeWorld(opts: {
   lockAvailable?: boolean; withLocks?: boolean; serviceNotFoundTimes?: number;
   extras?: ExtraSpec[];
   stopHang?: boolean; telemetryHangFromCall?: number; gattHangTimes?: number;
+  clockAck?: boolean; historyInactivityMs?: number; historyResponder?: (frame: Uint8Array, emit: (b: Uint8Array) => void) => void;
 } = {}) {
   const order: string[] = [];
   const telemetry = new FakeChar({
@@ -89,7 +113,12 @@ function makeWorld(opts: {
   const command = new FakeChar({
     uuid: '0003cbb1-0000-1000-8000-00805f9b0131',
     label: 'command', order, stopHang: opts.stopHang,
-    onWrite: (frame) => { if (frame[5] === 3) queueMicrotask(() => command.emit(stateFrame())); },
+    onWrite: (frame) => {
+      if (frame[2] === 0x1a && opts.clockAck !== false) {
+        queueMicrotask(() => telemetry.emit(notificationFrame(0x23, [0])));
+      } else if (frame[5] === 3) queueMicrotask(() => command.emit(stateFrame()));
+      opts.historyResponder?.(frame, (b) => telemetry.emit(b));
+    },
   });
   const extras = (opts.extras ?? []).map((spec) => ({
     spec,
@@ -156,6 +185,11 @@ function makeWorld(opts: {
       try { return await callback({}); } finally { lockHeld = false; }
     },
   };
+  const memory = new Map<string, string>();
+  const memoryStorage = {
+    getItem: (k: string) => memory.get(k) ?? null,
+    setItem: (k: string, v: string) => { memory.set(k, v); },
+  };
   const session = new VmiBleSession({
     bluetooth,
     locks: opts.withLocks === false ? null : locks,
@@ -165,9 +199,11 @@ function makeWorld(opts: {
       retryDelayMs: 10, retryLongDelayMs: 10, preNotificationDelayMs: 1, settleAfterConnectMs: 1,
       extraNotificationsMs: 30,
       postDisconnectCooldownMs: 20, stopNotificationsMs: 20, gattConnectMs: 30,
+      clockAckMs: 30, historyInactivityMs: opts.historyInactivityMs ?? 60, historyResponseMs: 50,
     },
+    storage: memoryStorage,
   });
-  return { session, command, telemetry, extras, device, order, fullDiscoveryCalls: () => fullDiscoveryCalls, gattConnectCalls: () => gattConnectCalls, isLockHeld: () => lockHeld, requestDeviceCalls: () => requestDeviceCalls };
+  return { session, command, telemetry, extras, device, order, memory, fullDiscoveryCalls: () => fullDiscoveryCalls, gattConnectCalls: () => gattConnectCalls, isLockHeld: () => lockHeld, requestDeviceCalls: () => requestDeviceCalls };
 }
 
 describe('VmiBleSession', () => {
@@ -461,5 +497,93 @@ describe('VmiBleSession', () => {
     expect(snap.lastError).toContain('1 session(s) réussie(s)');
     expect(snap.lastError).toContain('quelques minutes');
     expect(snap.diagnostic.some((d) => d.message.includes('session réussie n°1'))).toBe(true);
+  });
+});
+
+describe('mise à l’heure et historique', () => {
+  it('envoie la trame 0x1A à la connexion et journalise l’ack 0x23', async () => {
+    const { session, command } = makeWorld();
+    await session.connect();
+    await sleep(20);
+    expect(command.writes.some((f) => f[2] === 0x1a)).toBe(true);
+    expect(session.snapshot().clockSynced).toBe(true);
+    expect(session.snapshot().diagnostic.some((d) => d.step === 'clock.sync'
+      && d.message.includes('ack 0x23'))).toBe(true);
+    await session.disconnect();
+  });
+
+  it('ack horloge absent : session poursuivie, polling actif', async () => {
+    const { session } = makeWorld({ clockAck: false });
+    await session.connect();
+    await sleep(60);
+    expect(session.snapshot().status).toBe('connected');
+    expect(session.snapshot().clockSynced).toBe(false);
+    expect(session.snapshot().data.state?.volume).toBe(100);
+    await session.disconnect();
+  });
+
+  it('télécharge l’historique : séquence 0x2C/0x20/0x22, progression, stockage, polling suspendu', async () => {
+    const row = (date: string, counter: number) =>
+      `\n${date};1;2;3;4;5;6;7;8;9;10;${counter};`;
+    const { session, command, memory } = makeWorld({
+      historyResponder: (frame, emit) => {
+        if (frame[5] === 0x2c) queueMicrotask(() => emit(notificationFrame(0x50, new Array(15).fill(0))));
+        if (frame[5] === 0x20) queueMicrotask(() => emit(notificationFrame(0x04, [0x02, 2, 0, 0, 0])));
+        if (frame[5] === 0x22) queueMicrotask(() => {
+          emit(historyFrame(0, 0, 'Date;Event;Vol\r'));
+          for (const [seq, text] of [[1, row('02/01/2026 10:00:00', 43)], [2, row('01/01/2026 10:00:00', 42)]] as const) {
+            for (let chunk = 0; chunk < 50; chunk += 10) {
+              emit(historyFrame(seq, chunk, chunk === 0 ? text : ';'));
+            }
+          }
+        });
+      },
+    });
+    await session.connect();
+    await sleep(20);
+    const pollWritesBefore = command.writes.filter((f) => f[5] === 3).length;
+    await session.downloadHistory();
+    const snap = session.snapshot();
+    expect(snap.history.status).toBe('done');
+    expect(snap.history.announced).toBe(2);
+    expect(snap.history.receivedRows).toBe(2);
+    expect(snap.history.newRows).toBe(2);
+    expect(snap.history.store.rows).toHaveLength(2);
+    expect(snap.history.store.rows[0]?.partial).toBe(false);
+    expect(memory.size).toBe(1);
+    // Aucune écriture de polling pendant le transfert.
+    expect(command.writes.filter((f) => f[5] === 3).length).toBe(pollWritesBefore);
+    expect(command.writes.map((f) => f[5])).toContain(0x2c);
+    await session.disconnect();
+  });
+
+  it('annulation : transfert arrêté, lignes partielles conservées', async () => {
+    const { session } = makeWorld({
+      historyInactivityMs: 5_000,
+      historyResponder: (frame, emit) => {
+        if (frame[5] === 0x2c) queueMicrotask(() => emit(notificationFrame(0x50, new Array(15).fill(0))));
+        if (frame[5] === 0x20) queueMicrotask(() => emit(notificationFrame(0x04, [0x02, 100, 0, 0, 0])));
+        if (frame[5] === 0x22) queueMicrotask(() => {
+          emit(historyFrame(0, 0, 'Date;Event;Vol\r'));
+          for (let chunk = 0; chunk < 50; chunk += 10) {
+            emit(historyFrame(1, chunk, chunk === 0
+              ? '\n02/01/2026 10:00:00;1;2;3;4;5;6;7;8;9;10;43;' : ';'));
+          }
+          emit(historyFrame(2, 0, '\n01/01/2026 10:00:00;1;2;3;4;5;6;7;8;9;10;42;'));
+        });
+      },
+    });
+    await session.connect();
+    await sleep(20);
+    const downloading = session.downloadHistory();
+    await sleep(200);
+    expect(session.snapshot().history.status).toBe('downloading');
+    session.cancelHistory();
+    await downloading;
+    const snap = session.snapshot();
+    expect(snap.history.status).toBe('cancelled');
+    expect(snap.history.store.rows.length).toBeGreaterThan(0);
+    expect(snap.history.store.rows[0]?.partial).toBe(true);
+    await session.disconnect();
   });
 });
