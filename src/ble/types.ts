@@ -99,6 +99,10 @@ export interface SessionSnapshot {
   hasKnownDevice: boolean;
   /** Mise à l'heure envoyée à la connexion (comme VMI+) : ack reçu ou non. */
   clockSynced: boolean | null;
+  /** Screen Wake Lock actuellement tenu (écran maintenu allumé). */
+  wakeLockHeld: boolean;
+  /** Screen Wake Lock supporté par ce navigateur. */
+  wakeLockSupported: boolean;
   history: HistorySnapshot;
 }
 

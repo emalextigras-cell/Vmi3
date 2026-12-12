@@ -11,6 +11,7 @@ import type {
   BleCharacteristic, BleDevice, BleServer, BleService, BleValueEvent, BluetoothLike, DiagnosticEntry,
   HistorySnapshot, LiveData, LockManagerLike, SessionSnapshot, SessionStatus,
 } from './types';
+import { ScreenWakeLock, type VisibilityLike, type WakeLockLike } from './wake-lock';
 
 export interface SessionDeps {
   bluetooth?: BluetoothLike | null;
@@ -19,6 +20,10 @@ export interface SessionDeps {
   timeouts?: Partial<typeof DEFAULT_TIMEOUTS>;
   /** Stockage local de l'historique (localStorage par défaut, injectable). */
   storage?: StorageLike | null;
+  /** Screen Wake Lock (navigator.wakeLock par défaut, injectable, null = absent). */
+  wakeLock?: WakeLockLike | null;
+  /** Source visibilitychange (document par défaut, injectable, null = absente). */
+  visibility?: VisibilityLike | null;
 }
 
 export const DEFAULT_TIMEOUTS = {
@@ -204,6 +209,8 @@ export class VmiBleSession {
   private historyBaseline = new Set<string>();
   private historyInactivityTimer: ReturnType<typeof setTimeout> | null = null;
   private historyFinish: ((reason: string) => void) | null = null;
+  /** Écran maintenu allumé dès la connexion, libéré fin de transfert/déconnexion. */
+  private readonly wakeLock: ScreenWakeLock;
 
   constructor(deps: SessionDeps = {}) {
     this.bluetooth = deps.bluetooth === null ? undefined : deps.bluetooth
@@ -216,6 +223,22 @@ export class VmiBleSession {
     this.timeouts = { ...DEFAULT_TIMEOUTS, ...deps.timeouts };
     this.storage = deps.storage;
     this.historyStore = loadHistory(deps.storage);
+    const wakeLockApi = deps.wakeLock === null ? undefined : deps.wakeLock
+      ?? (typeof navigator !== 'undefined'
+        ? (navigator as Navigator & { wakeLock?: WakeLockLike }).wakeLock
+        : undefined);
+    const visibility = deps.visibility === null ? undefined : deps.visibility
+      ?? (typeof document !== 'undefined' ? document : undefined);
+    this.wakeLock = new ScreenWakeLock(wakeLockApi, visibility, (_held, event, detail) => {
+      const messages = {
+        acquired: 'verrou d’écran tenu (écran maintenu allumé pendant la session/transfert)',
+        released: 'verrou d’écran libéré',
+        'released-by-system': 'verrou d’écran libéré par le système (page masquée) : ré-acquisition au retour visible si session/transfert en cours',
+        refused: `verrou d’écran refusé (${detail ?? 'Error'}) : transfert sans maintien d’écran, échec silencieux`,
+        unsupported: 'verrou d’écran non supporté par ce navigateur : transfert sans maintien d’écran, échec silencieux',
+      } as const;
+      this.log('wake-lock', messages[event]);
+    });
   }
 
   subscribe(listener: (s: SessionSnapshot) => void): () => void {
@@ -236,6 +259,8 @@ export class VmiBleSession {
       statusDetail: this.statusDetail,
       hasKnownDevice: this.knownDevice !== null && !this.forceReselect,
       clockSynced: this.clockSynced,
+      wakeLockHeld: this.wakeLock.held,
+      wakeLockSupported: this.wakeLock.supported,
       history: { ...this.history, store: this.historyStore },
     };
   }
@@ -375,6 +400,10 @@ export class VmiBleSession {
       this.successfulSessions++;
       this.log('session', `${this.degradedReasons.length > 0 ? 'connecté en mode dégradé' : 'connecté'}`
         + ` — session réussie n°${this.successfulSessions} dans cette page`);
+      // Écran maintenu allumé dès la connexion (transfert d'historique de
+      // plusieurs minutes sans acquittement : un écran éteint peut faire
+      // suspendre la page). Échec silencieux si refusé/non supporté.
+      this.wakeLock.acquire();
       // Mise à l'heure comme VMI+ (capture BTSnoop : trame 0x1A après les
       // premières lectures, ack 0x23). Écriture autorisée par Alexis le
       // 2026-12-12 ; attente bornée, un ack absent ne bloque pas la session.
@@ -880,6 +909,9 @@ export class VmiBleSession {
       this.emit();
     });
     this.emit();
+    // Garantie au démarrage du transfert (déjà demandé à la connexion,
+    // mais libéré après un transfert précédent ou par le système).
+    this.wakeLock.acquire();
     this.log('history', 'démarrage : polling suspendu pendant le transfert');
     // Laisse finir un polling en cours avant les écritures du transfert.
     while (this.polling && gen === this.generation) await sleep(25);
@@ -994,6 +1026,9 @@ export class VmiBleSession {
         + `${saved ? '' : ' · stockage local indisponible'}.`,
     };
     this.log('history.finish', this.history.message ?? reason);
+    // Fin, annulation ou erreur du transfert : l'écran peut s'éteindre.
+    // Un nouveau téléchargement le redemandera.
+    this.wakeLock.release();
     const finish = this.historyFinish;
     this.historyFinish = null;
     finish?.(reason);
@@ -1031,6 +1066,8 @@ export class VmiBleSession {
 
   private async teardown(gen: number, confirmed: boolean): Promise<void> {
     if (this.historyAssembler) this.finishHistory('déconnexion', false);
+    // Déconnexion (ou échec de connexion) sans transfert : libérer aussi.
+    this.wakeLock.release();
     if (this.pollTimer) { clearInterval(this.pollTimer); this.pollTimer = null; }
     this.waiters.clear();
     this.detachCharacteristicListeners();
