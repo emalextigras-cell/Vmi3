@@ -37,6 +37,8 @@ export const DEFAULT_TIMEOUTS = {
   settleAfterConnectMs: 15_000,
   /** Stabilisation après déconnexion volontaire avant de réautoriser la connexion (cas réel : reconnexion à 1,2 s = échec systématique). */
   postDisconnectCooldownMs: 5_000,
+  /** Timeout d’abonnement d’une caractéristique annexe (notify/indicate hors canaux données). */
+  extraNotificationsMs: 8_000,
 };
 
 const LOCK_NAME = 'vmi3-ble-session';
@@ -119,6 +121,21 @@ const errorMessage = (e: unknown): string => (e instanceof Error ? e.message : S
  *   jamais de fausse session dégradée sans données ;
  * - déconnexion confirmée avant libération du verrou ;
  * - watchdog seulement quand des données sont attendues (polling actif).
+ *
+ * Régression Chromium ~157/158 (2026-12-12, toutes les variantes d’Alexis
+ * touchées alors qu’avant ça se connectait normalement) : une notification
+ * spontanée sur une caractéristique à laquelle la page n’est pas abonnée
+ * ferait échouer la dispatch GATT et bloquerait la file par appareil ;
+ * l’écriture CCCD de startNotifications() n’est alors jamais acquittée et
+ * pend indéfiniment, alors que la VMI est saine (VMI+ native OK, découverte
+ * GATT OK, toute opération caractéristique pend après la première session).
+ * Contournement : énumérer TOUTES les caractéristiques des deux services,
+ * attacher un écouteur à chacune dès la découverte (aucune notification
+ * « sans wrapper »), puis s’abonner à toutes les notify/indicate.
+ * Pas de stopNotifications() à la déconnexion : choix conservé de
+ * l’itération 4 (simple gatt.disconnect() comme Vmi2) ; l’abonnement total
+ * ne change pas cette donne, désabonner proprement réintroduirait des
+ * écritures CCCD supplémentaires sur une file possiblement fragile.
  */
 export class VmiBleSession {
   private readonly bluetooth: BluetoothLike | undefined;
@@ -131,6 +148,10 @@ export class VmiBleSession {
   private device: BleDevice | null = null;
   private commandChar: BleCharacteristic | null = null;
   private telemetryChar: BleCharacteristic | null = null;
+  /** Caractéristiques annexes notify/indicate, abonnées par contournement Chromium. */
+  private extraChars: { char: BleCharacteristic; label: string; count: number }[] = [];
+  /** Toutes les caractéristiques avec écouteur attaché, pour nettoyage. */
+  private listenedChars: BleCharacteristic[] = [];
   private degradedReasons: string[] = [];
   private lastError: string | null = null;
   private data: LiveData = {};
@@ -323,6 +344,8 @@ export class VmiBleSession {
 
   /** Une tentative complète : GATT, découverte, notifications (stratégie variée). */
   private async setupAttempt(device: BleDevice, strategy: AttemptStrategy): Promise<void> {
+    this.extraChars = [];
+    this.listenedChars = [];
     this.setStatus('connecting');
     const server = await this.step('gatt.connect', this.timeouts.gattConnectMs, () => device.gatt!.connect());
 
@@ -334,37 +357,34 @@ export class VmiBleSession {
     }
 
     this.setStatus('discovering');
+    let commandService: BleService; let telemetryService: BleService;
     try {
-      let commandService: BleService | null | undefined; let telemetryService: BleService | null | undefined;
       if (strategy.fullDiscovery && server.getPrimaryServices) {
         // Rafraîchit le cache GATT de Chrome après un NotFoundError.
         const services = await this.step('discovery.full', this.timeouts.discoveryMs,
           () => server.getPrimaryServices!());
         this.log('discovery.full', `${services.length} service(s) : ${services.map((x) => x.uuid ?? '?').join(', ')}`);
-        commandService = services.find((x) => x.uuid?.toLowerCase() === SERVICE_COMMAND);
-        telemetryService = services.find((x) => x.uuid?.toLowerCase() === SERVICE_TELEMETRY);
-        if (!commandService || !telemetryService) {
+        const foundCommand = services.find((x) => x.uuid?.toLowerCase() === SERVICE_COMMAND);
+        const foundTelemetry = services.find((x) => x.uuid?.toLowerCase() === SERVICE_TELEMETRY);
+        if (!foundCommand || !foundTelemetry) {
           throw Object.assign(new Error('Services VMI absents de la découverte complète.'), { name: 'NotFoundError' });
         }
+        commandService = foundCommand; telemetryService = foundTelemetry;
       } else {
         // Ordre entrelacé service→caractéristique, celui de la session
-        // réussie du 2026-12-12 18:55 et de Vmi2.
+        // réussie du 2026-12-12 18:55 et de Vmi2, étendu à l’énumération
+        // complète de chaque service (contournement régression Chromium).
         commandService = await this.step('service.command', this.timeouts.discoveryMs,
           () => server.getPrimaryService(SERVICE_COMMAND));
-        this.commandChar = await this.step('characteristic.command', this.timeouts.discoveryMs,
-          () => commandService!.getCharacteristic(CHAR_COMMAND));
         telemetryService = await this.step('service.telemetry', this.timeouts.discoveryMs,
           () => server.getPrimaryService(SERVICE_TELEMETRY));
-        this.telemetryChar = await this.step('characteristic.telemetry', this.timeouts.discoveryMs,
-          () => telemetryService!.getCharacteristic(CHAR_TELEMETRY));
-        commandService = null; telemetryService = null;
       }
-      if (commandService && telemetryService) {
-        this.commandChar = await this.step('characteristic.command', this.timeouts.discoveryMs,
-          () => commandService!.getCharacteristic(CHAR_COMMAND));
-        this.telemetryChar = await this.step('characteristic.telemetry', this.timeouts.discoveryMs,
-          () => telemetryService!.getCharacteristic(CHAR_TELEMETRY));
-      }
+      const commandChars = await this.enumerateCharacteristics(commandService, 'commande');
+      const telemetryChars = await this.enumerateCharacteristics(telemetryService, 'télémétrie');
+      this.commandChar = await this.pickCharacteristic(commandService, commandChars, CHAR_COMMAND, 'characteristic.command');
+      this.telemetryChar = await this.pickCharacteristic(telemetryService, telemetryChars, CHAR_TELEMETRY, 'characteristic.telemetry');
+      this.inventoryCharacteristics('commande', commandChars, CHAR_COMMAND);
+      this.inventoryCharacteristics('télémétrie', telemetryChars, CHAR_TELEMETRY);
     } catch (e) {
       if (errorName(e) === 'NotFoundError') {
         throw new RetryableAttempt(`cache GATT incohérent (${errorMessage(e)})`, e instanceof Error ? e : new Error(String(e)));
@@ -372,8 +392,18 @@ export class VmiBleSession {
       throw e;
     }
 
+    // Écouteurs attachés à TOUTES les caractéristiques notify/indicate dès
+    // la découverte, AVANT tout startNotifications : aucune notification
+    // spontanée ne doit arriver « sans wrapper » (régression Chromium).
     this.commandChar!.addEventListener('characteristicvaluechanged', this.onNotification);
     this.telemetryChar!.addEventListener('characteristicvaluechanged', this.onNotification);
+    this.listenedChars = [this.commandChar!, this.telemetryChar!];
+    for (const extra of this.extraChars) {
+      extra.char.addEventListener('characteristicvaluechanged', this.onExtraNotification);
+      this.listenedChars.push(extra.char);
+    }
+    this.log('characteristics.listeners',
+      `écouteurs attachés à ${this.listenedChars.length} caractéristique(s) avant tout abonnement`);
 
     if (strategy.preNotificationDelay && this.timeouts.preNotificationDelayMs > 0) {
       this.log('notifications.stabilisation', `attente ${this.timeouts.preNotificationDelayMs} ms avant activation`);
@@ -389,11 +419,79 @@ export class VmiBleSession {
       this.timeouts.commandNotificationsMs,
       'Notifications commande indisponibles : réponses possiblement absentes.',
       );
+    // Abonnement à TOUTES les notify/indicate : annexes d’abord, pour que
+    // plus aucune notification spontanée ne puisse bloquer la file GATT
+    // pendant l’activation des canaux données. Ordre journalisé.
+    const mainOrder = strategy.commandFirst ? ['commande', 'télémétrie'] : ['télémétrie', 'commande'];
+    this.log('notifications.order',
+      `ordre d’abonnement : ${[...this.extraChars.map((x) => x.label), ...mainOrder].join(' → ')}`);
+    for (const extra of this.extraChars) {
+      await this.enableNotifications(extra.char, `notifications.extra.${extra.label}`,
+        this.timeouts.extraNotificationsMs, null);
+    }
     // Rejet franc = dégradé viable ; timeout (promesse pendante) =
     // NotificationTimeout, tentative abandonnée puis autre stratégie.
     if (strategy.commandFirst) { await command(); await telemetry(); }
     else { await telemetry(); await command(); }
   }
+
+  /** Énumère toutes les caractéristiques d’un service (repli : canal connu seul). */
+  private async enumerateCharacteristics(service: BleService, label: string): Promise<BleCharacteristic[]> {
+    if (!service.getCharacteristics) {
+      this.log(`characteristics.${label}`, 'getCharacteristics indisponible : canal connu seul');
+      return [];
+    }
+    const chars = await this.step(`characteristics.${label}`, this.timeouts.discoveryMs,
+      () => service.getCharacteristics!());
+    this.log(`characteristics.${label}`, `${chars.length} caractéristique(s) énumérée(s)`);
+    return chars;
+  }
+
+  private async pickCharacteristic(
+    service: BleService, chars: BleCharacteristic[], uuid: string, stepName: string,
+  ): Promise<BleCharacteristic> {
+    const found = chars.find((c) => c.uuid?.toLowerCase() === uuid);
+    if (found) {
+      this.log(stepName, `trouvée dans l’énumération : ${uuid}`);
+      return found;
+    }
+    return this.step(stepName, this.timeouts.discoveryMs, () => service.getCharacteristic(uuid));
+  }
+
+  /**
+   * Inventaire diagnostic + collecte des annexes notify/indicate.
+   * Une ligne par caractéristique : UUID complet et propriétés.
+   */
+  private inventoryCharacteristics(serviceLabel: string, chars: BleCharacteristic[], mainUuid: string): void {
+    for (const char of chars) {
+      const props = char.properties ?? {};
+      const flags = [
+        props.notify ? 'notify' : null,
+        props.indicate ? 'indicate' : null,
+        props.read ? 'read' : null,
+        props.write ? 'write' : null,
+        props.writeWithoutResponse ? 'writeWithoutResponse' : null,
+      ].filter(Boolean).join(',') || 'aucune';
+      const isMain = char.uuid?.toLowerCase() === mainUuid;
+      this.log('characteristics.inventory',
+        `${serviceLabel} ${char.uuid ?? '?'} [${flags}]${isMain ? ' (canal données)' : ''}`);
+      if (!isMain && (props.notify || props.indicate)) {
+        const short = (char.uuid ?? 'inconnue').slice(0, 8);
+        this.extraChars.push({ char, label: `${serviceLabel}-${short}`, count: 0 });
+      }
+    }
+  }
+
+  /** Notification annexe : comptée, journalisée, ignorée proprement. */
+  private onExtraNotification = (event: BleValueEvent): void => {
+    const extra = this.extraChars.find((x) => x.char === event.target);
+    if (!extra) return;
+    extra.count++;
+    if (extra.count <= 5 || extra.count % 50 === 0) {
+      this.log('notifications.extra',
+        `notification spontanée ${extra.label} n°${extra.count} ignorée (${event.target.value?.byteLength ?? 0} octets)`);
+    }
+  };
 
   private async waitPostDisconnectCooldown(gen: number): Promise<void> {
     if (this.lastDisconnectedAt === null) return;
@@ -413,8 +511,7 @@ export class VmiBleSession {
    * réessayer sans rouvrir le sélecteur.
    */
   private async abandonAttempt(): Promise<void> {
-    this.commandChar?.removeEventListener('characteristicvaluechanged', this.onNotification);
-    this.telemetryChar?.removeEventListener('characteristicvaluechanged', this.onNotification);
+    this.detachCharacteristicListeners();
     this.commandChar = null;
     this.telemetryChar = null;
     const confirmed = await this.disconnectGatt();
@@ -438,11 +535,20 @@ export class VmiBleSession {
     return confirmed;
   }
 
+  private detachCharacteristicListeners(): void {
+    for (const char of this.listenedChars) {
+      char.removeEventListener('characteristicvaluechanged', this.onNotification);
+      char.removeEventListener('characteristicvaluechanged', this.onExtraNotification);
+    }
+    this.listenedChars = [];
+    this.extraChars = [];
+  }
+
   private async enableNotifications(
-    char: BleCharacteristic, stepName: string, ms: number, degradedReason: string,
+    char: BleCharacteristic, stepName: string, ms: number, degradedReason: string | null,
   ): Promise<void> {
     const started = this.now();
-    this.log(stepName, `début (notify=${String(char.properties?.notify === true)})`);
+    this.log(stepName, `début (notify=${String(char.properties?.notify === true)}, indicate=${String(char.properties?.indicate === true)})`);
     try {
       await withTimeout(char.startNotifications(), ms, stepName);
       this.log(stepName, 'ok', { durationMs: this.now() - started });
@@ -453,7 +559,13 @@ export class VmiBleSession {
         throw new NotificationTimeout(stepName, e);
       }
       // Rejet franc : la promesse est résolue, la file GATT reste libre,
-      // le mode dégradé par polling est réellement viable.
+      // le mode dégradé par polling est réellement viable. Pour une
+      // caractéristique annexe, le rejet est simplement ignoré.
+      if (degradedReason === null) {
+        this.log(stepName, `rejetée, ignorée : ${errorMessage(e)}`,
+          { durationMs: this.now() - started, errorName: errorName(e) });
+        return;
+      }
       this.log(stepName, `dégradé : ${errorMessage(e)}`,
         { durationMs: this.now() - started, errorName: errorName(e) });
       this.degradedReasons = [...this.degradedReasons, degradedReason];
@@ -599,8 +711,7 @@ export class VmiBleSession {
   private async teardown(gen: number, confirmed: boolean): Promise<void> {
     if (this.pollTimer) { clearInterval(this.pollTimer); this.pollTimer = null; }
     this.waiters.clear();
-    this.commandChar?.removeEventListener('characteristicvaluechanged', this.onNotification);
-    this.telemetryChar?.removeEventListener('characteristicvaluechanged', this.onNotification);
+    this.detachCharacteristicListeners();
     this.commandChar = null;
     this.telemetryChar = null;
     this.connectedAt = null;

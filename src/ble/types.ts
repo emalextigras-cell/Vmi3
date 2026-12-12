@@ -2,7 +2,11 @@ import type { ProbesNotification, RoomNotification, StateNotification } from '..
 
 /** Sous-ensemble Web Bluetooth utilisé — injectable pour les tests. */
 export interface BleCharacteristic {
-  properties?: { notify?: boolean; indicate?: boolean; read?: boolean };
+  uuid?: string | undefined;
+  properties?: {
+    notify?: boolean; indicate?: boolean; read?: boolean;
+    write?: boolean; writeWithoutResponse?: boolean;
+  };
   startNotifications(): Promise<BleCharacteristic>;
   stopNotifications?(): Promise<BleCharacteristic>;
   readValue?(): Promise<DataView>;
@@ -13,7 +17,11 @@ export interface BleCharacteristic {
   removeEventListener(type: 'characteristicvaluechanged', listener: (e: BleValueEvent) => void): void;
 }
 export interface BleValueEvent { target: BleCharacteristic & { value?: DataView } }
-export interface BleService { uuid?: string; getCharacteristic(uuid: string): Promise<BleCharacteristic> }
+export interface BleService {
+  uuid?: string;
+  getCharacteristic(uuid: string): Promise<BleCharacteristic>;
+  getCharacteristics?(): Promise<BleCharacteristic[]>;
+}
 export interface BleServer {
   connected: boolean;
   connect(): Promise<BleServer>;
