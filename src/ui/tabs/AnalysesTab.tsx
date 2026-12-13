@@ -9,7 +9,7 @@ import {
 } from '../../domain/period';
 import { usableValue, type PreparedRow, type QualityReport } from '../../domain/quality';
 import { TimeChart, type ChartPoint } from '../Charts';
-import { Card, fmt } from '../common';
+import { Card, fmt, HourStrip } from '../common';
 
 
 /** Point de graphique nettoyé : placeholder/pic exclu = trou marqué, jamais la valeur brute. */
@@ -180,6 +180,12 @@ export function AnalysesTab({
           ]} />
 
           <h3>Profil horaire ΔHA (médianes)</h3>
+          <HourStrip label="Profil horaire, humidité salon et écart hygrométrique"
+            items={hourly.filter((h) => h.count > 0).map((h) => ({
+              key: String(h.hour), top: `${h.hour} h`, icon: 'drop' as const,
+              main: h.salonRh === null ? '—' : `${fmt(h.salonRh, 0)} %`,
+              sub: `ΔHA ${fmt(h.deltaHa, 1)}`,
+            }))} />
           <div className="table-wrap">
             <table>
               <thead><tr><th>Heure</th><th>Relevés</th><th>ΔHA</th><th>HR salon</th></tr></thead>

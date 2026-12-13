@@ -2,7 +2,7 @@ import type { VmiBleSession } from '../../ble/session';
 import type { HistorySnapshot } from '../../ble/types';
 import { historyToCsv } from '../../domain/history';
 import type { DailyMedian } from '../../domain/analysis';
-import { download, fmt } from '../common';
+import { DayPills, download, fmt } from '../common';
 
 export function HistoriqueTab({
   session, history, connected, storedRows, eligibleCount, conflicts, duplicates, daily, periodLabel,
@@ -60,6 +60,17 @@ export function HistoriqueTab({
       {daily.length > 0 && (
         <>
           <h3>Chronologie par journée (médianes, période : {periodLabel})</h3>
+          <DayPills label="Résumés quotidiens"
+            days={daily.slice(-31).map((d) => {
+              const date = new Date(`${d.day}T12:00:00`);
+              return {
+                key: d.day,
+                name: date.toLocaleDateString('fr-FR', { weekday: 'short' }),
+                date: date.toLocaleDateString('fr-FR', { day: 'numeric', month: 'short' }),
+                main: d.salonTemp === null ? '—' : `${fmt(d.salonTemp)}°`,
+                sub: d.salonRh === null ? 'HR —' : `HR ${fmt(d.salonRh, 0)} %`,
+              };
+            })} />
           <div className="table-wrap">
             <table>
               <thead>
