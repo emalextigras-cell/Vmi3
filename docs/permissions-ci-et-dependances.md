@@ -15,8 +15,10 @@ Alexis les crée/remplace lui-même dans le dépôt GitHub.
 
 ## Changement proposé : `ci.yml` en lecture seule
 
-Remplacer le contenu de `.github/workflows/ci.yml` par (seul ajout :
-le bloc `permissions`) :
+Remplacer le contenu de `.github/workflows/ci.yml` par (ajouts : le bloc
+`permissions` en lecture seule et l'étape `npm run lint` — Biome existait
+dans `package.json` mais la CI ne l'exécutait pas, audit externe du
+13/12/2026 au soir) :
 
 ```yaml
 name: CI
@@ -36,6 +38,7 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci
+      - run: npm run lint
       - run: npm run typecheck
       - run: npm test
       - run: npm run build
@@ -104,3 +107,19 @@ les majeures (Capacitor, Vite…) restent des PR séparées à relire une
 par une, ce qui convient à des migrations. Les actions GitHub
 (`actions/checkout@v4`, etc.) sont aussi suivies. Dependabot ne couvre
 pas SheetJS vendorisé.
+
+
+## Re-vérification du 13/12/2026 au soir (lot 0.6.0)
+
+- `npm audit` : toujours 403 `policy_denied` du proxy registre, endpoint
+  d'audit refusé. Tentative OSV (`api.osv.dev/v1/querybatch`, 256 paquets
+  du lockfile) : timeout réseau, aucun résultat — pas un « aucune
+  vulnérabilité » déguisé.
+- `npm audit signatures` : 197 paquets à signature vérifiée, 74 avec
+  attestation de provenance.
+- `npm outdated` : `Wanted = Current` partout, aucune mise à jour dans
+  les plages déclarées ; seules des majeures existent (Capacitor 9,
+  Vite 8, Vitest 5, TypeScript 7…), migrations à planifier, non forcées.
+- Conclusion honnête : intégrité des paquets vérifiée, audit de
+  vulnérabilités toujours impossible depuis cet environnement. Dependabot
+  côté GitHub reste le moyen de le couvrir.
