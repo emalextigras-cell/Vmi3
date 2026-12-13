@@ -116,8 +116,8 @@ interface AttemptStrategy {
  * même séquence a échoué 2 fois, puis cache GATT incohérent NotFoundError).
  */
 function strategyFor(attempt: number): AttemptStrategy {
-  if (attempt <= 1) return { name: 'standard (télémétrie d’abord)', commandFirst: false, skipNotifications: false, fullDiscovery: false, preNotificationDelay: false, settleAfterConnect: false };
-  if (attempt === 2) return { name: 'sans activation des notifications + sonde polling', commandFirst: false, skipNotifications: true, fullDiscovery: false, preNotificationDelay: false, settleAfterConnect: false };
+  if (attempt <= 1) return { name: 'sans activation des notifications + sonde polling', commandFirst: false, skipNotifications: true, fullDiscovery: false, preNotificationDelay: false, settleAfterConnect: false };
+  if (attempt === 2) return { name: 'standard (télémétrie d’abord)', commandFirst: false, skipNotifications: false, fullDiscovery: false, preNotificationDelay: false, settleAfterConnect: false };
   return { name: 'commande d’abord + stabilisation longue + découverte complète', commandFirst: true, skipNotifications: false, fullDiscovery: true, preNotificationDelay: true, settleAfterConnect: true };
 }
 
