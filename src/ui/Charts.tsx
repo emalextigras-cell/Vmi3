@@ -1,14 +1,23 @@
 /**
  * Graphiques SVG sans dépendance, principe Vmi2 repris : aucune
- * interpolation, ruptures sur trous/valeurs absentes, bornes physiques
- * pour l'humidité relative. Rendu réécrit en React.
+ * interpolation présentée comme mesure. Ruptures sur vrais trous,
+ * liaison en pointillés quand seules des valeurs exclues (placeholder,
+ * pic) séparent deux mesures valides proches, point visible pour une
+ * mesure isolée. Bornes physiques pour l'humidité relative.
  */
 import { useMemo, useState } from 'react';
+
+export interface ChartPoint {
+  t: number;
+  v: number | null;
+  /** Valeur présente mais exclue par le contrôle qualité (placeholder/pic). */
+  excluded?: boolean;
+}
 
 export interface ChartSeries {
   label: string;
   color: string;
-  points: { t: number; v: number | null }[];
+  points: ChartPoint[];
 }
 
 interface Props {
@@ -17,13 +26,69 @@ interface Props {
   series: ChartSeries[];
   yMin?: number;
   yMax?: number;
+  note?: string;
 }
 
 const W = 420;
 const H = 220;
 const PAD = { left: 44, right: 8, top: 10, bottom: 24 };
 
-export function TimeChart({ title, unit, series, yMin, yMax }: Props): React.JSX.Element {
+export interface ChartSegments {
+  /** Segments de mesures valides consécutives (trait plein). */
+  solid: { t: number; v: number }[][];
+  /** Liaisons entre mesures valides séparées par des valeurs exclues. */
+  bridges: [{ t: number; v: number }, { t: number; v: number }][];
+}
+
+/**
+ * Découpe une série en segments. Entre deux mesures valides :
+ * - écart > breakMs : vrai trou, rupture, aucune liaison ;
+ * - valeurs exclues/absentes entre elles : liaison pointillée (ce n'est
+ *   pas une mesure, juste un repère visuel) ;
+ * - sinon : trait plein.
+ */
+export function buildSegments(points: ChartPoint[], breakMs: number): ChartSegments {
+  const solid: { t: number; v: number }[][] = [];
+  const bridges: ChartSegments['bridges'] = [];
+  let current: { t: number; v: number }[] = [];
+  let prev: { t: number; v: number } | null = null;
+  let gapBetween = false;
+  for (const p of points) {
+    if (p.v === null) { gapBetween = true; continue; }
+    const point = { t: p.t, v: p.v };
+    if (prev !== null && point.t - prev.t > breakMs) {
+      if (current.length) solid.push(current);
+      current = [point];
+    } else if (prev !== null && gapBetween) {
+      if (current.length) solid.push(current);
+      bridges.push([prev, point]);
+      current = [point];
+    } else {
+      current.push(point);
+    }
+    prev = point;
+    gapBetween = false;
+  }
+  if (current.length) solid.push(current);
+  return { solid, bridges };
+}
+
+/** Seuil de rupture : max(4 h, 6× intervalle médian positif). */
+export function breakThresholdMs(series: ChartSeries[]): number {
+  const gaps: number[] = [];
+  for (const s of series) {
+    for (let i = 1; i < s.points.length; i++) {
+      const gap = s.points[i]!.t - s.points[i - 1]!.t;
+      if (gap > 0) gaps.push(gap);
+    }
+  }
+  gaps.sort((a, b) => a - b);
+  if (gaps.length === 0) return 4 * 3_600_000;
+  const medianGap = gaps[Math.floor(gaps.length / 2)]!;
+  return Math.max(4 * 3_600_000, 6 * medianGap);
+}
+
+export function TimeChart({ title, unit, series, yMin, yMax, note }: Props): React.JSX.Element {
   const [hidden, setHidden] = useState<Set<string>>(new Set());
   const visible = useMemo(() => series.filter((s) => !hidden.has(s.label)), [series, hidden]);
   const model = useMemo(() => {
@@ -41,34 +106,28 @@ export function TimeChart({ title, unit, series, yMin, yMax }: Props): React.JSX
     if (lo === hi) { lo -= 1; hi += 1; }
     if (yMin === undefined) lo -= (hi - lo) * 0.08;
     if (yMax === undefined) hi += (hi - lo) * 0.08;
-    // Rupture si trou > max(4 h, 6× intervalle médian de toute la série).
-    const gaps: number[] = [];
-    for (const s of visible) {
-      for (let i = 1; i < s.points.length; i++) gaps.push(s.points[i]!.t - s.points[i - 1]!.t);
-    }
-    gaps.sort((a, b) => a - b);
-    const medianGap = gaps.length ? gaps[Math.floor(gaps.length / 2)]! : 3_600_000;
-    const breakMs = Math.max(4 * 3_600_000, 6 * medianGap);
+    const breakMs = breakThresholdMs(visible);
     const x = (t: number): number => PAD.left
       + ((t - tMin) / Math.max(1, tMax - tMin)) * (W - PAD.left - PAD.right);
     const y = (v: number): number => PAD.top
       + (1 - (v - lo) / (hi - lo)) * (H - PAD.top - PAD.bottom);
     const paths = visible.map((s) => {
-      // Sous-échantillonnage par pas au-delà de 2 000 points.
+      // Sous-échantillonnage par pas au-delà de 2 000 points, en gardant
+      // les points exclus/absents qui portent les ruptures.
       const step = Math.max(1, Math.floor(s.points.length / 2000));
-      const pts = s.points.filter((_, i) => i % step === 0);
-      let d = '';
-      let pen = false;
-      let prevT = 0;
-      for (const p of pts) {
-        if (p.v === null || p.t - prevT > breakMs) { pen = false; }
-        if (p.v !== null) {
-          d += `${pen ? 'L' : 'M'}${x(p.t).toFixed(1)},${y(p.v).toFixed(1)} `;
-          pen = true;
-        }
-        prevT = p.t;
-      }
-      return { label: s.label, color: s.color, d };
+      const pts = s.points.filter((p, i) => i % step === 0 || p.v === null);
+      const { solid, bridges } = buildSegments(pts, breakMs);
+      const d = solid
+        .filter((seg) => seg.length > 1)
+        .map((seg) => seg.map((p, i) => `${i === 0 ? 'M' : 'L'}${x(p.t).toFixed(1)},${y(p.v).toFixed(1)}`).join(' '))
+        .join(' ');
+      const bridgeD = bridges
+        .map(([a, b]) => `M${x(a.t).toFixed(1)},${y(a.v).toFixed(1)} L${x(b.t).toFixed(1)},${y(b.v).toFixed(1)}`)
+        .join(' ');
+      const dots = solid
+        .filter((seg) => seg.length === 1)
+        .map((seg) => ({ cx: x(seg[0]!.t), cy: y(seg[0]!.v) }));
+      return { label: s.label, color: s.color, d, bridgeD, dots };
     });
     const summary = visible.map((s) => {
       const values = s.points.filter((p) => p.v !== null);
@@ -119,10 +178,22 @@ export function TimeChart({ title, unit, series, yMin, yMax }: Props): React.JSX
               );
             })}
             {model.paths.map((p) => (
-              <path key={p.label} d={p.d} fill="none" stroke={p.color} strokeWidth="1.6" />
+              <g key={p.label}>
+                {p.bridgeD && (
+                  <path d={p.bridgeD} fill="none" stroke={p.color} strokeWidth="1.2"
+                    strokeDasharray="3 3" opacity="0.55" />
+                )}
+                {p.d && <path d={p.d} fill="none" stroke={p.color} strokeWidth="1.6" />}
+                {p.dots.map((dot) => (
+                  <circle key={`${dot.cx}-${dot.cy}`} cx={dot.cx} cy={dot.cy} r="2.2" fill={p.color} />
+                ))}
+              </g>
             ))}
             <text x={PAD.left} y={H - 6} className="axis-label">
               {new Date(model.tMin).toLocaleDateString('fr-FR')}
+            </text>
+            <text x={(PAD.left + W - PAD.right) / 2} y={H - 6} textAnchor="middle" className="axis-label">
+              {new Date((model.tMin + model.tMax) / 2).toLocaleDateString('fr-FR')}
             </text>
             <text x={W - PAD.right} y={H - 6} textAnchor="end" className="axis-label">
               {new Date(model.tMax).toLocaleDateString('fr-FR')}
@@ -130,6 +201,7 @@ export function TimeChart({ title, unit, series, yMin, yMax }: Props): React.JSX
           </svg>
         )}
       {model !== null && <p className="muted small">{model.summary}</p>}
+      {note && <p className="muted small">{note}</p>}
     </figure>
   );
 }

@@ -5,7 +5,10 @@ Pages, Web Bluetooth) et **application Android native** (Capacitor, Bluetooth
 natif) pour une VMI Purevent. Réécriture organisée de Vmi2 (qui reste le
 repli, intact). Aucune commande manuelle de réglage pour l'instant :
 connexion, données en direct, mise à l'heure comme VMI+, historique,
-imports CSV/XLSX, analyses hygrométriques, graphiques, rapports, diagnostic.
+imports CSV/XLSX, accueil décisionnel (synthèse prudente, confiance affichée),
+analyses hygrométriques sur période fixe ou personnalisée, graphiques
+nettoyés, vue d'ensemble des données, rapports, diagnostic. En direct :
+fraîcheur par flux Bluetooth et filtre anti-saut signalé.
 
 ## Architecture
 
@@ -20,7 +23,7 @@ imports CSV/XLSX, analyses hygrométriques, graphiques, rapports, diagnostic.
 - `src/domain/` — relevés, psychrométrie, qualité, analyses, import
   (CSV quoté compris), rapports/sauvegardes, stockage IndexedDB.
 - `src/ui/` — coquille React (`App.tsx`) + un composant par onglet
-  (`ui/tabs/` : Direct, Historique, Analyses, Données, Diagnostic),
+  (`ui/tabs/` : Accueil, Direct, Historique, Analyses, Données, Diagnostic),
   éléments partagés (`ui/common.tsx`), graphiques SVG sans dépendance.
 
 Stockage : historique BLE en localStorage, imports et archives sources

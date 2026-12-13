@@ -1,0 +1,85 @@
+import { describe, expect, it } from 'vitest';
+import { prepareRows, usableValue } from '../domain/quality';
+import type { VmiRecord } from '../domain/records';
+import { breakThresholdMs, buildSegments, type ChartPoint } from './Charts';
+
+const H = 3_600_000;
+const pt = (h: number, v: number | null, excluded = false): ChartPoint =>
+  ({ t: h * H, v, excluded });
+
+describe('buildSegments (trous et pics des graphiques)', () => {
+  it('vrai trou > seuil : rupture, aucune liaison', () => {
+    const { solid, bridges } = buildSegments(
+      [pt(0, 10), pt(1, 11), pt(20, 12), pt(21, 13)], 6 * H);
+    expect(solid).toHaveLength(2);
+    expect(bridges).toHaveLength(0);
+  });
+
+  it('valeur exclue entre deux mesures proches : liaison pointillée, pas de pic', () => {
+    const { solid, bridges } = buildSegments(
+      [pt(0, 3), pt(1, null, true), pt(2, 4)], 6 * H);
+    expect(bridges).toHaveLength(1);
+    expect(bridges[0]![0].v).toBe(3);
+    expect(bridges[0]![1].v).toBe(4);
+    expect(solid.flat().map((p) => p.v)).toEqual([3, 4]);
+  });
+
+  it('mesure isolée entre deux trous : segment d’un point (dessiné en point)', () => {
+    const { solid } = buildSegments([pt(0, 10), pt(20, 12), pt(40, 11)], 6 * H);
+    expect(solid.map((s) => s.length)).toEqual([1, 1, 1]);
+  });
+
+  it('montée régulière type chauffe poêle : trait plein conservé', () => {
+    const pts = [18, 19.5, 21, 22.5, 23.5].map((v, i) => pt(i, v));
+    const { solid, bridges } = buildSegments(pts, 6 * H);
+    expect(solid).toHaveLength(1);
+    expect(solid[0]).toHaveLength(5);
+    expect(bridges).toHaveLength(0);
+  });
+
+  it('seuil de rupture : plancher 4 h, intervalles nuls ignorés', () => {
+    const series = [{ label: 'x', color: '#000', points: [pt(0, 1), pt(0, 2), pt(0, 3)] }];
+    expect(breakThresholdMs(series)).toBe(4 * H);
+  });
+});
+
+function record(t: number, patch: Partial<VmiRecord>): VmiRecord {
+  return {
+    t, rawDate: '', reconstructed: false, event: null, mode: null,
+    speedCode: null, airflow: 121, rpm: 1300, pwm: null, volume: 337,
+    durationDays: null, filterIndexPct: null, motorPressure: null,
+    outdoorTemp: 4, probeTemp: 5, probeHumidity: 90,
+    incomingTemp: 4, incomingHumidity: 95,
+    salonTemp: 20, salonHumidity: 48, source: 'ble', ...patch,
+  };
+}
+
+describe('usableValue (valeurs dessinées)', () => {
+  it('placeholder 20 °C / 50 % : exclu des graphiques, pas dessiné en pic', () => {
+    const placeholder = record(H, {
+      salonTemp: 20, salonHumidity: 50, probeTemp: 20, probeHumidity: 50,
+      incomingTemp: 20, incomingHumidity: 50,
+    });
+    const { rows } = prepareRows([record(0, {}), placeholder, record(2 * H, {})]);
+    expect(rows[1]!.placeholder).toBe(true);
+    expect(usableValue(rows[1]!, 'incomingTemp')).toBeNull();
+    expect(usableValue(rows[1]!, 'incomingHumidity')).toBeNull();
+    expect(usableValue(rows[0]!, 'incomingTemp')).toBe(4);
+  });
+
+  it('placeholder partiel (2 sondes à 20/50) : exclu aussi', () => {
+    const partial = record(H, {
+      salonTemp: 20, salonHumidity: 50, probeTemp: 12.7, probeHumidity: 88,
+      incomingTemp: 20, incomingHumidity: 50, outdoorTemp: 20,
+    });
+    const { rows } = prepareRows([record(0, {}), partial, record(2 * H, {})]);
+    expect(rows[1]!.placeholder).toBe(true);
+    expect(usableValue(rows[1]!, 'incomingTemp')).toBeNull();
+  });
+
+  it('date reconstruite : relevé gardé, marqué reconstructed', () => {
+    const { rows } = prepareRows([record(0, { reconstructed: true })]);
+    expect(rows[0]!.record.reconstructed).toBe(true);
+    expect(usableValue(rows[0]!, 'salonTemp')).toBe(20);
+  });
+});

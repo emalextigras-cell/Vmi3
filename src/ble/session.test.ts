@@ -776,4 +776,51 @@ describe('mise à l’heure et historique', () => {
       && d.message.includes('silencieux'))).toBe(true);
     await session.disconnect();
   });
+
+  it('fraîcheur par flux et filtre anti-saut sur les trames salon/sondes', async () => {
+    const { session, command } = makeWorld();
+    await session.connect();
+    await sleep(20);
+    // Le polling a répondu state : seul ce flux est horodaté.
+    let snap = session.snapshot();
+    expect(snap.data.stateAt).toBeTypeOf('number');
+    expect(snap.data.roomAt).toBeUndefined();
+    expect(snap.data.probesAt).toBeUndefined();
+
+    const roomFrame = (temperature: number, humidity: number): Uint8Array => {
+      const payload = new Array<number>(9).fill(0);
+      payload[5] = 0x03; payload[6] = temperature; payload[8] = humidity;
+      return notificationFrame(0x02, payload);
+    };
+    command.emit(roomFrame(20, 45));
+    snap = session.snapshot();
+    expect(snap.data.room).toMatchObject({ temperature: 20, humidity: 45 });
+    expect(snap.data.roomAt).toBeTypeOf('number');
+    expect(snap.data.rejected).toEqual([]);
+
+    // Saut isolé : affichage inchangé, brute signalée, flux toujours vivant.
+    command.emit(roomFrame(38, 45));
+    snap = session.snapshot();
+    expect(snap.data.room?.temperature).toBe(20);
+    expect(snap.data.rejected).toEqual([
+      expect.objectContaining({ field: 'roomTemperature', rawValue: 38, acceptedValue: 20 }),
+    ]);
+
+    // Variation durable confirmée : acceptée, signalement effacé.
+    command.emit(roomFrame(37, 46));
+    snap = session.snapshot();
+    expect(snap.data.room).toMatchObject({ temperature: 37, humidity: 46 });
+    expect(snap.data.rejected).toEqual([]);
+
+    const probesPayload = new Array<number>(9).fill(0);
+    probesPayload[1] = 30; probesPayload[3] = 40;
+    probesPayload[6] = 5; probesPayload[8] = 80;
+    command.emit(notificationFrame(0x03, probesPayload));
+    snap = session.snapshot();
+    expect(snap.data.probes).toMatchObject({
+      firstTemperature: 30, firstHumidity: 40, secondTemperature: 5, secondHumidity: 80,
+    });
+    expect(snap.data.probesAt).toBeTypeOf('number');
+    await session.disconnect();
+  });
 });

@@ -1,29 +1,135 @@
+import { useEffect, useState } from 'react';
 import type {
   EnergyEstimate, HourlyProfile, ModeSummary, PeriodAnalysis,
   RapidChange, WeeklyDiagnostic,
 } from '../../domain/analysis';
-import type { PreparedRow, QualityReport } from '../../domain/quality';
-import { TimeChart } from '../Charts';
-import { Card, fmt, PERIOD_MS, type PeriodId } from '../common';
+import {
+  customPeriod, customPeriodFromDateInputs, dateInputValue, PERIOD_IDS, periodLabel,
+  presetPeriod, recordsTimeRange, type PeriodId, type PeriodSelection,
+} from '../../domain/period';
+import { usableValue, type PreparedRow, type QualityReport } from '../../domain/quality';
+import { TimeChart, type ChartPoint } from '../Charts';
+import { Card, fmt } from '../common';
+
+
+/** Point de graphique nettoyé : placeholder/pic exclu = trou marqué, jamais la valeur brute. */
+function chartPoint(r: PreparedRow, field: Parameters<typeof usableValue>[1]): ChartPoint {
+  const v = usableValue(r, field);
+  return { t: r.record.t, v, excluded: v === null && r.record[field] !== null };
+}
 
 export function AnalysesTab({
   period, setPeriod, periodRows, periodAnalysis, rapids, hourly, modes, energy, weekly,
+  selection, onSelectionChange, availableRange,
 }: {
   period: PeriodId; setPeriod: (p: PeriodId) => void;
   periodRows: { rows: PreparedRow[]; quality: QualityReport };
   periodAnalysis: PeriodAnalysis; rapids: RapidChange[]; hourly: HourlyProfile[];
   modes: ModeSummary[]; energy: EnergyEstimate; weekly: WeeklyDiagnostic;
+  /**
+   * Période complète (preset ou personnalisée), à fournir **avec**
+   * `onSelectionChange` : App filtre alors via `selectPeriodRecords`.
+   * Sans ces props, repli sur `period`/`setPeriod` et la personnalisée
+   * reste un aperçu local non branché sur les analyses.
+   */
+  selection?: PeriodSelection | undefined;
+  onSelectionChange?: ((selection: PeriodSelection) => void) | undefined;
+  /** Plage des données éligibles (ms) : bornes min/max des champs date. */
+  availableRange?: { from: number; to: number } | null | undefined;
 }): React.JSX.Element {
+  const [localSelection, setLocalSelection] = useState<PeriodSelection | null>(null);
+  const effective = selection ?? localSelection ?? presetPeriod(period);
+  const custom = effective.kind === 'custom' ? effective : null;
+  const customFrom = custom?.from;
+  const customTo = custom?.to;
+  const [draftFrom, setDraftFrom] = useState('');
+  const [draftTo, setDraftTo] = useState('');
+  // Brouillon des champs date resynchronisé quand la sélection change
+  // de l'extérieur ; un champ vidé/incomplet reste tel quel (pas d'émission).
+  useEffect(() => {
+    if (customFrom !== undefined && customTo !== undefined) {
+      setDraftFrom(dateInputValue(customFrom));
+      setDraftTo(dateInputValue(customTo));
+    }
+  }, [customFrom, customTo]);
+
+  const emit = (next: PeriodSelection): void => {
+    if (!selection) setLocalSelection(next);
+    onSelectionChange?.(next);
+    // Garde l'ancien état preset en phase (Historique, libellés Données).
+    if (next.kind === 'preset') setPeriod(next.id);
+  };
+  const chooseCustom = (): void => {
+    if (custom) return;
+    // Départ : plage disponible, sinon ce qui est affiché, sinon aujourd'hui.
+    const range = availableRange
+      ?? recordsTimeRange(periodRows.rows.map((r) => r.record))
+      ?? { from: Date.now(), to: Date.now() };
+    emit(customPeriodFromDateInputs(dateInputValue(range.from), dateInputValue(range.to))
+      ?? customPeriod(range.from, range.to));
+  };
+  const onDateChange = (which: 'from' | 'to', value: string): void => {
+    const from = which === 'from' ? value : draftFrom;
+    const to = which === 'to' ? value : draftTo;
+    setDraftFrom(from);
+    setDraftTo(to);
+    const next = customPeriodFromDateInputs(from, to);
+    if (next) emit(next);
+  };
+  const draftInvalid = custom !== null
+    && customPeriodFromDateInputs(draftFrom, draftTo) === null;
+  const rangeMin = availableRange
+    ? dateInputValue(Math.min(availableRange.from, availableRange.to)) : undefined;
+  const rangeMax = availableRange
+    ? dateInputValue(Math.max(availableRange.from, availableRange.to)) : undefined;
+
   return (
     <section role="tabpanel" aria-label="Analyses">
       <fieldset className="actions period-fieldset"><legend className="sr-only">Période</legend>
-        {(Object.keys(PERIOD_MS) as PeriodId[]).map((p) => (
-          <button key={p} type="button" className={period === p ? 'chip active' : 'chip'}
-            aria-pressed={period === p} onClick={() => setPeriod(p)}>
-            {p === 'tout' ? 'Tout' : p}
-          </button>
-        ))}
+        {PERIOD_IDS.map((p) => {
+          const active = effective.kind === 'preset' && effective.id === p;
+          return (
+            <button key={p} type="button" className={active ? 'chip active' : 'chip'}
+              aria-pressed={active} onClick={() => emit(presetPeriod(p))}>
+              {p === 'tout' ? 'Tout' : p}
+            </button>
+          );
+        })}
+        <button type="button" className={custom ? 'chip active' : 'chip'}
+          aria-pressed={custom !== null} onClick={chooseCustom}>
+          Personnalisée
+        </button>
       </fieldset>
+      {custom && (
+        <div className="actions">
+          <label htmlFor="period-from">Du{' '}
+            <input id="period-from" type="date" value={draftFrom}
+              min={rangeMin} max={rangeMax}
+              onChange={(e) => onDateChange('from', e.target.value)} />
+          </label>
+          <label htmlFor="period-to">au{' '}
+            <input id="period-to" type="date" value={draftTo}
+              min={rangeMin} max={rangeMax}
+              onChange={(e) => onDateChange('to', e.target.value)} />
+          </label>
+        </div>
+      )}
+      {draftInvalid && (
+        <p className="warning" aria-live="polite">
+          Choisis une date de début et une date de fin valides : la période
+          précédente reste affichée en attendant.
+        </p>
+      )}
+      {custom && !onSelectionChange && (
+        <p className="muted small">
+          Aperçu local : la période personnalisée n’est pas encore branchée
+          sur les analyses, qui restent sur la période prédéfinie.
+        </p>
+      )}
+      <p className="muted small" aria-live="polite">
+        Période : {periodLabel(effective)} · {periodRows.rows.length} relevé(s)
+        {custom ? ' (jours entiers inclus)' : ''}.
+      </p>
       {periodRows.rows.length === 0
         ? <p className="muted">Aucun relevé sur la période : télécharge l’historique ou importe un export VMI+.</p>
         : <>
@@ -44,19 +150,27 @@ export function AnalysesTab({
             extrapolés ; seuil ±1 g/m³ de l’ordre de l’incertitude des sondes,
             verdict en « potentiel », jamais causal.
           </p>
+          <p className="muted small">
+            Graphiques : valeurs suspectes (placeholder 20 °C / 50 %, pics isolés)
+            exclues comme dans les analyses ; liaison en pointillés quand elles
+            séparent deux mesures, rupture seulement sur vrai trou de données.
+            {periodRows.rows.some((r) => r.record.reconstructed)
+              ? ` ${periodRows.rows.filter((r) => r.record.reconstructed).length} date(s) reconstruite(s) (horloge VMI fausse) placées par le compteur de fonctionnement.`
+              : ''}
+          </p>
           <TimeChart title="Humidité relative" unit="%" yMin={0} yMax={100} series={[
-            { label: 'Salon', color: '#0b6fa4', points: periodRows.rows.map((r) => ({ t: r.record.t, v: r.record.salonHumidity })) },
-            { label: 'Entrée d’air supposée', color: '#e8a13a', points: periodRows.rows.map((r) => ({ t: r.record.t, v: r.record.incomingHumidity })) },
-            { label: 'Sortie résistances supposée', color: '#1da851', points: periodRows.rows.map((r) => ({ t: r.record.t, v: r.record.probeHumidity })) },
+            { label: 'Salon', color: '#0b6fa4', points: periodRows.rows.map((r) => chartPoint(r, 'salonHumidity')) },
+            { label: 'Entrée d’air supposée', color: '#e8a13a', points: periodRows.rows.map((r) => chartPoint(r, 'incomingHumidity')) },
+            { label: 'Sortie résistances supposée', color: '#1da851', points: periodRows.rows.map((r) => chartPoint(r, 'probeHumidity')) },
           ]} />
           <TimeChart title="Humidité absolue calculée" unit="g/m³" series={[
-            { label: 'Salon', color: '#0b6fa4', points: periodRows.rows.map((r) => ({ t: r.record.t, v: r.psychro.haIn })) },
-            { label: 'Entrant', color: '#e8a13a', points: periodRows.rows.map((r) => ({ t: r.record.t, v: r.psychro.haOut })) },
+            { label: 'Salon', color: '#0b6fa4', points: periodRows.rows.map((r) => ({ t: r.record.t, v: r.psychro.haIn, excluded: r.psychro.haIn === null })) },
+            { label: 'Entrant', color: '#e8a13a', points: periodRows.rows.map((r) => ({ t: r.record.t, v: r.psychro.haOut, excluded: r.psychro.haOut === null })) },
           ]} />
           <TimeChart title="Températures" unit="°C" series={[
-            { label: 'Salon', color: '#0b6fa4', points: periodRows.rows.map((r) => ({ t: r.record.t, v: r.record.salonTemp })) },
-            { label: 'Entrant', color: '#e8a13a', points: periodRows.rows.map((r) => ({ t: r.record.t, v: r.record.incomingTemp })) },
-            { label: 'Extérieur', color: '#8a6fd6', points: periodRows.rows.map((r) => ({ t: r.record.t, v: r.record.outdoorTemp })) },
+            { label: 'Salon', color: '#0b6fa4', points: periodRows.rows.map((r) => chartPoint(r, 'salonTemp')) },
+            { label: 'Entrant', color: '#e8a13a', points: periodRows.rows.map((r) => chartPoint(r, 'incomingTemp')) },
+            { label: 'Extérieur', color: '#8a6fd6', points: periodRows.rows.map((r) => chartPoint(r, 'outdoorTemp')) },
           ]} />
           <TimeChart title="Débit rapporté" unit="m³/h" series={[
             { label: 'Débit', color: '#0b6fa4', points: periodRows.rows.map((r) => ({ t: r.record.t, v: r.record.airflow })) },

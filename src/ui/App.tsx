@@ -19,7 +19,14 @@ import {
   saveImportedRecords, type SourceArchive,
 } from '../domain/storage';
 import { parseBackup } from '../domain/reports';
-import { PERIOD_MS, type PeriodId } from './common';
+import type { PeriodId } from './common';
+import {
+  periodLabel, presetPeriod, recordsTimeRange, selectPeriodRecords,
+  type PeriodSelection,
+} from '../domain/period';
+import { buildAssistantSummary } from '../domain/assistant';
+import { buildDataOverview } from '../domain/overview';
+import { AccueilTab } from './tabs/AccueilTab';
 import { DirectTab } from './tabs/DirectTab';
 import { HistoriqueTab } from './tabs/HistoriqueTab';
 import { AnalysesTab } from './tabs/AnalysesTab';
@@ -36,6 +43,7 @@ const BUSY: Record<SessionSnapshot['status'], boolean> = {
   degraded: false, retrying: true, disconnecting: true, error: false,
 };
 const TABS = [
+  { id: 'accueil', label: 'Accueil' },
   { id: 'direct', label: 'Direct' },
   { id: 'historique', label: 'Historique' },
   { id: 'analyses', label: 'Analyses' },
@@ -49,8 +57,9 @@ export function App(): React.JSX.Element {
     ? new VmiBleSession({ bluetooth: new NativeBluetooth(), locks: nativeLocks })
     : new VmiBleSession()), []);
   const [snap, setSnap] = useState<SessionSnapshot>(() => session.snapshot());
-  const [tab, setTab] = useState<TabId>('direct');
+  const [tab, setTab] = useState<TabId>('accueil');
   const [period, setPeriod] = useState<PeriodId>('30j');
+  const [selection, setSelection] = useState<PeriodSelection>(() => presetPeriod('30j'));
   const [imported, setImported] = useState<VmiRecord[]>([]);
   const [archives, setArchives] = useState<Omit<SourceArchive, 'base64'>[]>([]);
   const [importReport, setImportReport] = useState<ImportReport | null>(null);
@@ -121,18 +130,15 @@ export function App(): React.JSX.Element {
     return { ...merged, eligible: merged.records.filter((r) => isEligible(r)) };
   }, [storedRows, imported]);
 
-  const periodRows = useMemo(() => {
-    const span = PERIOD_MS[period];
-    const last = allRecords.eligible[allRecords.eligible.length - 1];
-    const selected = span === null || !last
-      ? allRecords.eligible
-      : allRecords.eligible.filter((r) => r.t >= last.t - span);
-    return prepareRows(selected);
-  }, [allRecords, period]);
+  const periodRows = useMemo(
+    () => prepareRows(selectPeriodRecords(allRecords.eligible, selection)),
+    [allRecords, selection]);
+  const availableRange = useMemo(
+    () => recordsTimeRange(allRecords.eligible), [allRecords]);
 
-  const periodAnalysis = useMemo(() => (tab === 'analyses' || tab === 'donnees' ? analyzePeriods(periodRows.rows) : analyzePeriods([])), [periodRows, tab]);
+  const periodAnalysis = useMemo(() => (tab === 'accueil' || tab === 'analyses' || tab === 'donnees' ? analyzePeriods(periodRows.rows) : analyzePeriods([])), [periodRows, tab]);
   const weekly = useMemo(
-    () => (tab === 'analyses' || tab === 'donnees'
+    () => (tab === 'accueil' || tab === 'analyses' || tab === 'donnees'
       ? weeklyDiagnostic(prepareRows(allRecords.eligible).rows)
       : weeklyDiagnostic([])), [allRecords, tab]);
   const modes = useMemo(() => (tab === 'analyses' ? summarizeByMode(periodRows.rows) : []), [periodRows, tab]);
@@ -140,6 +146,17 @@ export function App(): React.JSX.Element {
   const daily = useMemo(() => (tab === 'historique' ? dailyMedians(periodRows.rows) : []), [periodRows, tab]);
   const hourly = useMemo(() => (tab === 'analyses' ? hourlyProfile(periodRows.rows) : []), [periodRows, tab]);
   const rapids = useMemo(() => (tab === 'analyses' ? rapidChanges(periodRows.rows) : []), [periodRows, tab]);
+  const assistant = useMemo(() => buildAssistantSummary({
+    period: periodAnalysis, quality: periodRows.quality, weekly,
+    records: allRecords.eligible,
+  }), [periodAnalysis, periodRows, weekly, allRecords]);
+  const overview = useMemo(() => (tab === 'donnees' ? buildDataOverview({
+    records: allRecords.eligible,
+    quality: prepareRows(allRecords.eligible).quality,
+    archiveCount: archives.length,
+    conflicts: allRecords.conflicts,
+    duplicates: allRecords.duplicates,
+  }) : undefined), [allRecords, archives, tab]);
 
   const onImport = useCallback(async (file: File): Promise<void> => {
     setImporting(true);
@@ -255,6 +272,13 @@ export function App(): React.JSX.Element {
       </div>
 
       {!dataLoaded && <p className="muted" aria-live="polite">Chargement des données locales…</p>}
+      {tab === 'accueil' && (
+        <AccueilTab summary={assistant} counters={[
+          { label: 'Relevés exploitables', value: String(allRecords.eligible.length) },
+          { label: 'Période analysée', value: periodLabel(selection) },
+          { label: 'Confiance', value: assistant.confidence },
+        ]} />
+      )}
       {tab === 'direct' && (
         <DirectTab session={session} snap={snap} connected={connected} busy={busy}
           livePsychro={livePsychro} />
@@ -263,10 +287,12 @@ export function App(): React.JSX.Element {
         <HistoriqueTab session={session} history={history} connected={connected}
           storedRows={storedRows} eligibleCount={allRecords.eligible.length}
           conflicts={allRecords.conflicts} duplicates={allRecords.duplicates}
-          daily={daily} period={period} />
+          daily={daily} periodLabel={periodLabel(selection)} />
       )}
       {tab === 'analyses' && (
-        <AnalysesTab period={period} setPeriod={setPeriod} periodRows={periodRows}
+        <AnalysesTab period={period} setPeriod={setPeriod}
+          selection={selection} onSelectionChange={setSelection}
+          availableRange={availableRange} periodRows={periodRows}
           periodAnalysis={periodAnalysis} rapids={rapids} hourly={hourly}
           modes={modes} energy={energy} weekly={weekly} />
       )}
@@ -277,7 +303,7 @@ export function App(): React.JSX.Element {
           setDataMessage={setDataMessage} period={period} periodRows={periodRows}
           periodAnalysis={periodAnalysis} weekly={weekly} fileRef={fileRef}
           backupRef={backupRef} onImport={onImport} onRestore={onRestore}
-          importing={importing} />
+          importing={importing} overview={overview} periodSelection={selection} />
       )}
       {tab === 'diagnostic' && (
         <DiagnosticTab snap={snap} copied={copied} copyDiagnostic={copyDiagnostic}

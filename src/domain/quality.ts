@@ -35,9 +35,14 @@ const TEMP_RANGES: Record<TempField, [number, number]> = {
 };
 
 function isPlaceholder(r: VmiRecord): boolean {
-  return r.salonTemp === 20 && r.salonHumidity === 50
-    && r.probeTemp === 20 && r.probeHumidity === 50
-    && r.incomingTemp === 20 && r.incomingHumidity === 50;
+  // Placeholder complet ou partiel : au moins deux sondes exactement à
+  // 20 °C / 50 % (observé sur données réelles, une sonde restait valide).
+  const pairs = [
+    [r.salonTemp, r.salonHumidity],
+    [r.probeTemp, r.probeHumidity],
+    [r.incomingTemp, r.incomingHumidity],
+  ].filter(([t, h]) => t === 20 && h === 50).length;
+  return pairs >= 2;
 }
 
 /** Pic isolé : écart fort aux deux voisins, voisins stables, ≤ 30 min. */
@@ -62,6 +67,19 @@ function spikeFields(records: VmiRecord[], index: number): string[] {
     check(f, 30, 8);
   }
   return fields;
+}
+
+/**
+ * Valeur affichable d'un champ pour un relevé préparé : null si le relevé
+ * est un placeholder suspect ou si le champ a été exclu (pic/implausible).
+ * Les graphiques doivent passer par ici, jamais par la valeur brute,
+ * sinon les placeholders 20 °C / 50 % dessinent de faux pics.
+ */
+export function usableValue(
+  row: PreparedRow, field: TempField | HumField,
+): number | null {
+  return row.placeholder || row.excludedFields.includes(field)
+    ? null : row.record[field];
 }
 
 export function prepareRows(records: VmiRecord[]): { rows: PreparedRow[]; quality: QualityReport } {
