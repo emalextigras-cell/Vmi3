@@ -555,8 +555,10 @@ describe('mise à l’heure et historique', () => {
     expect(snap.history.store.rows).toHaveLength(2);
     expect(snap.history.store.rows[0]?.partial).toBe(false);
     expect(memory.size).toBe(1);
-    // Aucune écriture de polling pendant le transfert.
-    expect(command.writes.filter((f) => f[5] === 3).length).toBe(pollWritesBefore);
+    // Aucune écriture de polling pendant le transfert ; reprise immédiate
+    // après (au plus un cycle de polling relancé en fin de transfert).
+    expect(command.writes.filter((f) => f[5] === 3).length)
+      .toBeLessThanOrEqual(pollWritesBefore + 1);
     expect(command.writes.map((f) => f[5])).toContain(0x2c);
     await session.disconnect();
   });
@@ -591,7 +593,7 @@ describe('mise à l’heure et historique', () => {
     await session.disconnect();
   });
 
-  it('wake lock : tenu dès la connexion, libéré en fin de transfert puis redemandé, libéré à la déconnexion', async () => {
+  it('wake lock : tenu dès la connexion et après le transfert (session vivante), libéré à la déconnexion', async () => {
     const sentinels: (WakeLockSentinelLike & { releaseCalls: number })[] = [];
     const wakeLock: WakeLockLike = {
       async request() {
@@ -633,16 +635,16 @@ describe('mise à l’heure et historique', () => {
 
     await session.downloadHistory();
     expect(session.snapshot().history.status).toBe('done');
-    expect(session.snapshot().wakeLockHeld).toBe(false);
-    expect(sentinels[0]?.releaseCalls).toBe(1);
+    // Session toujours vivante après transfert : écran maintenu (13/12/2026).
+    expect(session.snapshot().wakeLockHeld).toBe(true);
+    expect(sentinels[0]?.releaseCalls).toBe(0);
 
-    // Nouveau transfert : redemandé au démarrage, libéré à l'annulation.
     const downloading = session.downloadHistory();
     await sleep(30);
     expect(session.snapshot().wakeLockHeld).toBe(true);
     session.cancelHistory();
     await downloading;
-    expect(session.snapshot().wakeLockHeld).toBe(false);
+    expect(session.snapshot().wakeLockHeld).toBe(true);
 
     await session.disconnect();
     expect(session.snapshot().wakeLockHeld).toBe(false);

@@ -1,5 +1,5 @@
 /* Service worker VMI3 : cache runtime, chemins relatifs (GitHub Pages /Vmi3/). */
-const CACHE = 'vmi3-cache-10'; // wake lock écran (session + transfert historique)
+const CACHE = 'vmi3-cache-11'; // reprise polling/watchdog après historique, CCCD à toute fermeture, CSV aligné
 self.addEventListener('install', (event) => {
   event.waitUntil(caches.open(CACHE).then((c) => c.addAll(['./', './index.html', './manifest.webmanifest', './icon.svg'])).then(() => self.skipWaiting()));
 });
