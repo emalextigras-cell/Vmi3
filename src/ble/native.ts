@@ -153,6 +153,10 @@ class NativeServer implements BleServer {
     return this;
   }
 
+  async getMtu(): Promise<number> {
+    return BleClient.getMtu(this.deviceId);
+  }
+
   disconnect(): void {
     const wasConnected = this.connected;
     this.generation++;

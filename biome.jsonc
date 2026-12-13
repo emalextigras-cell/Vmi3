@@ -55,24 +55,5 @@
         "useSimpleNumberKeys": "off"
       }
     }
-  },
-  "overrides": [
-    {
-      // App.tsx hors périmètre du lot lint (découpage UI proposé par
-      // l'audit, §2/§6 : sémantique tablist/group, clés de journal).
-      // Ces deux règles restent actives partout ailleurs ; retirer cet
-      // override lors du découpage de App.tsx et corriger à ce moment.
-      "includes": ["src/ui/App.tsx"],
-      "linter": {
-        "rules": {
-          "a11y": {
-            "useSemanticElements": "off"
-          },
-          "suspicious": {
-            "noArrayIndexKey": "off"
-          }
-        }
-      }
-    }
-  ]
+  }
 }

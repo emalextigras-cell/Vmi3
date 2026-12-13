@@ -33,6 +33,8 @@ export interface BleServer {
   connect(): Promise<BleServer>;
   disconnect(): void;
   getPrimaryService(uuid: string): Promise<BleService>;
+  /** MTU négocié si la plateforme l'expose (natif) : diagnostic corruption. */
+  getMtu?(): Promise<number>;
   getPrimaryServices?(): Promise<BleService[]>;
 }
 export interface BleDevice {

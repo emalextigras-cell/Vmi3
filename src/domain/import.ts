@@ -66,11 +66,50 @@ function detectSeparator(line: string): string {
   return [';', ',', '\t'][counts.indexOf(Math.max(...counts))] ?? ';';
 }
 
+/**
+ * Parseur CSV complet (audit : validation des champs quotés) : guillemets,
+ * guillemets échappés "", séparateur et retours à la ligne dans les champs
+ * quotés. Un guillemet non fermé est toléré jusqu'à la fin du fichier
+ * (les lignes concernées échoueront à la validation des relevés).
+ */
+export function parseCsvRows(text: string, separator: string): string[][] {
+  const rows: string[][] = [];
+  let row: string[] = [];
+  let field = '';
+  let inQuotes = false;
+  const pushField = (): void => { row.push(field); field = ''; };
+  const pushRow = (): void => {
+    pushField();
+    if (row.some((c) => c.trim() !== '')) rows.push(row);
+    row = [];
+  };
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i]!;
+    if (inQuotes) {
+      if (ch === '"') {
+        if (text[i + 1] === '"') { field += '"'; i++; }
+        else inQuotes = false;
+      } else field += ch;
+    } else if (ch === '"' && field === '') {
+      inQuotes = true;
+    } else if (ch === separator) {
+      pushField();
+    } else if (ch === '\n' || ch === '\r') {
+      if (ch === '\r' && text[i + 1] === '\n') i++;
+      pushRow();
+    } else {
+      field += ch;
+    }
+  }
+  if (field !== '' || row.length > 0) pushRow();
+  return rows;
+}
+
 export function parseCsvText(text: string, fileName: string): ImportReport {
-  const lines = text.replace(/^﻿/, '').split(/\r\n|\r|\n/).filter((l) => l.trim() !== '');
-  const separator = detectSeparator(lines[0] ?? '');
-  const rows = lines.map((line) => line.split(separator));
-  return rowsToReport(rows, fileName, 'csv', true);
+  const clean = text.replace(/^﻿/, '');
+  const firstLine = clean.split(/\r\n|\r|\n/, 1)[0] ?? '';
+  const separator = detectSeparator(firstLine);
+  return rowsToReport(parseCsvRows(clean, separator), fileName, 'csv', true);
 }
 
 function rowsToReport(

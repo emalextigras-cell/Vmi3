@@ -70,8 +70,17 @@ export function TimeChart({ title, unit, series, yMin, yMax }: Props): React.JSX
       }
       return { label: s.label, color: s.color, d };
     });
-    return { tMin, tMax, lo, hi, paths };
-  }, [visible, yMin, yMax]);
+    const summary = visible.map((s) => {
+      const values = s.points.filter((p) => p.v !== null);
+      if (values.length === 0) return `${s.label} : aucune donnée`;
+      let min = Infinity; let max = -Infinity;
+      for (const p of values) { if (p.v! < min) min = p.v!; if (p.v! > max) max = p.v!; }
+      const last = values[values.length - 1]!.v!;
+      const fmtV = (v: number): string => v.toFixed(Math.abs(v) < 10 ? 1 : 0).replace('.', ',');
+      return `${s.label} : de ${fmtV(min)} à ${fmtV(max)} ${unit}, dernier ${fmtV(last)} ${unit}`;
+    }).join(' · ');
+    return { tMin, tMax, lo, hi, paths, summary };
+  }, [visible, yMin, yMax, unit]);
 
   const toggle = (label: string): void => {
     setHidden((prev) => {
@@ -120,6 +129,7 @@ export function TimeChart({ title, unit, series, yMin, yMax }: Props): React.JSX
             </text>
           </svg>
         )}
+      {model !== null && <p className="muted small">{model.summary}</p>}
     </figure>
   );
 }

@@ -135,15 +135,15 @@ export interface HourlyProfile {
 }
 
 export function hourlyProfile(rows: PreparedRow[]): HourlyProfile[] {
-  return Array.from({ length: 24 }, (_, hour) => {
-    const group = rows.filter((r) => new Date(r.record.t).getHours() === hour);
-    return {
-      hour,
-      count: group.length,
-      deltaHa: medianOfNullable(group.map((r) => r.psychro.deltaHa)),
-      salonRh: medianOfNullable(group.map((r) => r.record.salonHumidity)),
-    };
-  });
+  // Un seul passage (audit : O(24n) -> O(n), imports volumineux).
+  const groups: PreparedRow[][] = Array.from({ length: 24 }, () => []);
+  for (const row of rows) groups[new Date(row.record.t).getHours()]!.push(row);
+  return groups.map((group, hour) => ({
+    hour,
+    count: group.length,
+    deltaHa: medianOfNullable(group.map((r) => r.psychro.deltaHa)),
+    salonRh: medianOfNullable(group.map((r) => r.record.salonHumidity)),
+  }));
 }
 
 export interface RapidChange {
