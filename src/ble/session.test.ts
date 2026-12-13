@@ -194,6 +194,7 @@ function makeWorld(opts: {
   const memoryStorage = {
     getItem: (k: string) => memory.get(k) ?? null,
     setItem: (k: string, v: string) => { memory.set(k, v); },
+    removeItem: (k: string) => { memory.delete(k); },
   };
   const session = new VmiBleSession({
     bluetooth,
@@ -559,7 +560,9 @@ describe('mise à l’heure et historique', () => {
     expect(snap.history.newRows).toBe(2);
     expect(snap.history.store.rows).toHaveLength(2);
     expect(snap.history.store.rows[0]?.partial).toBe(false);
+    // Node sans IndexedDB : secours localStorage, erreur visible, pas de perte.
     expect(memory.size).toBe(1);
+    expect(snap.history.storageError).toContain('secours');
     // Aucune écriture de polling pendant le transfert ; reprise immédiate
     // après (au plus un cycle de polling relancé en fin de transfert).
     expect(command.writes.filter((f) => f[5] === 3).length)
@@ -631,7 +634,7 @@ describe('mise à l’heure et historique', () => {
     await session.disconnect();
   });
 
-  it('arrêt à la date déjà connue : 3 lignes connues consécutives, même partielles', async () => {
+  it('arrêt à la date déjà connue : 3 lignes connues certifiées consécutives', async () => {
     const line = (date: string, counter: number) =>
       `${date};1;2;3;4;5;6;7;8;9;10;${counter};`;
     const known = [
@@ -661,9 +664,10 @@ describe('mise à l’heure et historique', () => {
     });
     await session.connect();
     await sleep(20);
-    // Historique local préexistant, marqué partiel comme après un
-    // transfert avec lacunes : la borne doit quand même s'armer.
-    session.restoreHistoryLines(known, 'Date;Event;Vol');
+    // Historique local préexistant certifié (restauration = partial
+    // false) : la borne s'arme. Le cas partiel — traversée pour
+    // récupérer les manquantes — est couvert dans history-transfer.test.
+    await session.restoreHistoryLines(known, 'Date;Event;Vol');
     await session.downloadHistory();
     const snap = session.snapshot();
     expect(snap.history.status).toBe('done');

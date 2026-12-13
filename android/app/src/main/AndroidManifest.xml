@@ -36,11 +36,13 @@
         </provider>
 
         <!-- Maintien du processus pendant le transfert d'historique VMI
-             (le BLE reste côté WebView/plugin existant). -->
+             (le BLE reste côté WebView/plugin existant). Type
+             connectedDevice : interaction avec un appareil externe en
+             Bluetooth, pas une synchronisation de données générique. -->
         <service
             android:name=".HistoryForegroundService"
             android:exported="false"
-            android:foregroundServiceType="dataSync" />
+            android:foregroundServiceType="connectedDevice" />
     </application>
 
     <!-- Permissions -->
@@ -67,9 +69,13 @@
     <!-- Mise à jour intégrée : installer l'APK téléchargé depuis GitHub
          (autorisation « sources inconnues » à accorder par l'utilisateur). -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
-    <!-- Service de premier plan pendant le transfert d'historique. -->
+    <!-- Service de premier plan pendant le transfert d'historique
+         (type connectedDevice, Android 14+). Prérequis d'exécution du
+         type : BLUETOOTH_CONNECT (ou BLUETOOTH_SCAN) accordée au moment
+         du démarrage — c'est le cas, le transfert ne démarre que VMI
+         connectée. -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
-    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE" />
     <!-- Notification persistante du transfert (Android 13+). -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 </manifest>

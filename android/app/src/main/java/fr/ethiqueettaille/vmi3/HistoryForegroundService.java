@@ -9,6 +9,7 @@ import android.content.Intent;
 import android.content.pm.ServiceInfo;
 import android.os.Build;
 import android.os.IBinder;
+import android.util.Log;
 import androidx.core.app.NotificationCompat;
 
 /**
@@ -18,16 +19,26 @@ import androidx.core.app.NotificationCompat;
  * persistante : la connexion BLE et la réception des données restent côté
  * WebView/plugin Bluetooth existant. Aucune commande VMI n'est émise ici.</p>
  *
- * <p>Type déclaré au manifest : dataSync (permissions FOREGROUND_SERVICE et
- * FOREGROUND_SERVICE_DATA_SYNC). À démarrer application au premier plan,
- * à arrêter dès la fin (ou l'échec) du transfert. Démarrage et arrêt sont
- * idempotents.</p>
+ * <p>Type déclaré au manifest : connectedDevice (permissions
+ * FOREGROUND_SERVICE et FOREGROUND_SERVICE_CONNECTED_DEVICE). Android 14+
+ * (targetSdk 35) exige en plus, au moment de {@code startForeground()}, un
+ * prérequis d'exécution : ici BLUETOOTH_CONNECT (ou BLUETOOTH_SCAN)
+ * accordée. C'est garanti par le flux applicatif — le service n'est
+ * démarré que lorsque le transfert d'historique est en cours, donc VMI
+ * connectée en BLE, permission nécessairement accordée. Si la permission
+ * a été révoquée entre-temps, {@code startForeground()} lève
+ * {@link SecurityException} : elle est interceptée, journalisée, et le
+ * service s'arrête proprement (le transfert continue sans maintien de
+ * processus) au lieu de crasher l'application. À démarrer application au
+ * premier plan, à arrêter dès la fin (ou l'échec) du transfert. Démarrage
+ * et arrêt sont idempotents.</p>
  */
 public class HistoryForegroundService extends Service {
 
     public static final String ACTION_START = "fr.ethiqueettaille.vmi3.action.START_HISTORY_SERVICE";
     public static final String ACTION_STOP = "fr.ethiqueettaille.vmi3.action.STOP_HISTORY_SERVICE";
 
+    private static final String TAG = "Vmi3HistoryService";
     private static final String CHANNEL_ID = "vmi3_history_transfer";
     private static final int NOTIFICATION_ID = 1001;
 
@@ -72,10 +83,12 @@ public class HistoryForegroundService extends Service {
     }
 
     /**
-     * Appelé par le système quand la limite de durée du type dataSync est
-     * atteinte (Android 15 : 6 h par 24 h ; signature API 35, sans
-     * {@code @Override} pour rester compatible avec les API antérieures).
-     * On s'arrête proprement plutôt que de laisser le système tuer l'app.
+     * Filet de sécurité : le type connectedDevice n'a pas de limite de
+     * durée (contrairement à dataSync, 6 h/24 h sous Android 15), donc le
+     * système ne devrait jamais appeler ceci. Si une future version
+     * d'Android le faisait (signature API 35, sans {@code @Override} pour
+     * rester compatible avec les API antérieures), on s'arrête proprement
+     * plutôt que de laisser le système tuer l'app.
      */
     public void onTimeout(int startId, int fgsType) {
         stopForegroundAndSelf();
@@ -89,10 +102,25 @@ public class HistoryForegroundService extends Service {
     private void startForegroundWithNotification() {
         createNotificationChannel();
         Notification notification = buildNotification();
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC);
-        } else {
-            startForeground(NOTIFICATION_ID, notification);
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                startForeground(
+                    NOTIFICATION_ID,
+                    notification,
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE
+                );
+            } else {
+                startForeground(NOTIFICATION_ID, notification);
+            }
+        } catch (SecurityException e) {
+            // Android 14+ : prérequis du type connectedDevice non rempli
+            // (BLUETOOTH_CONNECT/BLUETOOTH_SCAN révoquée) ou permission de
+            // type manquante. Échec propre journalisé, pas de crash : le
+            // transfert continue sans maintien de processus.
+            Log.w(TAG, "Service de transfert non démarré (permission Bluetooth ?)", e);
+            running = false;
+            stopSelf();
+            return;
         }
         running = true;
     }

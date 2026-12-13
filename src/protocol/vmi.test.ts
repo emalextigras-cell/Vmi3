@@ -59,6 +59,33 @@ describe('protocole VMI', () => {
     });
   });
 
+  it('températures négatives : octets signés complément à deux (gel, audit point 4)', () => {
+    // Référence Purevent (modèle d'Alexis) : octet - 256 au-delà de 127.
+    // -3 °C extérieur = octet 253, pas 253 °C rejeté hors plage.
+    const probes = new Array<number>(10).fill(0);
+    probes[0] = 1; probes[1] = 253; probes[3] = 40; // sonde 1 : -3 °C
+    probes[5] = 2; probes[6] = 248; probes[8] = 55; // sonde 2 : -8 °C
+    expect(decodeNotification(notification(0x03, probes))).toEqual({
+      kind: 'probes', firstLocation: 1, firstTemperature: -3, firstHumidity: 40,
+      secondLocation: 2, secondTemperature: -8, secondHumidity: 55,
+    });
+    const room = new Array<number>(10).fill(0);
+    room[5] = 0x03; room[6] = 255; room[8] = 45; // salon : -1 °C
+    expect(decodeNotification(notification(0x02, room)))
+      .toEqual({ kind: 'room', temperature: -1, humidity: 45 });
+    // Bornes int8 : 0 et 127 inchangés, 128 = -128 (le filtre live rejettera).
+    const edge = new Array<number>(10).fill(0);
+    edge[5] = 0x03; edge[6] = 127; edge[8] = 45;
+    expect(decodeNotification(notification(0x02, edge)))
+      .toMatchObject({ kind: 'room', temperature: 127 });
+    edge[6] = 128;
+    expect(decodeNotification(notification(0x02, edge)))
+      .toMatchObject({ kind: 'room', temperature: -128 });
+    edge[6] = 0;
+    expect(decodeNotification(notification(0x02, edge)))
+      .toMatchObject({ kind: 'room', temperature: 0 });
+  });
+
   it('rejette checksum invalide et en-tête inconnu', () => {
     const bad = notification(0x02, new Array<number>(10).fill(0));
     bad[bad.length - 1] = (bad[bad.length - 1] ?? 0) ^ 0xff;

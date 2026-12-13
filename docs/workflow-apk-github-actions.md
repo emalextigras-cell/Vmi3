@@ -4,6 +4,7 @@ L'intégration Muse ne peut pas écrire `.github/workflows/*` : Alexis crée
 (ou remplace) le fichier lui-même dans le dépôt Vmi3
 (github.com/emalextigras-cell/Vmi3 → `.github/workflows/apk.yml`), avec le
 contenu exact ci-dessous. Ensuite, chaque push sur `main` construit l'APK
+(sauf un push de documentation seule, voir `paths-ignore` plus bas)
 **release signé avec la clé fixe**, téléchargeable dans l'onglet **Actions**
 du dépôt (artefact `Vmi3-apk`) **et publié en Release GitHub**, ce qui
 alimente la mise à jour intégrée de l'application (voir plus bas). La
@@ -35,6 +36,9 @@ name: Construire l'APK Android
 on:
   push:
     branches: [main]
+    # Documentation seule : pas de construction ni de Release (donc pas de
+    # mise à jour proposée dans l'app pour un simple changement de doc).
+    paths-ignore: ['docs/**', '**/*.md']
   workflow_dispatch:
 
 permissions:
@@ -115,6 +119,17 @@ jobs:
 
 Notes :
 
+- `paths-ignore: ['docs/**', '**/*.md']` : GitHub ne saute le run que si
+  **tous** les fichiers du push correspondent aux motifs (tout ce qui est
+  sous `docs/`, et les fichiers `.md` à la racine comme dans les
+  sous-dossiers). Un push mixte code + documentation construit et publie
+  normalement, dès qu'au moins un fichier ne correspond pas aux motifs —
+  y compris un changement de `.github/workflows/apk.yml` lui-même, qui
+  déclenche donc une construction de validation. Un push documentation
+  seule ne crée aucun run : pas d'artefact, pas de Release, pas de
+  `run_number` consommé, donc aucun trou dans les `versionCode`. Le
+  lancement manuel (`workflow_dispatch`) n'est pas concerné par le filtre
+  et construit toujours.
 - `versionCode` = `github.run_number + 100` (voir `android/app/build.gradle`) :
   chaque build CI a un numéro supérieur au précédent, condition d'une mise à
   jour installable par-dessus. Le build local sans `VERSION_CODE` vaut 100.
@@ -148,7 +163,8 @@ Notes :
 
 ## Mise à jour intégrée : convention tag/asset
 
-Chaque push sur `main` publie une Release GitHub :
+Chaque push sur `main` qui déclenche le workflow (donc hors documentation
+seule, voir `paths-ignore` ci-dessus) publie une Release GitHub :
 
 - **tag** : `vmi3-<versionCode>` (ex. `vmi3-142`) ;
 - **titre** : `Vmi3 build <versionCode>`, notes générées automatiquement

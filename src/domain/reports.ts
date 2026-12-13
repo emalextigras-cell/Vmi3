@@ -1,12 +1,15 @@
 /**
  * Rapports et exports — repris de Vmi2 après audit :
  * CSV analytique, sauvegarde JSON v4 (lecture Vmi2 v1-v3 pour migration),
- * diagnostic IA assaini, rapport texte. Aucune source originale incluse
- * sans opt-in explicite.
+ * diagnostic IA assaini, rapport texte. Les archives sources originales
+ * ne sont incluses dans la sauvegarde que si l'appelant les fournit
+ * explicitement (opt-in) et sous un plafond de taille ; dans tous les
+ * cas le manifeste `contents` de la sauvegarde dit ce qu'elle contient
+ * et ce qu'elle ne contient pas.
  */
-import type { PreparedRow, QualityReport } from './quality';
+import { usableValue, type PreparedRow, type QualityReport } from './quality';
 import type { PeriodAnalysis } from './analysis';
-import { isValidRecord, type VmiRecord } from './records';
+import { dedupeRecords, isValidRecord, type VmiRecord } from './records';
 
 const fr = (value: number | null, digits = 2): string =>
   value === null ? '' : value.toFixed(digits).replace('.', ',');
@@ -18,7 +21,29 @@ function isoLocal(t: number): string {
     + `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
 }
 
-/** CSV analytique : séparateur ;, virgule décimale, BOM UTF-8, provenance. */
+/** Noms CSV des champs que quality.ts peut exclure (colonne qualité). */
+const EXCLUDED_FIELD_LABELS: Record<string, string> = {
+  salonTemp: 'salon_temp_C', salonHumidity: 'salon_hum_rel_pct',
+  incomingTemp: 'entrant_temp_C', incomingHumidity: 'entrant_hum_rel_pct',
+  probeTemp: 'sonde_p0_temp_C', probeHumidity: 'sonde_p0_hum_rel_pct',
+  outdoorTemp: 'exterieur_temp_C',
+};
+
+/**
+ * CSV analytique : séparateur ;, virgule décimale, BOM UTF-8, provenance.
+ *
+ * Choix qualité (audit externe, point 5), cohérent avec les graphiques :
+ * les températures/humidités passent par `usableValue` — un relevé
+ * placeholder suspect (20 °C/50 %) ou un champ exclu (pic, implausible)
+ * donne une cellule vide, jamais la valeur brute présentée comme une
+ * mesure. Deux colonnes ajoutées en fin de ligne (compatibilité des
+ * lecteurs positionnels existants) disent pourquoi :
+ * `qualite_placeholder_suspect` (oui/non) et `champs_exclus_qualite`
+ * (noms de colonnes séparés par |, vide si aucun). Les autres champs
+ * (débit, mode…) restent exportés mais le flag placeholder les qualifie.
+ * Les valeurs brutes restent dans la sauvegarde et les archives sources,
+ * pas dans ce CSV d'analyse.
+ */
 export function analyticCsv(rows: PreparedRow[]): string {
   const header = [
     'date_heure', 'salon_temp_C', 'salon_hum_rel_pct', 'salon_hum_abs_g_m3',
@@ -27,16 +52,58 @@ export function analyticCsv(rows: PreparedRow[]): string {
     'sonde_p0_hum_rel_pct', 'exterieur_temp_C', 'mode_brut', 'vitesse_code',
     'debit_m3_h', 'tachy_rpm', 'pwm', 'evenement', 'indice_encrassement_pct',
     'source', 'date_brute_vmi_plus', 'date_reconstruite',
+    'qualite_placeholder_suspect', 'champs_exclus_qualite',
   ].join(';');
-  const lines = rows.map(({ record: r, psychro: p }) => [
-    isoLocal(r.t), fr(r.salonTemp, 1), fr(r.salonHumidity, 1), fr(p.haIn),
-    fr(p.dewIn, 1), fr(r.incomingTemp, 1), fr(r.incomingHumidity, 1),
-    fr(p.haOut), fr(p.deltaHa), fr(r.probeTemp, 1), fr(r.probeHumidity, 1),
-    fr(r.outdoorTemp, 1), fr(r.mode, 0), fr(r.speedCode, 0), fr(r.airflow, 0),
-    fr(r.rpm, 0), fr(r.pwm, 0), fr(r.event, 0), fr(r.filterIndexPct, 0),
-    r.source, r.rawDate, r.reconstructed ? 'oui' : 'non',
-  ].join(';'));
+  const lines = rows.map((row) => {
+    const { record: r, psychro: p } = row;
+    return [
+      isoLocal(r.t), fr(usableValue(row, 'salonTemp'), 1),
+      fr(usableValue(row, 'salonHumidity'), 1), fr(p.haIn),
+      fr(p.dewIn, 1), fr(usableValue(row, 'incomingTemp'), 1),
+      fr(usableValue(row, 'incomingHumidity'), 1),
+      fr(p.haOut), fr(p.deltaHa), fr(usableValue(row, 'probeTemp'), 1),
+      fr(usableValue(row, 'probeHumidity'), 1),
+      fr(usableValue(row, 'outdoorTemp'), 1), fr(r.mode, 0), fr(r.speedCode, 0),
+      fr(r.airflow, 0), fr(r.rpm, 0), fr(r.pwm, 0), fr(r.event, 0),
+      fr(r.filterIndexPct, 0),
+      r.source, r.rawDate, r.reconstructed ? 'oui' : 'non',
+      row.placeholder ? 'oui' : 'non',
+      row.excludedFields.map((f) => EXCLUDED_FIELD_LABELS[f] ?? f).join('|'),
+    ].join(';');
+  });
   return `\uFEFF${[header, ...lines].join('\r\n')}\r\n`;
+}
+
+/** Archive source originale telle que stockée (voir storage.ts). */
+export interface BackupSourceArchive {
+  sha256: string;
+  fileName: string;
+  importedAt: number;
+  size: number;
+  base64: string;
+}
+
+/**
+ * Plafond d'inclusion des archives sources dans une sauvegarde : 25 Mio
+ * de fichiers originaux (un import est déjà borné à 5 Mio en CSV et
+ * 10 Mio en XLSX). Au-delà, les archives sont exclues et le manifeste
+ * le dit — jamais de sauvegarde géante silencieuse, jamais d'exclusion
+ * silencieuse non plus.
+ */
+export const BACKUP_SOURCE_ARCHIVES_MAX_BYTES = 25 * 1024 * 1024;
+const BACKUP_SOURCE_ARCHIVES_MAX_BASE64 = Math.ceil(BACKUP_SOURCE_ARCHIVES_MAX_BYTES / 3) * 4;
+
+const ARCHIVES_NOT_INCLUDED = 'Archives sources originales (fichiers CSV/XLSX importés) '
+  + 'non incluses dans cette sauvegarde : les relevés importés en sont extraits et '
+  + 'inclus, mais les fichiers d’origine restent uniquement dans l’app '
+  + '(retéléchargeables depuis l’onglet Données tant qu’ils y sont).';
+
+export interface BackupContents {
+  importedRecords: number;
+  historyLines: number;
+  sourceArchives: number;
+  /** Ce que la sauvegarde ne contient pas, en clair. */
+  excluded: string[];
 }
 
 export interface BackupV4 {
@@ -46,14 +113,49 @@ export interface BackupV4 {
   importedRecords: VmiRecord[];
   historyLines: string[];
   historyHeader: string | null;
+  sourceArchives: BackupSourceArchive[];
+  contents: BackupContents;
 }
 
+/**
+ * Sauvegarde manuelle v4. `sourceArchives` : fournir les archives pour
+ * les inclure (borné, voir plafond ci-dessus), `[]` s'il n'y en a
+ * aucune, ou omettre le paramètre si l'appelant ne les a pas chargées —
+ * dans ce dernier cas le manifeste signale explicitement qu'elles ne
+ * sont pas incluses. Relevés et lignes d'historique sont dédupliqués
+ * (doublons exacts) pour qu'une sauvegarde ne grossisse pas à chaque
+ * double import/restauration.
+ */
 export function makeBackup(
   importedRecords: VmiRecord[], historyLines: string[], historyHeader: string | null,
+  sourceArchives?: BackupSourceArchive[],
 ): BackupV4 {
+  const records = dedupeRecords(importedRecords).records;
+  const lines = [...new Set(historyLines)];
+  const excluded: string[] = [];
+  let archives: BackupSourceArchive[] = [];
+  if (sourceArchives === undefined) {
+    excluded.push(ARCHIVES_NOT_INCLUDED);
+  } else if (sourceArchives.length > 0) {
+    const base64Chars = sourceArchives.reduce((sum, a) => sum + a.base64.length, 0);
+    if (base64Chars <= BACKUP_SOURCE_ARCHIVES_MAX_BASE64) {
+      archives = sourceArchives;
+    } else {
+      const mib = (base64Chars * 3 / 4 / (1024 * 1024)).toFixed(1).replace('.', ',');
+      excluded.push(`Archives sources originales non incluses : ${sourceArchives.length} `
+        + `fichier(s), ~${mib} Mio, au-delà du plafond de sauvegarde de `
+        + `${BACKUP_SOURCE_ARCHIVES_MAX_BYTES / (1024 * 1024)} Mio. Les relevés importés `
+        + 'sont inclus ; retélécharge les originaux depuis l’onglet Données si besoin.');
+    }
+  }
   return {
     schema: 'vmi3-backup', version: 4, exportedAt: new Date().toISOString(),
-    importedRecords, historyLines, historyHeader,
+    importedRecords: records, historyLines: lines, historyHeader,
+    sourceArchives: archives,
+    contents: {
+      importedRecords: records.length, historyLines: lines.length,
+      sourceArchives: archives.length, excluded,
+    },
   };
 }
 
@@ -61,7 +163,32 @@ export interface RestoredBackup {
   importedRecords: VmiRecord[];
   historyLines: string[];
   historyHeader: string | null;
+  /** Archives sources incluses dans la sauvegarde (validées, bornées). */
+  sourceArchives: BackupSourceArchive[];
+  /** Ce que la sauvegarde déclare ne pas contenir (manifeste). */
+  excluded: string[];
   origin: string;
+}
+
+function validSourceArchives(value: unknown): BackupSourceArchive[] {
+  if (!Array.isArray(value)) return [];
+  const archives: BackupSourceArchive[] = [];
+  let base64Chars = 0;
+  for (const item of value as Record<string, unknown>[]) {
+    if (!item || typeof item !== 'object') continue;
+    const { sha256, fileName, importedAt, size, base64 } = item;
+    if (typeof sha256 !== 'string' || sha256 === ''
+      || typeof fileName !== 'string'
+      || typeof importedAt !== 'number' || !Number.isFinite(importedAt)
+      || typeof size !== 'number' || !Number.isFinite(size) || size < 0
+      || typeof base64 !== 'string' || !/^[A-Za-z0-9+/]*={0,2}$/.test(base64)) continue;
+    // Le plafond est vérifié sur la longueur base64 réelle, pas sur le
+    // champ `size` déclaré (une sauvegarde fabriquée peut mentir).
+    if (base64Chars + base64.length > BACKUP_SOURCE_ARCHIVES_MAX_BASE64) continue;
+    base64Chars += base64.length;
+    archives.push({ sha256, fileName, importedAt, size, base64 });
+  }
+  return archives;
 }
 
 /** Restauration : format Vmi3 v4, et lecture des sauvegardes Vmi2 v1-v3
@@ -69,12 +196,22 @@ export interface RestoredBackup {
 export function parseBackup(json: string): RestoredBackup {
   const data = JSON.parse(json) as Record<string, unknown>;
   if (data.schema === 'vmi3-backup' && data.version === 4) {
+    const sourceArchives = validSourceArchives(data.sourceArchives);
+    const contents = data.contents as Record<string, unknown> | undefined;
+    const declaredExcluded = Array.isArray(contents?.excluded)
+      ? contents.excluded.filter((l): l is string => typeof l === 'string') : [];
     return {
-      importedRecords: Array.isArray(data.importedRecords)
-        ? data.importedRecords.filter(isValidRecord) : [],
-      historyLines: Array.isArray(data.historyLines)
-        ? data.historyLines.filter((l): l is string => typeof l === 'string') : [],
+      // Doublons exacts écartés : restaurer deux fois la même sauvegarde
+      // (ou une sauvegarde déjà gonflée) ne duplique pas les relevés.
+      importedRecords: dedupeRecords(Array.isArray(data.importedRecords)
+        ? data.importedRecords.filter(isValidRecord) : []).records,
+      historyLines: [...new Set(Array.isArray(data.historyLines)
+        ? data.historyLines.filter((l): l is string => typeof l === 'string') : [])],
       historyHeader: typeof data.historyHeader === 'string' ? data.historyHeader : null,
+      sourceArchives,
+      // Ancienne sauvegarde v4 sans manifeste ni archives : le dire.
+      excluded: declaredExcluded.length > 0 || sourceArchives.length > 0
+        ? declaredExcluded : [ARCHIVES_NOT_INCLUDED],
       origin: 'sauvegarde Vmi3 v4',
     };
   }
@@ -106,9 +243,11 @@ export function parseBackup(json: string): RestoredBackup {
         source: 'import',
       });
     }
+    const deduped = dedupeRecords(records).records;
     return {
-      importedRecords: records, historyLines: [], historyHeader: null,
-      origin: `sauvegarde Vmi2 v${String(data.version ?? '?')} (${records.length} relevés)`,
+      importedRecords: deduped, historyLines: [], historyHeader: null,
+      sourceArchives: [], excluded: [ARCHIVES_NOT_INCLUDED],
+      origin: `sauvegarde Vmi2 v${String(data.version ?? '?')} (${deduped.length} relevés)`,
     };
   }
   throw new Error('Sauvegarde non reconnue (ni Vmi3 v4, ni Vmi2 v1-v3).');

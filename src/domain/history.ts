@@ -1,7 +1,11 @@
 /**
  * Historique VMI côté domaine : validation des lignes datées, déduplication,
- * stockage local et export CSV. Port typé de bluetooth-history-row.js et de
- * la logique de borne de sync.js (Vmi2), vérifiés contre la capture VMI+.
+ * politique de rétention, ancien format localStorage et export CSV.
+ * Le stockage durable vit dans IndexedDB (voir storage.ts, migration
+ * incluse) ; ce module ne connaît que le format hérité `vmi3-history-v1`,
+ * conservé comme source de migration et secours d'écriture.
+ * Port typé de bluetooth-history-row.js et de la logique de borne de
+ * sync.js (Vmi2), vérifiés contre la capture VMI+.
  */
 
 export interface HistoryRow {
@@ -22,7 +26,39 @@ export interface HistoryStore {
   rows: HistoryRow[];
 }
 
-const STORAGE_KEY = 'vmi3-history-v1';
+/**
+ * Politique de rétention de l'historique BLE (IndexedDB).
+ *
+ * Chiffres : une ligne stockée pèse ~461 octets (mesuré sur l'ancien
+ * format localStorage, ligne CSV brute + clé/date/timestamp). Le plafond
+ * de 50 000 relevés représente donc ~23 Mo — très en dessous du quota
+ * IndexedDB d'Android/Chrome (une fraction du disque, en Go), et borne
+ * la mémoire de l'app, qui charge tout l'historique pour les analyses.
+ * À ~29 relevés/jour (800 relevés du 15/11 au 13/12/2026), 50 000
+ * relevés couvrent plus de 4 ans ; l'alerte à 45 000 (90 %) laisse
+ * environ 6 mois pour exporter puis effacer manuellement.
+ *
+ * C'est un plafond SOUPLE, volontairement : aucune purge automatique,
+ * jamais. Au-delà du plafond, l'app continue d'enregistrer (refuser les
+ * nouvelles lignes perdrait les relevés les plus récents, les plus
+ * utiles, pendant que le tampon VMI ~800 continue de tourner) et prévient
+ * à chaque transfert et dans les onglets Historique/Données, en proposant
+ * l'export. Seul l'effacement manuel confirmé par l'utilisateur supprime.
+ */
+export const HISTORY_MAX_ROWS = 50_000;
+export const HISTORY_WARN_ROWS = 45_000;
+
+export type HistoryRetentionLevel = 'ok' | 'warning' | 'full';
+
+export function historyRetentionLevel(
+  count: number,
+  maxRows: number = HISTORY_MAX_ROWS,
+  warnRows: number = Math.floor(maxRows * 0.9),
+): HistoryRetentionLevel {
+  if (count >= maxRows) return 'full';
+  if (count >= warnRows) return 'warning';
+  return 'ok';
+}
 
 /** Valide une ligne datée (date réelle + compteur de jours entier ≥ 0). */
 export function parseHistoryRow(line: string): Omit<HistoryRow, 'partial'> | null {
@@ -46,37 +82,28 @@ export function parseHistoryRow(line: string): Omit<HistoryRow, 'partial'> | nul
   };
 }
 
-export interface StorageLike {
-  getItem(key: string): string | null;
-  setItem(key: string, value: string): void;
-}
-
-function defaultStorage(): StorageLike | null {
-  try {
-    return typeof localStorage !== 'undefined' ? localStorage : null;
-  } catch { return null; }
-}
-
-export function loadHistory(storage: StorageLike | null = defaultStorage()): HistoryStore {
-  if (!storage) return { header: null, rows: [] };
-  try {
-    const raw = storage.getItem(STORAGE_KEY);
-    if (!raw) return { header: null, rows: [] };
-    const parsed = JSON.parse(raw) as Partial<HistoryStore>;
-    const rows = Array.isArray(parsed.rows)
-      ? parsed.rows.filter((r): r is HistoryRow => !!r && typeof r.key === 'string'
-        && typeof r.line === 'string' && typeof r.timestamp === 'number')
-      : [];
-    return { header: typeof parsed.header === 'string' ? parsed.header : null, rows };
-  } catch { return { header: null, rows: [] }; }
-}
-
-export function saveHistory(store: HistoryStore, storage: StorageLike | null = defaultStorage()): boolean {
-  if (!storage) return false;
-  try {
-    storage.setItem(STORAGE_KEY, JSON.stringify(store));
-    return true;
-  } catch { return false; }
+/**
+ * Valide/normalise une ligne relue d'un stockage (localStorage hérité ou
+ * IndexedDB) : les champs essentiels (clé, ligne, timestamp fini) sont
+ * exigés, `date`/`partial` absents sont reconstruits sans perte. Retourne
+ * null si la ligne est inexploitable — l'appelant compte ces entrées et,
+ * pour la migration, conserve alors la source intacte.
+ */
+export function normalizeHistoryRow(value: unknown): HistoryRow | null {
+  if (!value || typeof value !== 'object') return null;
+  const row = value as Partial<HistoryRow>;
+  if (typeof row.key !== 'string' || row.key.length === 0) return null;
+  if (typeof row.line !== 'string' || row.line.length === 0) return null;
+  if (typeof row.timestamp !== 'number' || !Number.isFinite(row.timestamp)) return null;
+  return {
+    key: row.key,
+    date: typeof row.date === 'string' && row.date.length > 0
+      ? row.date
+      : (row.line.split(';')[0] ?? ''),
+    timestamp: row.timestamp,
+    line: row.line,
+    partial: row.partial === true,
+  };
 }
 
 /**
@@ -121,4 +148,107 @@ export function historyToCsv(store: HistoryStore): string {
   const lines = header ? [header] : [];
   for (const row of store.rows) lines.push(row.line);
   return `${lines.join('\r\n')}\r\n`;
+}
+
+// --- Ancien format localStorage (source de migration + secours) ---
+
+export const LEGACY_HISTORY_KEY = 'vmi3-history-v1';
+
+export interface StorageLike {
+  getItem(key: string): string | null;
+  setItem(key: string, value: string): void;
+  removeItem?(key: string): void;
+}
+
+export function defaultLegacyStorage(): StorageLike | null {
+  try {
+    return typeof localStorage !== 'undefined' ? localStorage : null;
+  } catch { return null; }
+}
+
+export interface LegacyHistoryRead {
+  /** Une valeur est présente sous la clé héritée (même corrompue). */
+  present: boolean;
+  /** Lignes valides dédupliquées (complète préférée à partielle) + en-tête. */
+  store: HistoryStore;
+  /** Entrées inexploitables écartées : > 0 interdit de supprimer la source. */
+  invalidEntries: number;
+  /** JSON illisible ou forme inattendue : source à conserver telle quelle. */
+  corrupt: boolean;
+}
+
+/**
+ * Lit l'ancien historique localStorage sans jamais le modifier.
+ * Contrairement à l'ancien loadHistory (qui rendait un historique vide en
+ * silence sur JSON corrompu), toute anomalie est comptée et signalée :
+ * la migration ne supprimera la clé que si tout a été transféré.
+ */
+export function readLegacyHistory(
+  storage: StorageLike | null = defaultLegacyStorage(),
+): LegacyHistoryRead {
+  const empty: HistoryStore = { header: null, rows: [] };
+  if (!storage) return { present: false, store: empty, invalidEntries: 0, corrupt: false };
+  let raw: string | null;
+  try {
+    raw = storage.getItem(LEGACY_HISTORY_KEY);
+  } catch {
+    return { present: false, store: empty, invalidEntries: 0, corrupt: true };
+  }
+  if (raw === null) return { present: false, store: empty, invalidEntries: 0, corrupt: false };
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return { present: true, store: empty, invalidEntries: 0, corrupt: true };
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    return { present: true, store: empty, invalidEntries: 0, corrupt: true };
+  }
+  const candidate = parsed as Partial<HistoryStore>;
+  let invalidEntries = 0;
+  let header: string | null = null;
+  if (typeof candidate.header === 'string') header = candidate.header;
+  else if (candidate.header !== null && candidate.header !== undefined) invalidEntries++;
+  const rows: HistoryRow[] = [];
+  if (Array.isArray(candidate.rows)) {
+    for (const entry of candidate.rows) {
+      const row = normalizeHistoryRow(entry);
+      if (row) rows.push(row);
+      else invalidEntries++;
+    }
+  } else if (candidate.rows !== undefined) {
+    invalidEntries++;
+  }
+  const store: HistoryStore = { header, rows: [] };
+  mergeHistoryRows(store, rows);
+  return { present: true, store, invalidEntries, corrupt: false };
+}
+
+/**
+ * Écriture de secours dans l'ancien format, uniquement si IndexedDB a
+ * refusé une sauvegarde : le prochain lancement fusionnera cette copie
+ * dans IndexedDB (migration idempotente) puis supprimera la clé.
+ * setItem est tout-ou-rien : en cas de quota dépassé, l'ancienne valeur
+ * reste en place. Retourne false si le secours a lui aussi échoué.
+ */
+export function writeLegacyHistory(
+  store: HistoryStore,
+  storage: StorageLike | null = defaultLegacyStorage(),
+): boolean {
+  if (!storage) return false;
+  try {
+    storage.setItem(LEGACY_HISTORY_KEY, JSON.stringify(store));
+    return true;
+  } catch { return false; }
+}
+
+/** Supprime la clé héritée ; false si impossible (à signaler, pas taire). */
+export function removeLegacyHistory(
+  storage: StorageLike | null = defaultLegacyStorage(),
+): boolean {
+  if (!storage?.removeItem) return false;
+  try {
+    storage.removeItem(LEGACY_HISTORY_KEY);
+    return true;
+  } catch { return false; }
 }

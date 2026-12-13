@@ -78,7 +78,15 @@ function hasValidChecksum(bytes: Uint8Array, frameLength: number): boolean {
 
 /**
  * Décodage pur des notifications VMI observées (port typé du décodeur Vmi2).
- * Températures négatives volontairement non interprétées (références divergentes).
+ * Températures live (salon/sondes) en octets signés complément à deux :
+ * convention Purevent (`octet - 256` au-delà de 127), référence prioritaire
+ * pour le modèle d'Alexis (vérifiée sur logiciel 6.4.002). Le décodeur
+ * générique Urban utilise `octet - 255` : divergence connue d'1 °C sous
+ * zéro, non tranchée par une capture réelle — mais dans les deux cas un
+ * octet 253 vaut environ -3 °C, pas 253 °C rejeté hors plage par le
+ * filtre live, qui figeait l'affichage sur l'ancienne valeur en cas de
+ * gel (audit 13/12/2026, point 4). Les octets de réglage de la trame
+ * état (consignes, limite estivale) restent non signés.
  */
 export function decodeNotification(input: Uint8Array | ArrayBuffer | number[]): VmiNotification | null {
   const bytes = input instanceof Uint8Array ? input : new Uint8Array(input as ArrayBuffer);
@@ -100,6 +108,8 @@ export function decodeNotification(input: Uint8Array | ArrayBuffer | number[]): 
 
   const u16 = (i: number): number => (bytes[i] ?? 0) | ((bytes[i + 1] ?? 0) << 8);
   const u8 = (i: number): number => bytes[i] ?? 0;
+  /** Température live signée int8 (degrés entiers, voir en-tête du décodeur). */
+  const i8 = (i: number): number => { const v = u8(i); return v > 127 ? v - 256 : v; };
 
   if (type === 0x30) {
     // Capture VMI+ : séquence u16 octets 9-10, bloc octet 11, fragment
@@ -132,13 +142,13 @@ export function decodeNotification(input: Uint8Array | ArrayBuffer | number[]): 
   }
   if (type === 0x02) {
     if (u8(10) !== 0x03) return { kind: 'unknown', type, length: frameLength };
-    return { kind: 'room', temperature: u8(11), humidity: u8(13) };
+    return { kind: 'room', temperature: i8(11), humidity: u8(13) };
   }
   if (type === 0x03) {
     return {
       kind: 'probes',
-      firstLocation: u8(5), firstTemperature: u8(6), firstHumidity: u8(8),
-      secondLocation: u8(10), secondTemperature: u8(11), secondHumidity: u8(13),
+      firstLocation: u8(5), firstTemperature: i8(6), firstHumidity: u8(8),
+      secondLocation: u8(10), secondTemperature: i8(11), secondHumidity: u8(13),
     };
   }
   if (type === 0x04 && u8(5) === 0x02) return { kind: 'history-count', count: u16(6), length: frameLength };
