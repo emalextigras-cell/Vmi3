@@ -5,8 +5,10 @@ L'intégration Muse ne peut pas écrire `.github/workflows/*` : Alexis crée
 (github.com/emalextigras-cell/Vmi3 → `.github/workflows/apk.yml`), avec le
 contenu exact ci-dessous. Ensuite, chaque push sur `main` construit l'APK
 **release signé avec la clé fixe**, téléchargeable dans l'onglet **Actions**
-du dépôt (artefact `Vmi3-apk`). La signature étant stable, chaque nouvel APK
-s'installe par-dessus le précédent en conservant les données locales.
+du dépôt (artefact `Vmi3-apk`) **et publié en Release GitHub**, ce qui
+alimente la mise à jour intégrée de l'application (voir plus bas). La
+signature étant stable, chaque nouvel APK s'installe par-dessus le
+précédent en conservant les données locales.
 
 ## Secrets à créer une seule fois
 
@@ -34,6 +36,9 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+
+permissions:
+  contents: write
 
 jobs:
   apk:
@@ -80,6 +85,32 @@ jobs:
         with:
           name: Vmi3-apk
           path: android/app/build/outputs/apk/release/app-release.apk
+      - name: Publier la Release GitHub (mise à jour intégrée)
+        if: github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version_code=$((VERSION_CODE + 100))
+          tag="vmi3-$version_code"
+          apk="Vmi3-$version_code.apk"
+          cp android/app/build/outputs/apk/release/app-release.apk "$apk"
+          if gh release view "$tag" >/dev/null 2>&1; then
+            # Re-run du même run (même run_number, donc même versionCode) :
+            # la Release existe déjà, on remplace juste l'asset.
+            gh release upload "$tag" "$apk" --clobber
+          else
+            # Ne pas rétrograder la Release « latest » si un run plus
+            # récent a déjà publié (pushs rapprochés finis dans le désordre).
+            latest_code="$(gh release view --json tagName --jq '.tagName' 2>/dev/null | sed -n 's/^vmi3-\([0-9][0-9]*\)$/\1/p' || true)"
+            latest_flag="--latest"
+            if [ -n "$latest_code" ] && [ "$latest_code" -gt "$version_code" ]; then
+              latest_flag="--latest=false"
+            fi
+            gh release create "$tag" "$apk" \
+              --title "Vmi3 build $version_code" \
+              --generate-notes \
+              "$latest_flag"
+          fi
 ```
 
 Notes :
@@ -87,13 +118,54 @@ Notes :
 - `versionCode` = `github.run_number + 100` (voir `android/app/build.gradle`) :
   chaque build CI a un numéro supérieur au précédent, condition d'une mise à
   jour installable par-dessus. Le build local sans `VERSION_CODE` vaut 100.
+  `VERSION_CODE` passé au job reste `github.run_number` ; l'étape Release
+  recalcule `version_code = VERSION_CODE + 100` avec la même formule que
+  `build.gradle`, pour nommer tag et asset.
+- `permissions: contents: write` est le seul droit ajouté : il autorise le
+  `GITHUB_TOKEN` du run à créer le tag et la Release. Aucun jeton personnel
+  n'est nécessaire, et l'application n'a besoin d'aucun secret pour lire la
+  dernière Release (dépôt public).
+- La publication Release ne se fait que depuis `main` : un
+  `workflow_dispatch` lancé sur une autre branche produit l'artefact Actions
+  sans publier de Release. L'artefact `Vmi3-apk` est conservé en plus de la
+  Release, comme avant.
+- Re-run d'un run existant : `github.run_number` ne change pas, donc même
+  `versionCode`, même tag `vmi3-<versionCode>` ; l'étape détecte la Release
+  existante et remplace l'asset (`gh release upload --clobber`) au lieu
+  d'échouer. Titre et notes d'origine sont conservés, c'est acceptable :
+  c'est le même build logique.
 - Sans les propriétés `-PVMI3_*`, `assembleRelease` produit un APK non signé
   et `assembleDebug` local continue de fonctionner : aucun secret n'est
   nécessaire pour développer.
 - `npm ci` exige un `package-lock.json` à jour dans le dépôt.
-- Le SDK Android est préinstallé sur les runners `ubuntu-latest`.
+- Le SDK Android et la CLI `gh` sont préinstallés sur les runners
+  `ubuntu-latest`.
 - Le dépôt ne contient aucun binaire (snapshot GitHub texte seulement) :
   pas de `gradle-wrapper.jar` (Gradle est installé par `setup-gradle`,
   version alignée sur `gradle-wrapper.properties`), et les icônes/splash
   PNG de Capacitor sont remplacés par des drawables vectoriels XML
   (`res/drawable/ic_launcher*.xml`, `res/drawable/splash.xml`).
+
+## Mise à jour intégrée : convention tag/asset
+
+Chaque push sur `main` publie une Release GitHub :
+
+- **tag** : `vmi3-<versionCode>` (ex. `vmi3-142`) ;
+- **titre** : `Vmi3 build <versionCode>`, notes générées automatiquement
+  depuis les commits (`--generate-notes`) ;
+- **asset unique** : `Vmi3-<versionCode>.apk`, l'APK release signé renommé ;
+- marquée **latest** (sauf si une Release de versionCode supérieur est déjà
+  la latest, cas de runs terminés dans le désordre).
+
+Côté application, `src/domain/update.ts` interroge
+`https://api.github.com/repos/emalextigras-cell/Vmi3/releases/latest`,
+extrait le versionCode du tag (recoupé avec le nom de l'asset : les deux
+doivent concorder), le compare au versionCode installé et renvoie un
+résultat typé : à jour, mise à jour disponible (avec l'URL de
+téléchargement de l'asset, les notes et la date), ou inconnu. Tant
+qu'aucune Release n'existe (avant le premier push avec ce workflow),
+l'API répond 404 et l'application affiche proprement « vérification
+impossible », sans erreur bloquante. Idem hors-ligne ou en cas de réponse
+malformée. L'API publique GitHub limite les requêtes non authentifiées à
+60/heure par adresse IP : largement assez pour une vérification manuelle
+ou au démarrage, pas pour un polling fréquent.

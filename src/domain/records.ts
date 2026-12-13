@@ -229,11 +229,33 @@ export function reconstructClock(records: VmiRecord[], now = Date.now()): VmiRec
 }
 
 /** Éligible aux analyses : date plausible, pas dans le futur lointain. */
+const NUMERIC_RECORD_FIELDS = [
+  'event', 'mode', 'speedCode', 'airflow', 'rpm', 'pwm', 'volume',
+  'durationDays', 'filterIndexPct', 'motorPressure', 'outdoorTemp',
+  'probeTemp', 'probeHumidity', 'incomingTemp', 'incomingHumidity',
+  'salonTemp', 'salonHumidity',
+] as const;
+
+/**
+ * Validation d'un relevé restauré/chargé : forme complète exigée, sinon
+ * l'aval (rapports, analyses) peut planter sur un champ absent. Les
+ * champs numériques absents d'une ancienne sauvegarde sont normalisés
+ * en null plutôt que de faire perdre tout le relevé.
+ */
 export function isValidRecord(value: unknown): value is VmiRecord {
   if (!value || typeof value !== 'object') return false;
   const r = value as Record<string, unknown>;
-  return typeof r.t === 'number' && Number.isFinite(r.t)
-    && typeof r.rawDate === 'string' && typeof r.source === 'string';
+  if (typeof r.t !== 'number' || !Number.isFinite(r.t)) return false;
+  if (typeof r.rawDate !== 'string') return false;
+  if (r.source !== 'ble' && r.source !== 'import') return false;
+  for (const field of NUMERIC_RECORD_FIELDS) {
+    const v = r[field];
+    if (v === undefined) { r[field] = null; continue; }
+    if (v !== null && (typeof v !== 'number' || !Number.isFinite(v))) return false;
+  }
+  if (r.reconstructed === undefined) r.reconstructed = false;
+  if (typeof r.reconstructed !== 'boolean') return false;
+  return true;
 }
 
 export function isEligible(record: VmiRecord, now = Date.now()): boolean {

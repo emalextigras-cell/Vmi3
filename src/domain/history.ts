@@ -120,5 +120,5 @@ export function historyToCsv(store: HistoryStore): string {
   }
   const lines = header ? [header] : [];
   for (const row of store.rows) lines.push(row.line);
-  return lines.join('\r\n') + '\r\n';
+  return `${lines.join('\r\n')}\r\n`;
 }

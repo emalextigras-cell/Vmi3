@@ -34,6 +34,13 @@
                 android:name="android.support.FILE_PROVIDER_PATHS"
                 android:resource="@xml/file_paths"></meta-data>
         </provider>
+
+        <!-- Maintien du processus pendant le transfert d'historique VMI
+             (le BLE reste côté WebView/plugin existant). -->
+        <service
+            android:name=".HistoryForegroundService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync" />
     </application>
 
     <!-- Permissions -->
@@ -57,4 +64,12 @@
     <uses-permission
         android:name="android.permission.ACCESS_FINE_LOCATION"
         android:maxSdkVersion="30" />
+    <!-- Mise à jour intégrée : installer l'APK téléchargé depuis GitHub
+         (autorisation « sources inconnues » à accorder par l'utilisateur). -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <!-- Service de premier plan pendant le transfert d'historique. -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+    <!-- Notification persistante du transfert (Android 13+). -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 </manifest>

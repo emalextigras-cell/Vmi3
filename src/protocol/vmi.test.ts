@@ -15,7 +15,7 @@ function notification(type: number, payload: number[]): Uint8Array {
 
 describe('protocole VMI', () => {
   it('CRC et trame commande conformes à Vmi2', () => {
-    expect(toHex(commandFrame(3, 0))).toBe('a5b61006050300000000' + crc([0xa5, 0xb6, 0x10, 0x06, 0x05, 3, 0, 0, 0, 0]).toString(16).padStart(2, '0'));
+    expect(toHex(commandFrame(3, 0))).toBe(`a5b61006050300000000${crc([0xa5, 0xb6, 0x10, 0x06, 0x05, 3, 0, 0, 0, 0]).toString(16).padStart(2, '0')}`);
     expect(commandFrame(3, 0)).toHaveLength(11);
     expect(() => commandFrame(256, 0)).toThrow(RangeError);
   });

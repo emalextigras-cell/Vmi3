@@ -21,6 +21,10 @@ import {
 } from '../domain/storage';
 import { aiDiagnostic, analyticCsv, makeBackup, parseBackup, textReport } from '../domain/reports';
 import { TimeChart } from './Charts';
+import { checkForUpdate, type UpdateCheckResult } from '../domain/update';
+import {
+  isNative, nativeAppInfo, nativeDownloadAndInstall, nativeHistoryService, nativeShareFile,
+} from './native-services';
 
 const BUSY: Record<SessionSnapshot['status'], boolean> = {
   idle: false, 'acquiring-lock': true, selecting: true, connecting: true,
@@ -41,7 +45,12 @@ const PERIOD_MS: Record<PeriodId, number | null> = {
   '90j': 90 * 86_400_000, tout: null,
 };
 
-function download(name: string, content: string | ArrayBuffer, type = 'text/plain;charset=utf-8'): void {
+async function download(name: string, content: string | ArrayBuffer, type = 'text/plain;charset=utf-8'): Promise<void> {
+  // En natif, le blob + <a download> ne fait rien dans la WebView :
+  // passer par le sélecteur de partage Android.
+  try {
+    if (await nativeShareFile(name, content, type.split(';')[0] ?? 'text/plain')) return;
+  } catch { /* repli web ci-dessous */ }
   const blob = new Blob([content], { type });
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
@@ -66,6 +75,9 @@ export function App(): React.JSX.Element {
   const [importReport, setImportReport] = useState<ImportReport | null>(null);
   const [dataMessage, setDataMessage] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
+  const [appInfo, setAppInfo] = useState<{ versionCode: number; versionName: string } | null>(null);
+  const [update, setUpdate] = useState<UpdateCheckResult | null>(null);
+  const [updateBusy, setUpdateBusy] = useState<string | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
   const backupRef = useRef<HTMLInputElement>(null);
 
@@ -74,6 +86,44 @@ export function App(): React.JSX.Element {
     void loadImportedRecords().then(setImported);
     void listArchives().then(setArchives);
   }, []);
+
+  const runUpdateCheck = useCallback(async (): Promise<void> => {
+    const info = appInfo ?? await nativeAppInfo();
+    if (!info) return;
+    setAppInfo(info);
+    setUpdate(await checkForUpdate(info.versionCode));
+  }, [appInfo]);
+
+  // Vérification de mise à jour au démarrage (natif uniquement, silencieuse
+  // en cas d'échec réseau : le résultat 'unknown' n'affiche pas de bandeau).
+  const updateCheckedRef = useRef(false);
+  useEffect(() => {
+    if (updateCheckedRef.current) return;
+    updateCheckedRef.current = true;
+    void runUpdateCheck();
+  }, [runUpdateCheck]);
+
+  // Service de premier plan Android pendant le transfert historique :
+  // sans lui, Android bride l'app en arrière-plan et crée des lacunes.
+  const downloading = snap.history.status === 'downloading';
+  useEffect(() => {
+    if (!downloading) return undefined;
+    void nativeHistoryService(true);
+    return () => { void nativeHistoryService(false); };
+  }, [downloading]);
+
+  const installUpdate = useCallback(async (): Promise<void> => {
+    if (update?.status !== 'available') return;
+    setUpdateBusy('Téléchargement de la mise à jour… 0 %');
+    try {
+      await nativeDownloadAndInstall(update.latest.downloadUrl, (percent) => {
+        setUpdateBusy(`Téléchargement de la mise à jour… ${percent} %`);
+      });
+      setUpdateBusy('Installeur Android ouvert : confirme l’installation, tes données sont conservées.');
+    } catch (error) {
+      setUpdateBusy(error instanceof Error ? error.message : String(error));
+    }
+  }, [update]);
 
   const connected = snap.status === 'connected' || snap.status === 'degraded';
   const busy = BUSY[snap.status];
@@ -188,6 +238,27 @@ export function App(): React.JSX.Element {
         </div>
       </section>
 
+      {update?.status === 'available' && (
+        <section className="status" aria-live="polite">
+          <div>
+            <strong>Mise à jour disponible</strong>
+            <div className="muted">
+              Version {update.latest.versionCode} publiée
+              {update.latest.publishedAt
+                ? ` le ${new Date(update.latest.publishedAt).toLocaleDateString('fr-FR')}` : ''}
+              {' '}(installée : {update.currentVersionCode}).
+              Installation par-dessus, données conservées.
+            </div>
+            {updateBusy && <div className="muted">{updateBusy}</div>}
+            <div className="actions">
+              <button type="button" className="primary" onClick={() => void installUpdate()}>
+                Télécharger et installer
+              </button>
+            </div>
+          </div>
+        </section>
+      )}
+
       <nav className="tabs" aria-label="Sections">
         {TABS.map((t) => (
           <button key={t.id} type="button" className={tab === t.id ? 'tab active' : 'tab'}
@@ -285,7 +356,7 @@ export function App(): React.JSX.Element {
               <button type="button" onClick={() => session.cancelHistory()}>Terminer et conserver les lignes reçues</button>
             )}
             <button type="button" disabled={storedRows.length === 0}
-              onClick={() => download(
+              onClick={() => void download(
                 `vmi-historique-${new Date().toISOString().slice(0, 10)}.csv`,
                 historyToCsv(history.store), 'text/csv;charset=utf-8')}>
               Exporter CSV brut ({storedRows.length})
@@ -486,7 +557,7 @@ export function App(): React.JSX.Element {
                     {new Date(archive.importedAt).toLocaleDateString('fr-FR')}{' '}
                     <button type="button" className="chip" onClick={() => {
                       void getArchive(archive.sha256).then((full) => {
-                        if (full) download(full.fileName, base64ToBuffer(full.base64),
+                        if (full) void download(full.fileName, base64ToBuffer(full.base64),
                           'application/octet-stream');
                       });
                     }}>
@@ -501,18 +572,18 @@ export function App(): React.JSX.Element {
           <h3>Rapports et exports (période : {period === 'tout' ? 'tout' : period}, réglable dans Analyses)</h3>
           <div className="actions">
             <button type="button" disabled={periodRows.rows.length === 0}
-              onClick={() => download('vmi-analytique.csv', analyticCsv(periodRows.rows),
+              onClick={() => void download('vmi-analytique.csv', analyticCsv(periodRows.rows),
                 'text/csv;charset=utf-8')}>
               CSV analytique
             </button>
             <button type="button" disabled={periodRows.rows.length === 0}
-              onClick={() => download('vmi-rapport.md',
+              onClick={() => void download('vmi-rapport.md',
                 textReport(periodRows.rows, periodRows.quality, periodAnalysis, weekly.statement),
                 'text/markdown;charset=utf-8')}>
               Rapport texte
             </button>
             <button type="button" disabled={periodRows.rows.length === 0}
-              onClick={() => download('vmi-diagnostic-ia.json',
+              onClick={() => void download('vmi-diagnostic-ia.json',
                 aiDiagnostic(periodRows.rows, periodRows.quality, periodAnalysis),
                 'application/json;charset=utf-8')}>
               Diagnostic IA (JSON assaini)
@@ -531,7 +602,7 @@ export function App(): React.JSX.Element {
               e.target.value = '';
             }} />
           <div className="actions">
-            <button type="button" onClick={() => download(
+            <button type="button" onClick={() => void download(
               `vmi3-sauvegarde-${new Date().toISOString().slice(0, 10)}.json`,
               JSON.stringify(makeBackup(
                 imported, storedRows.map((r) => r.line), history.store.header), null, 2),
@@ -574,8 +645,33 @@ export function App(): React.JSX.Element {
               {copied ? 'Copié ✓' : 'Copier le diagnostic'}
             </button>
           </div>
+          {isNative() && (
+            <div className="actions">
+              <button type="button" onClick={() => void runUpdateCheck()}>
+                Vérifier les mises à jour
+              </button>
+              {update?.status === 'available' && (
+                <button type="button" className="primary" onClick={() => void installUpdate()}>
+                  Installer la version {update.latest.versionCode}
+                </button>
+              )}
+            </div>
+          )}
+          {isNative() && (
+            <p className="muted small" aria-live="polite">
+              {update === null ? 'Vérification des mises à jour…'
+                : update.status === 'available'
+                  ? `Mise à jour ${update.latest.versionCode} disponible.`
+                  : update.status === 'up-to-date'
+                    ? `Application à jour (version ${update.currentVersionCode}).`
+                    : 'Vérification de mise à jour impossible pour le moment (réseau ou aucune version publiée).'}
+              {updateBusy ? ` ${updateBusy}` : ''}
+            </p>
+          )}
           <p className="muted small">
-            Version : {__APP_VERSION__} · Verrou d’écran : {snap.wakeLockHeld ? 'tenu' : 'non tenu'}
+            Version : {__APP_VERSION__}
+            {appInfo ? ` · build Android ${appInfo.versionCode} (${appInfo.versionName})` : ''}
+            {' '}· Verrou d’écran : {snap.wakeLockHeld ? 'tenu' : 'non tenu'}
             {snap.wakeLockSupported ? '' : ' (non supporté ici)'}.
             Relevés exploitables : {allRecords.eligible.length}.
           </p>

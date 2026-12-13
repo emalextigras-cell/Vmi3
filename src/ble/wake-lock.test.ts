@@ -10,14 +10,14 @@ class FakeSentinel implements WakeLockSentinelLike {
   async release(): Promise<void> {
     this.releaseCalls++;
     this.released = true;
-    this.listeners.forEach((l) => l());
+    this.listeners.forEach((l) => { l(); });
   }
   addEventListener(_t: 'release', l: () => void): void { this.listeners.add(l); }
   removeEventListener(_t: 'release', l: () => void): void { this.listeners.delete(l); }
   /** Libération par le système (page masquée). */
   systemRelease(): void {
     this.released = true;
-    this.listeners.forEach((l) => l());
+    this.listeners.forEach((l) => { l(); });
   }
 }
 
@@ -28,7 +28,7 @@ class FakeVisibility implements VisibilityLike {
   removeEventListener(_t: 'visibilitychange', l: () => void): void { this.listeners.delete(l); }
   set(state: string): void {
     this.visibilityState = state;
-    this.listeners.forEach((l) => l());
+    this.listeners.forEach((l) => { l(); });
   }
 }
 

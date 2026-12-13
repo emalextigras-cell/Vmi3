@@ -1,5 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <paths xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- Chemins historiques du template Capacitor (capture d'image WebView). -->
     <external-path name="my_images" path="." />
     <cache-path name="my_cache_images" path="." />
+    <!-- Plugin Vmi3Native : APK de mise à jour et exports partagés, en cache. -->
+    <cache-path name="vmi3_updates" path="updates/" />
+    <cache-path name="vmi3_shared" path="shared/" />
 </paths>

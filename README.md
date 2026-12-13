@@ -40,6 +40,18 @@ de l'APK Android signé (signature fixe via secrets, artefact `Vmi3-apk`,
 mises à jour par-dessus sans perte de données). Voir
 `docs/workflow-apk-github-actions.md` et `docs/audit-complet-2026-12-13.md`.
 
+## Mise à jour intégrée (Android)
+
+Chaque push sur `main` publie aussi une Release GitHub taguée
+`vmi3-<versionCode>` (`versionCode = github.run_number + 100`) contenant
+l'asset `Vmi3-<versionCode>.apk`. Côté application,
+`src/domain/update.ts` compare le versionCode installé à la dernière
+Release (`/releases/latest` de l'API GitHub, dépôt public, aucun secret)
+et signale une mise à jour disponible avec son lien de téléchargement,
+ses notes et sa date ; hors-ligne ou sans Release publiée, la
+vérification échoue proprement sans bloquer l'application. Convention et
+workflow exact : `docs/workflow-apk-github-actions.md`.
+
 ## Limites connues
 
 - Web Bluetooth : sur certains téléphones (Pixel 9 Pro XL constaté), la
