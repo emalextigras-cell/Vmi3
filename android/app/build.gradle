@@ -7,7 +7,7 @@ android {
         applicationId "fr.ethiqueettaille.vmi3"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
-        versionCode 1
+        versionCode ((System.getenv("VERSION_CODE") ?: "0").toInteger() + 100)
         versionName "1.0"
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         aaptOptions {
@@ -16,10 +16,26 @@ android {
             ignoreAssetsPattern '!.svn:!.git:!.ds_store:!*.scc:.*:!CVS:!thumbs.db:!picasa.ini:!*~'
         }
     }
+    signingConfigs {
+        release {
+            // Propriétés injectées par la CI depuis les secrets GitHub
+            // (voir docs/workflow-apk-github-actions.md). Sans elles, le
+            // build release reste non signé et le debug local fonctionne.
+            if (project.hasProperty('VMI3_STORE_FILE')) {
+                storeFile file(project.property('VMI3_STORE_FILE'))
+                storePassword project.property('VMI3_STORE_PASSWORD')
+                keyAlias project.property('VMI3_KEY_ALIAS')
+                keyPassword project.property('VMI3_STORE_PASSWORD')
+            }
+        }
+    }
     buildTypes {
         release {
             minifyEnabled false
             proguardFiles getDefaultProguardFile('proguard-android.txt'), 'proguard-rules.pro'
+            if (project.hasProperty('VMI3_STORE_FILE')) {
+                signingConfig signingConfigs.release
+            }
         }
     }
 }
