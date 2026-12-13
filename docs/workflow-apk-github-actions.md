@@ -38,9 +38,12 @@ jobs:
           npm run build
       - name: Synchroniser Capacitor
         run: npx cap sync android
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.11.1'
       - name: Construire l'APK debug
         working-directory: android
-        run: ./gradlew assembleDebug
+        run: gradle assembleDebug
       - name: Publier l'APK
         uses: actions/upload-artifact@v4
         with:
@@ -56,3 +59,8 @@ Notes :
   un keystore dédié en secret GitHub — étape ultérieure si besoin.
 - `npm ci` exige un `package-lock.json` à jour dans le dépôt.
 - Le SDK Android est préinstallé sur les runners `ubuntu-latest`.
+- Le dépôt ne contient aucun binaire (snapshot GitHub texte seulement) :
+  pas de `gradle-wrapper.jar` (Gradle est installé par `setup-gradle`,
+  version alignée sur `gradle-wrapper.properties`), et les icônes/splash
+  PNG de Capacitor sont remplacés par des drawables vectoriels XML
+  (`res/drawable/ic_launcher*.xml`, `res/drawable/splash.xml`).
