@@ -61,6 +61,11 @@ export const DEFAULT_TIMEOUTS = {
   historyNoLineMs: 90_000,
   /** Borne absolue d'un transfert (arrière-plan Android compris). */
   historyMaxMs: 12 * 60_000,
+  /** Silence requis avant un transfert (drainage du flood précédent). */
+  historyDrainSilenceMs: 1_500,
+  historyDrainMaxMs: 20_000,
+  /** Échec rapide si aucune ligne assemblée après le début du flood. */
+  historyFirstLineMs: 30_000,
   /** Attente des réponses 0x50/0x04 pendant la séquence historique. */
   historyResponseMs: 5_000,
 };
@@ -226,6 +231,9 @@ export class VmiBleSession {
   private historyInactivityTimer: ReturnType<typeof setTimeout> | null = null;
   private historyNoLineTimer: ReturnType<typeof setTimeout> | null = null;
   private historyMaxTimer: ReturnType<typeof setTimeout> | null = null;
+  private historyFirstLineTimer: ReturnType<typeof setTimeout> | null = null;
+  private lastHistoryFrameAt = 0;
+  private residualHistoryFragments = 0;
   private historyFinish: ((reason: string) => void) | null = null;
   /** Écran maintenu allumé dès la connexion, libéré fin de transfert/déconnexion. */
   private readonly wakeLock: ScreenWakeLock;
@@ -762,8 +770,12 @@ export class VmiBleSession {
     const bytes = new Uint8Array(value.buffer, value.byteOffset, value.byteLength);
     const decoded = decodeNotification(bytes);
     if (!decoded) {
-      if (this.historyAssembler) this.onHistoryInvalid('en-tête absent');
+      if (this.historyAssembler) { this.lastHistoryFrameAt = this.now(); this.onHistoryInvalid('en-tête absent'); }
       return;
+    }
+    if (decoded.kind === 'history') {
+      this.lastHistoryFrameAt = this.now();
+      if (!this.historyAssembler) this.residualHistoryFragments++;
     }
     if (decoded.kind === 'history' && this.historyAssembler) {
       if (decoded.valid) {
@@ -961,7 +973,7 @@ export class VmiBleSession {
         this.finishHistory('compteur annoncé atteint', this.history.gaps === 0);
       }
       this.emit();
-    });
+    }, { knownHeader: this.historyStore.header !== null });
     this.emit();
     // Garantie au démarrage du transfert (déjà demandé à la connexion,
     // mais libéré après un transfert précédent ou par le système).
@@ -969,6 +981,24 @@ export class VmiBleSession {
     this.log('history', 'démarrage : polling suspendu pendant le transfert');
     // Laisse finir un polling en cours avant les écritures du transfert.
     while (this.polling && gen === this.generation) await sleep(25);
+    if (gen !== this.generation || !this.historyAssembler) return;
+    // Drainage : après une annulation, la VMI continue d'émettre le flood
+    // précédent ; démarrer par-dessus désynchronise séquences et en-tête
+    // (cas réel : compteur non reçu, 2 400 fragments, 0 ligne). On attend
+    // un silence borné avant la séquence 0x2C/0x20/0x22.
+    if (this.residualHistoryFragments > 0 || this.now() - this.lastHistoryFrameAt < this.timeouts.historyDrainSilenceMs) {
+      this.log('history', `drainage du flood précédent (${this.residualHistoryFragments} fragment(s) résiduel(s)) : attente de silence…`);
+      const drainStart = this.now();
+      while (gen === this.generation && this.historyAssembler
+        && this.now() - this.lastHistoryFrameAt < this.timeouts.historyDrainSilenceMs
+        && this.now() - drainStart < this.timeouts.historyDrainMaxMs) {
+        await sleep(50);
+      }
+      this.log('history', this.now() - this.lastHistoryFrameAt >= this.timeouts.historyDrainSilenceMs
+        ? 'silence obtenu, démarrage du transfert'
+        : 'drainage borné atteint, démarrage malgré le flood résiduel (resynchronisation active)');
+    }
+    this.residualHistoryFragments = 0;
     if (gen !== this.generation || !this.historyAssembler) return;
 
     const done = new Promise<string>((resolve) => { this.historyFinish = resolve; });
@@ -997,6 +1027,7 @@ export class VmiBleSession {
       this.armHistoryInactivity();
       this.armHistoryNoLine();
       this.armHistoryMax();
+      this.armHistoryFirstLine();
       const reason = await done;
       this.log('history', `transfert terminé : ${reason}`);
     } catch (e) {
@@ -1063,6 +1094,18 @@ export class VmiBleSession {
     }, this.timeouts.historyMaxMs);
   }
 
+  private armHistoryFirstLine(): void {
+    if (this.historyFirstLineTimer) clearTimeout(this.historyFirstLineTimer);
+    this.historyFirstLineTimer = setTimeout(() => {
+      if (!this.historyAssembler || this.history.receivedRows > 0) return;
+      const stats = this.historyAssembler.stats;
+      this.log('history', `échec rapide : aucune ligne assemblée après ${Math.round(this.timeouts.historyFirstLineMs / 1000)} s`
+        + ` (${stats.fragmentsAccepted} fragments, en-tête ${stats.headerSeen ? 'reçu' : 'jamais reçu'},`
+        + ` ${stats.discardedLines} ligne(s) écartée(s), ${stats.invalidFrames} trame(s) invalide(s))`);
+      this.finishHistory('aucune ligne assemblée (en-tête manqué ?)', false);
+    }, this.timeouts.historyFirstLineMs);
+  }
+
   private onHistoryFragment(): void {
     const stats = this.historyAssembler?.stats;
     if (!stats) return;
@@ -1102,7 +1145,7 @@ export class VmiBleSession {
     }
     const stats = this.historyAssembler.stats;
     this.historyAssembler = null;
-    for (const key of ['historyInactivityTimer', 'historyNoLineTimer', 'historyMaxTimer'] as const) {
+    for (const key of ['historyInactivityTimer', 'historyNoLineTimer', 'historyMaxTimer', 'historyFirstLineTimer'] as const) {
       if (this[key]) { clearTimeout(this[key]); this[key] = null; }
     }
     const rows = this.historyRows.map((r) => ({ ...r, partial: !certified }));
@@ -1130,7 +1173,12 @@ export class VmiBleSession {
     this.lastValidFrameAt = this.now();
     if (this.status === 'connected' || this.status === 'degraded') {
       this.wakeLock.acquire();
-      void this.poll(this.generation);
+      // Reprise différée : la VMI peut encore émettre des fragments
+      // résiduels, un polling immédiat récolte « pas de réponse state ».
+      const gen = this.generation;
+      setTimeout(() => {
+        if (gen === this.generation && !this.historyAssembler) void this.poll(gen);
+      }, 3_000);
     } else {
       this.wakeLock.release();
     }

@@ -206,6 +206,7 @@ function makeWorld(opts: {
       postDisconnectCooldownMs: 20, stopNotificationsMs: 20, gattConnectMs: 30,
       clockAckMs: 30, historyInactivityMs: opts.historyInactivityMs ?? 60, historyResponseMs: 50,
       historyNoLineMs: opts.historyNoLineMs ?? 60_000, historyMaxMs: opts.historyMaxMs ?? 60_000,
+      historyDrainSilenceMs: 30, historyDrainMaxMs: 500, historyFirstLineMs: 60_000,
     },
     storage: memoryStorage,
     wakeLock: opts.wakeLock ?? null,
@@ -670,6 +671,37 @@ describe('mise à l’heure et historique', () => {
     expect(snap.history.newRows).toBe(1);
     expect(snap.history.store.rows).toHaveLength(4);
     expect(snap.diagnostic.some((d) => d.message.includes('arrêt à la date déjà connue'))).toBe(true);
+    await session.disconnect();
+  });
+
+  it('régression flood résiduel : en-tête manqué, lignes datées assemblées quand même', async () => {
+    const { session, telemetry } = makeWorld({
+      historyInactivityMs: 120,
+      historyResponder: (frame, emit) => {
+        if (frame[5] === 0x2c) queueMicrotask(() => emit(notificationFrame(0x50, new Array(15).fill(0))));
+        if (frame[5] === 0x20) queueMicrotask(() => emit(notificationFrame(0x04, [0x02, 2, 0, 0, 0])));
+        if (frame[5] === 0x22) queueMicrotask(() => {
+          // Pas d'en-tête CSV (manqué dans le flood résiduel) : les lignes
+          // datées doivent être assemblées, pas jetées en silence.
+          for (const [seq, text] of [[7, '\n02/01/2026 10:00:00;1;2;3;4;5;6;7;8;9;10;43;'],
+            [8, '\n01/01/2026 10:00:00;1;2;3;4;5;6;7;8;9;10;42;']] as const) {
+            for (let chunk = 0; chunk < 50; chunk += 10) {
+              emit(historyFrame(seq, chunk, chunk === 0 ? text : ';'));
+            }
+          }
+        });
+      },
+    });
+    await session.connect();
+    await sleep(20);
+    // Fragments résiduels d'un transfert annulé, avant le nouveau départ.
+    telemetry.emit(historyFrame(3, 0, '\n03/01/2026 10:00:00;1;2;3;4;5;6;7;8;9;10;44;'));
+    await session.downloadHistory();
+    const snap = session.snapshot();
+    expect(snap.history.status).toBe('done');
+    expect(snap.history.receivedRows).toBe(2);
+    expect(snap.history.store.rows).toHaveLength(2);
+    expect(snap.diagnostic.some((d) => d.message.includes('drainage'))).toBe(true);
     await session.disconnect();
   });
 

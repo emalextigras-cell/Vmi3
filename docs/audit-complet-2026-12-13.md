@@ -179,3 +179,20 @@ Commits locaux puis push GitHub (CI + APK signé automatiques) :
 `10a174a` correctifs bornés (stockage visible, perf, a11y, version,
 README, tests, SW cache-15). Validation : 63/63 tests, typecheck strict,
 build web OK.
+
+## Addendum 17:33 — flood résiduel après annulation
+
+Diagnostic d'Alexis : annulation à 227 lignes, effacement, nouveau
+téléchargement même session → compteur 0x20 non reçu, en-tête jamais
+reçu, 2 400 fragments, 0 ligne assemblée. Cause : le flood précédent
+continuait, le nouvel assembleur attendait un en-tête `Date;Event;` qui
+ne repassait pas et jetait toutes les lignes datées en silence
+(`emitLine` avant `dataStarted`).
+
+Correctifs : drainage borné avant transfert (silence 1,5 s requis,
+max 20 s, journalisé), resynchronisation de l'assembleur (ligne datée
+complète acceptée sans en-tête, en-tête connu d'un transfert précédent
+réutilisé, lignes écartées comptées), échec rapide explicite si aucune
+ligne assemblée après 30 s de flood, reprise du polling différée de 3 s
+après transfert (fragments résiduels → « pas de réponse state »).
+Test de régression avec flood résiduel simulé et en-tête manqué.
