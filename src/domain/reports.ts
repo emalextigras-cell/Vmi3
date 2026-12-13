@@ -6,7 +6,7 @@
  */
 import type { PreparedRow, QualityReport } from './quality';
 import type { PeriodAnalysis } from './analysis';
-import type { VmiRecord } from './records';
+import { isValidRecord, type VmiRecord } from './records';
 
 const fr = (value: number | null, digits = 2): string =>
   value === null ? '' : value.toFixed(digits).replace('.', ',');
@@ -71,8 +71,9 @@ export function parseBackup(json: string): RestoredBackup {
   if (data.schema === 'vmi3-backup' && data.version === 4) {
     return {
       importedRecords: Array.isArray(data.importedRecords)
-        ? (data.importedRecords as VmiRecord[]) : [],
-      historyLines: Array.isArray(data.historyLines) ? (data.historyLines as string[]) : [],
+        ? data.importedRecords.filter(isValidRecord) : [],
+      historyLines: Array.isArray(data.historyLines)
+        ? data.historyLines.filter((l): l is string => typeof l === 'string') : [],
       historyHeader: typeof data.historyHeader === 'string' ? data.historyHeader : null,
       origin: 'sauvegarde Vmi3 v4',
     };

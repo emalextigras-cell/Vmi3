@@ -229,6 +229,13 @@ export function reconstructClock(records: VmiRecord[], now = Date.now()): VmiRec
 }
 
 /** Éligible aux analyses : date plausible, pas dans le futur lointain. */
+export function isValidRecord(value: unknown): value is VmiRecord {
+  if (!value || typeof value !== 'object') return false;
+  const r = value as Record<string, unknown>;
+  return typeof r.t === 'number' && Number.isFinite(r.t)
+    && typeof r.rawDate === 'string' && typeof r.source === 'string';
+}
+
 export function isEligible(record: VmiRecord, now = Date.now()): boolean {
   return record.t >= PLAUSIBLE_MIN && record.t <= now + 2 * 86_400_000;
 }

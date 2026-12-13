@@ -11,6 +11,8 @@
  * fragment (12, pas de 10), texte CSV latin-1 dès l'octet 14, checksum XOR
  * octets 2..114, valeur octet 115, longueur déclarée 116.
  */
+import { decodeNotification } from './vmi';
+
 export const HISTORY_REGISTERS = { prepare: 0x2c, count: 0x20, start: 0x22 } as const;
 /** Fragments par ligne datée dans la capture (index 0,10,20,30,40). */
 export const FRAGMENTS_PER_DATED_ROW = 5;
@@ -26,27 +28,16 @@ export type HistoryFrameDecode =
   | { valid: true; fragment: HistoryFragment }
   | { valid: false; reason: 'truncated' | 'length' | 'checksum' | 'header' };
 
-/** Décode une trame 0x30 (checksum déjà vérifié par l'appelant ou ici). */
+/** Décode une trame 0x30 — délègue au décodeur unique (protocol/vmi). */
 export function decodeHistoryFrame(bytes: Uint8Array): HistoryFrameDecode {
-  if (bytes.length < 5 || bytes[0] !== 0xa5 || bytes[1] !== 0xb6 || bytes[2] !== 0x30) {
-    return { valid: false, reason: 'header' };
-  }
-  const frameLength = (bytes[4] ?? 0) + 6;
-  if (frameLength < 116) return { valid: false, reason: 'length' };
-  if (bytes.length < frameLength) return { valid: false, reason: 'truncated' };
-  let checksum = 0;
-  for (let i = 2; i < frameLength - 2; i++) checksum ^= bytes[i] ?? 0;
-  if (checksum !== bytes[frameLength - 1]) return { valid: false, reason: 'checksum' };
-  let end = 14;
-  const payloadEnd = frameLength - 1;
-  while (end < payloadEnd && bytes[end] !== 0) end++;
+  const decoded = decodeNotification(bytes);
+  if (!decoded || decoded.kind !== 'history') return { valid: false, reason: 'header' };
+  if (!decoded.valid) return { valid: false, reason: decoded.reason };
   return {
     valid: true,
     fragment: {
-      sequence: (bytes[9] ?? 0) | ((bytes[10] ?? 0) << 8),
-      chunkIndex: bytes[12] ?? 0,
-      blockType: bytes[11] ?? 0,
-      payload: bytes.slice(14, end),
+      sequence: decoded.sequence, chunkIndex: decoded.chunkIndex,
+      blockType: decoded.blockType, payload: decoded.payload,
     },
   };
 }

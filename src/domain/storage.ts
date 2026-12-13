@@ -3,7 +3,7 @@
  * L'historique BLE reste géré par la session (localStorage) ; les imports
  * et archives, potentiellement volumineux, vivent ici.
  */
-import type { VmiRecord } from './records';
+import { isValidRecord, type VmiRecord } from './records';
 
 const DB_NAME = 'vmi3';
 const DB_VERSION = 1;
@@ -52,7 +52,7 @@ const IMPORTED_KEY = 'imported-records-v1';
 export async function loadImportedRecords(): Promise<VmiRecord[]> {
   try {
     const value = await tx<unknown>('kv', 'readonly', (s) => s.get(IMPORTED_KEY));
-    return Array.isArray(value) ? (value as VmiRecord[]) : [];
+    return Array.isArray(value) ? value.filter(isValidRecord) : [];
   } catch { return []; }
 }
 
@@ -72,9 +72,22 @@ export async function saveArchive(archive: SourceArchive): Promise<boolean> {
 
 export async function listArchives(): Promise<Omit<SourceArchive, 'base64'>[]> {
   try {
-    const all = await tx<SourceArchive[]>('archives', 'readonly', (s) => s.getAll());
-    return all.map(({ base64: _base64, ...rest }) => rest)
-      .sort((a, b) => b.importedAt - a.importedAt);
+    const db = await openDb();
+    try {
+      const metas = await new Promise<Omit<SourceArchive, 'base64'>[]>((resolve, reject) => {
+        const out: Omit<SourceArchive, 'base64'>[] = [];
+        const request = db.transaction('archives', 'readonly').objectStore('archives').openCursor();
+        request.onsuccess = () => {
+          const cursor = request.result;
+          if (!cursor) { resolve(out); return; }
+          const { base64: _base64, ...rest } = cursor.value as SourceArchive;
+          out.push(rest);
+          cursor.continue();
+        };
+        request.onerror = () => reject(request.error ?? new Error('Erreur IndexedDB'));
+      });
+      return metas.sort((a, b) => b.importedAt - a.importedAt);
+    } finally { db.close(); }
   } catch { return []; }
 }
 

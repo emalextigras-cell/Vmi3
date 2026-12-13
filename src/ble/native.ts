@@ -125,6 +125,8 @@ class NativeService implements BleService {
 class NativeServer implements BleServer {
   connected = false;
   private services: NativeService[] | null = null;
+  private generation = 0;
+  private pendingDisconnect: Promise<void> = Promise.resolve();
 
   constructor(
     private readonly deviceId: string,
@@ -132,13 +134,20 @@ class NativeServer implements BleServer {
   ) {}
 
   async connect(): Promise<BleServer> {
+    const gen = ++this.generation;
+    await this.pendingDisconnect;
     await BleClient.connect(this.deviceId, () => {
-      if (this.connected) {
+      if (gen === this.generation && this.connected) {
         this.connected = false;
         this.services = null;
         this.onDisconnected();
       }
     });
+    if (gen !== this.generation) {
+      // Connect périmé (timeout/abandon) : ne pas laisser de liaison fantôme.
+      await BleClient.disconnect(this.deviceId).catch(() => { /* déjà fermé */ });
+      throw Object.assign(new Error('Connexion native abandonnée.'), { name: 'AbortError' });
+    }
     this.connected = true;
     this.services = null;
     return this;
@@ -146,9 +155,10 @@ class NativeServer implements BleServer {
 
   disconnect(): void {
     const wasConnected = this.connected;
+    this.generation++;
     this.connected = false;
     this.services = null;
-    void BleClient.disconnect(this.deviceId).catch(() => { /* déjà fermé */ });
+    this.pendingDisconnect = BleClient.disconnect(this.deviceId).catch(() => { /* déjà fermé */ });
     if (wasConnected) this.onDisconnected();
   }
 
