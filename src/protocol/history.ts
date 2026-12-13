@@ -60,6 +60,10 @@ export interface HistoryAssemblerStats {
   invalidFrames: number;
   lastSequence: number | null;
   headerSeen: boolean;
+  /** Lignes datées acceptées sans en-tête CSV (resynchronisation). */
+  headerMissing: boolean;
+  /** Lignes de métadonnées écartées avant l'en-tête/les données. */
+  discardedLines: number;
 }
 
 /**
@@ -83,10 +87,17 @@ export class HistoryAssembler {
   private header: string | null = null;
   readonly stats: HistoryAssemblerStats = {
     fragmentsAccepted: 0, duplicates: 0, gaps: 0, invalidFrames: 0,
-    lastSequence: null, headerSeen: false,
+    lastSequence: null, headerSeen: false, headerMissing: false, discardedLines: 0,
   };
 
-  constructor(private readonly onLine: (line: string, isHeader: boolean) => void) {}
+  constructor(
+    private readonly onLine: (line: string, isHeader: boolean) => void,
+    options: { knownHeader?: boolean } = {},
+  ) {
+    // En-tête déjà connu d'un transfert précédent : les lignes datées
+    // sont acceptées d'emblée, même si l'en-tête ne repasse pas.
+    if (options.knownHeader) { this.dataStarted = true; this.stats.headerSeen = true; }
+  }
 
   get headerLine(): string | null { return this.header; }
 
@@ -196,7 +207,18 @@ export class HistoryAssembler {
         this.header = line;
         this.stats.headerSeen = true;
         this.onLine(line, true);
+        return;
       }
+      if (DATED_ROW_START.test(line)) {
+        // Resynchronisation (cas réel 13/12/2026 : 2 400 fragments, 0 ligne
+        // parce que l'en-tête avait été manqué après annulation) : une
+        // ligne datée complète suffit à démarrer, on ne jette plus tout.
+        this.dataStarted = true;
+        this.stats.headerMissing = true;
+        this.onLine(line, false);
+        return;
+      }
+      this.stats.discardedLines++;
       return; // métadonnées d'en-tête ignorées, comme Vmi2
     }
     if (DATED_ROW_START.test(line)) this.onLine(line, false);

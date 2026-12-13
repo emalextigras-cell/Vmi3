@@ -1,5 +1,5 @@
 /* Service worker VMI3 : cache runtime, chemins relatifs (GitHub Pages /Vmi3/). */
-const CACHE = 'vmi3-cache-15'; // app complète : import, analyses, graphiques, rapports, onglets
+const CACHE = 'vmi3-cache-16'; // app complète : import, analyses, graphiques, rapports, onglets
 self.addEventListener('install', (event) => {
   event.waitUntil(caches.open(CACHE).then((c) => c.addAll(['./', './index.html', './manifest.webmanifest', './icon.svg'])).then(() => self.skipWaiting()));
 });
