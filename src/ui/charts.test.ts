@@ -67,6 +67,16 @@ describe('usableValue (valeurs dessinées)', () => {
     expect(usableValue(rows[0]!, 'incomingTemp')).toBe(4);
   });
 
+  it('placeholder partiel (2 sondes à 20/50) : exclu aussi', () => {
+    const partial = record(H, {
+      salonTemp: 20, salonHumidity: 50, probeTemp: 12.7, probeHumidity: 88,
+      incomingTemp: 20, incomingHumidity: 50, outdoorTemp: 20,
+    });
+    const { rows } = prepareRows([record(0, {}), partial, record(2 * H, {})]);
+    expect(rows[1]!.placeholder).toBe(true);
+    expect(usableValue(rows[1]!, 'incomingTemp')).toBeNull();
+  });
+
   it('date reconstruite : relevé gardé, marqué reconstructed', () => {
     const { rows } = prepareRows([record(0, { reconstructed: true })]);
     expect(rows[0]!.record.reconstructed).toBe(true);
