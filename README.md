@@ -11,13 +11,17 @@ imports CSV/XLSX, analyses hygrométriques, graphiques, rapports, diagnostic.
 
 - `src/protocol/` — protocole VMI pur (UUID, trames, checksum, historique
   0x30), vérifié contre capture BTSnoop VMI+ et références publiques.
-- `src/ble/` — noyau BLE sans React : machine à états explicite, snapshots
-  typés, verrou inter-onglets (web), adaptateur natif Capacitor
+- `src/ble/` — noyau BLE sans React : machine à états explicite
+  (`session.ts`, orchestration), transfert d'historique
+  (`history-transfer.ts`), canal de commande sérialisé
+  (`command-channel.ts` : toutes les écritures GATT une à la fois,
+  prêt pour une future commande manuelle), adaptateur natif Capacitor
   (`native.ts`), wake lock, timeouts par étape, aucune reconnexion auto.
-- `src/domain/` — relevés, psychrométrie, qualité, analyses, import,
-  rapports/sauvegardes, stockage IndexedDB, diagnostic copiable.
-- `src/ui/` — interface React 5 onglets (Direct, Historique, Analyses,
-  Données, Diagnostic) et graphiques SVG sans dépendance.
+- `src/domain/` — relevés, psychrométrie, qualité, analyses, import
+  (CSV quoté compris), rapports/sauvegardes, stockage IndexedDB.
+- `src/ui/` — coquille React (`App.tsx`) + un composant par onglet
+  (`ui/tabs/` : Direct, Historique, Analyses, Données, Diagnostic),
+  éléments partagés (`ui/common.tsx`), graphiques SVG sans dépendance.
 
 Stockage : historique BLE en localStorage, imports et archives sources
 originales (SHA-256) en IndexedDB. Sauvegarde v4, restauration Vmi2 v1-v3.
@@ -28,6 +32,7 @@ originales (SHA-256) en IndexedDB. Sauvegarde v4, restauration Vmi2 v1-v3.
 npm ci
 npm test        # Vitest (TZ Europe/Paris)
 npm run typecheck
+npm run lint    # Biome
 npm run build
 npm run dev
 ```

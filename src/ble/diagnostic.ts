@@ -1,0 +1,28 @@
+import { STATUS_LABELS, type SessionSnapshot } from './types';
+
+/** Diagnostic structuré copiable, à coller dans un rapport de bug. */
+export function formatDiagnostic(snap: SessionSnapshot, now = new Date(), version = 'dev'): string {
+  const lines = [
+    `VMI3 ${version} — diagnostic ${now.toLocaleString('fr-FR')}`,
+    `Environnement : ${typeof navigator !== 'undefined' ? navigator.userAgent : 'inconnu'}`,
+    `État : ${STATUS_LABELS[snap.status]} (${snap.status})`,
+    `Appareil : ${snap.deviceName ?? '—'}`,
+    `Connecté depuis : ${snap.connectedAt ? new Date(snap.connectedAt).toLocaleTimeString('fr-FR') : '—'}`,
+    `Mode dégradé : ${snap.degradedReasons.length ? snap.degradedReasons.join(' ; ') : 'non'}`,
+    `Dernière erreur : ${snap.lastError ?? '—'}`,
+    `Dernière donnée : ${snap.data.updatedAt ? new Date(snap.data.updatedAt).toLocaleTimeString('fr-FR') : 'aucune'}`,
+    `Horloge VMI : ${snap.clockSynced === true ? 'mise à l’heure confirmée' : snap.clockSynced === false ? 'mise à l’heure sans ack' : '—'}`,
+    `Historique : ${snap.history.status} · ${snap.history.receivedRows}${snap.history.announced !== null ? `/${snap.history.announced}` : ''} lignes reçues · ${snap.history.store.rows.length} en local · incidents de réception ${snap.history.gaps}`,
+    `Verrou d’écran : ${snap.wakeLockHeld ? 'tenu (écran maintenu allumé)' : snap.wakeLockSupported ? 'non tenu' : 'non supporté ici'}`,
+    '',
+    'Journal des étapes :',
+  ];
+  const start = snap.diagnostic[0]?.at ?? now.getTime();
+  for (const entry of snap.diagnostic) {
+    const offset = ((entry.at - start) / 1000).toFixed(1);
+    const duration = entry.durationMs !== undefined ? ` (${entry.durationMs} ms)` : '';
+    const error = entry.errorName ? ` [${entry.errorName}]` : '';
+    lines.push(`+${offset}s ${entry.step} — ${entry.message}${duration}${error}`);
+  }
+  return lines.join('\n');
+}

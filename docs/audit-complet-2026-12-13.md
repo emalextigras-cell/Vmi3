@@ -215,3 +215,48 @@ haut), registre de capteurs (non recommandé avant besoin réel), canal de
 commande sérialisé à construire avant toute commande manuelle, snapshot
 historique exposant le store vivant, métadonnées d'archives en store
 dédié, validation CSV quotée.
+
+## Addendum — fin des chantiers proposés (version 0.3.0, 13/12/2026 soir)
+
+Demande d'Alexis : terminer les modifications restantes de l'audit, en une
+seule version complète et vérifiée (mise à jour intégrée active).
+
+Fait :
+
+1. **Découpage session.ts** (1 183 → ~900 lignes) : `HistoryTransfer`
+   extrait (`src/ble/history-transfer.ts`, état/timers/fin du transfert,
+   dépendances injectées, comportement inchangé, filet = tests session).
+   Snapshot historique en copie défensive (le store vivant n'est plus
+   exposé). Reste dans session.ts : connexion/stratégies/polling, assumé.
+2. **Découpage App.tsx** (701 → ~290 lignes) : coquille + `ui/tabs/*.tsx`
+   (un composant par onglet) + `ui/common.tsx`. Sémantique tablist/tab/
+   tabpanel, fieldset période, clés de journal stables, override Biome
+   App.tsx retiré, état de chargement initial, bouton import désactivé
+   pendant l'import, résumé textuel sous chaque graphique.
+3. **Canal de commande sérialisé** (`src/ble/command-channel.ts`, testé) :
+   toutes les écritures GATT existantes (polling, horloge, historique)
+   passent par la file (priorités, remplacement du polling en attente,
+   timeouts, annulation des attentes à la déconnexion). Aucune commande
+   manuelle ajoutée : la priorité `manual` est réservée, documentée.
+4. **Tests du chemin natif** (`src/ble/native.test.ts`, BleClient mocké) :
+   sélection, connexion/déconnexion sérialisées, anti-liaison fantôme,
+   découverte, notifications, écritures. Stockage déjà testé (0.2.0).
+5. **Investigation trames corrompues** : longueur des trames invalides
+   journalisée, MTU négocié journalisé à la connexion (natif, le plugin
+   demande déjà un MTU). Reste l'essai physique comparatif premier plan.
+6. **Divers** : `hourlyProfile` en un passage, parseur CSV quoté complet
+   (testé), cycle domain→ble cassé (`formatDiagnostic` dans `ble/`,
+   shim de ré-export conservé car le push snapshot ne supprime pas),
+   nom de cache service worker généré au build (version + empreinte,
+   plus de bump manuel), version 0.3.0 alignée package/Android.
+7. **Dépendances/CI** : voir `docs/permissions-ci-et-dependances.md`
+   (`npm audit` toujours 403 côté registre ; signatures 197/197,
+   aucune mise à jour mineure ; `permissions: contents: read` proposé
+   pour ci.yml et Dependabot, à coller par Alexis car les workflows
+   ne sont pas modifiables par l'intégration).
+
+Reste proposé, non forcé : métadonnées d'archives en store dédié
+(migration IndexedDB, valeur faible), registre d'analyses (à la 8e
+analyse), icônes PWA maskable PNG (binaires non poussables par
+snapshot), migrations majeures de dépendances (Capacitor 9, Vite 8…),
+essai physique MTU/corruption et du service de premier plan.
