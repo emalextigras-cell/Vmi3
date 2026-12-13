@@ -148,7 +148,7 @@ afterEach(() => {
 function record(t: number, overrides: Partial<VmiRecord> = {}): VmiRecord {
   return {
     t, rawDate: '13/12/2026 08:12:00', reconstructed: false,
-    event: null, mode: 1, speedCode: 2, airflow: 180, rpm: 900, pwm: 500,
+    event: null, mode: 1, consRes: null, consHydroR: null, consTmax: null, seasonCode: null, systemStateCode: null, failureCode: null, speedCode: 2, airflow: 180, rpm: 900, pwm: 500,
     volume: 337, durationDays: 100, filterIndexPct: 10, motorPressure: 50,
     outdoorTemp: 5, probeTemp: 20, probeHumidity: 40,
     incomingTemp: 6, incomingHumidity: 80,

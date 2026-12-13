@@ -96,3 +96,8 @@ progress { height: 14px; }
 
 .watch-list { background: var(--card); border-radius: var(--radius); padding: 8px 18px 8px 36px; box-shadow: var(--shadow); }
 .watch-list li { margin: 10px 0; }
+.conditions-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 16px; margin: 16px 0 4px; }
+.conditions-side { background: var(--card); border-radius: 24px; padding: 16px; box-shadow: var(--shadow); }
+.conditions-side .hero-value { margin-top: 8px; }
+.conditions-line { display: flex; align-items: center; gap: 6px; font-weight: 600; margin: 10px 0 0; }
+.conditions-delta { font-size: 1.25rem; font-weight: 700; margin: 12px 0 4px; }

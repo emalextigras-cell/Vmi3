@@ -13,6 +13,8 @@ import {
   rapidChanges, summarizeByMode, weeklyDiagnostic,
 } from '../domain/analysis';
 import { psychroPair } from '../domain/psychrometry';
+import { latestConditions } from '../domain/conditions';
+import { latestSettings } from '../domain/settings';
 import { IMPORT_LIMITS, importFile, sha256Hex, type ImportReport } from '../domain/import';
 import {
   bufferToBase64, listArchives, loadImportedRecords, saveArchive,
@@ -274,13 +276,15 @@ export function App(): React.JSX.Element {
       {!dataLoaded && <p className="muted" aria-live="polite">Chargement des données locales…</p>}
       {tab === 'accueil' && (
         <AccueilTab summary={assistant} hourly={hourly} daily={daily}
-          latest={(() => {
-            const last = [...periodRows.rows].reverse()
-              .find((r) => !r.placeholder && (r.record.salonTemp !== null || r.record.salonHumidity !== null));
-            return last ? {
-              temp: last.record.salonTemp, rh: last.record.salonHumidity, at: last.record.t,
-            } : null;
-          })()}
+          conditions={latestConditions(prepareRows(allRecords.eligible).rows, {
+            connected, at: snap.data.updatedAt,
+            roomTemp: room?.temperature ?? null, roomRh: room?.humidity ?? null,
+            incomingTemp: probes?.secondTemperature ?? null,
+            incomingRh: probes?.secondHumidity ?? null,
+          })}
+          settings={latestSettings(allRecords.eligible, {
+            connected, at: snap.data.stateAt, state: snap.data.state,
+          })}
           counters={[
           { label: 'Relevés exploitables', value: String(allRecords.eligible.length) },
           { label: 'Période analysée', value: periodLabel(selection) },
