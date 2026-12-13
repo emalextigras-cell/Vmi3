@@ -22,7 +22,7 @@ export interface BleCharacteristic {
   addEventListener(type: 'characteristicvaluechanged', listener: (e: BleValueEvent) => void): void;
   removeEventListener(type: 'characteristicvaluechanged', listener: (e: BleValueEvent) => void): void;
 }
-export interface BleValueEvent { target: BleCharacteristic & { value?: DataView } }
+export interface BleValueEvent { target: BleCharacteristic & { value?: DataView | undefined } }
 export interface BleService {
   uuid?: string;
   getCharacteristic(uuid: string): Promise<BleCharacteristic>;
@@ -37,12 +37,14 @@ export interface BleServer {
 }
 export interface BleDevice {
   id: string;
-  name?: string;
+  name?: string | undefined;
   gatt?: BleServer;
   addEventListener(type: 'gattserverdisconnected', listener: () => void): void;
   removeEventListener(type: 'gattserverdisconnected', listener: () => void): void;
 }
 export interface BluetoothLike {
+  /** true si pile BLE native (app Android) : pas de contournement Chrome. */
+  native?: boolean;
   requestDevice(options: { filters: { services?: string[]; namePrefix?: string }[]; optionalServices: string[] }): Promise<BleDevice>;
 }
 export interface LockManagerLike {

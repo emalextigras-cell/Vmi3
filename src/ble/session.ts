@@ -115,7 +115,14 @@ interface AttemptStrategy {
  * Stratégies variées par tentative (cas réel 2026-12-12 19:05 : répéter la
  * même séquence a échoué 2 fois, puis cache GATT incohérent NotFoundError).
  */
-function strategyFor(attempt: number): AttemptStrategy {
+function strategyFor(attempt: number, native = false): AttemptStrategy {
+  // En natif (app Android), pas de file GATT Chrome à contourner :
+  // activation standard dès la première tentative, comme VMI+.
+  if (native) {
+    if (attempt <= 1) return { name: 'standard natif (télémétrie d’abord)', commandFirst: false, skipNotifications: false, fullDiscovery: false, preNotificationDelay: false, settleAfterConnect: false };
+    if (attempt === 2) return { name: 'commande d’abord + stabilisation', commandFirst: true, skipNotifications: false, fullDiscovery: false, preNotificationDelay: true, settleAfterConnect: false };
+    return { name: 'commande d’abord + stabilisation longue + découverte complète', commandFirst: true, skipNotifications: false, fullDiscovery: true, preNotificationDelay: true, settleAfterConnect: true };
+  }
   if (attempt <= 1) return { name: 'sans activation des notifications + sonde polling', commandFirst: false, skipNotifications: true, fullDiscovery: false, preNotificationDelay: false, settleAfterConnect: false };
   if (attempt === 2) return { name: 'standard (télémétrie d’abord)', commandFirst: false, skipNotifications: false, fullDiscovery: false, preNotificationDelay: false, settleAfterConnect: false };
   return { name: 'commande d’abord + stabilisation longue + découverte complète', commandFirst: true, skipNotifications: false, fullDiscovery: true, preNotificationDelay: true, settleAfterConnect: true };
@@ -350,7 +357,7 @@ export class VmiBleSession {
 
       const attempts = Math.max(1, this.timeouts.connectAttempts);
       for (let attempt = 1; attempt <= attempts; attempt++) {
-        const strategy = strategyFor(attempt);
+        const strategy = strategyFor(attempt, this.bluetooth?.native === true);
         this.statusDetail = `Tentative ${attempt}/${attempts} — ${strategy.name}`;
         this.log('connect.attempt', `tentative ${attempt}/${attempts} — stratégie : ${strategy.name}`);
         this.degradedReasons = [];

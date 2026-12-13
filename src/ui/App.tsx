@@ -1,5 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
+import { Capacitor } from '@capacitor/core';
 import { VmiBleSession } from '../ble/session';
+import { NativeBluetooth, nativeLocks } from '../ble/native';
 import { STATUS_LABELS, type SessionSnapshot } from '../ble/types';
 import { formatDiagnostic } from '../domain/diagnostic';
 import { historyToCsv } from '../domain/history';
@@ -7,7 +9,9 @@ import { historyToCsv } from '../domain/history';
 const BUSY = new Set(['acquiring-lock', 'selecting', 'connecting', 'discovering', 'enabling-notifications', 'retrying', 'disconnecting']);
 
 export function App(): React.JSX.Element {
-  const session = useMemo(() => new VmiBleSession(), []);
+  const session = useMemo(() => (Capacitor.isNativePlatform()
+    ? new VmiBleSession({ bluetooth: new NativeBluetooth(), locks: nativeLocks })
+    : new VmiBleSession()), []);
   const [snap, setSnap] = useState<SessionSnapshot>(() => session.snapshot());
   const [copied, setCopied] = useState(false);
 
