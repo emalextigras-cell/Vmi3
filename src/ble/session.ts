@@ -222,6 +222,7 @@ export class VmiBleSession {
   private historyAssembler: HistoryAssembler | null = null;
   private historyRows: HistoryRow[] = [];
   private historyBaseline = new Set<string>();
+  private historyKnownStreak = 0;
   private historyInactivityTimer: ReturnType<typeof setTimeout> | null = null;
   private historyNoLineTimer: ReturnType<typeof setTimeout> | null = null;
   private historyMaxTimer: ReturnType<typeof setTimeout> | null = null;
@@ -918,6 +919,10 @@ export class VmiBleSession {
     const gen = this.generation;
     this.historyRows = [];
     this.historyBaseline = baselineKeys(this.historyStore);
+    this.historyKnownStreak = 0;
+    if (this.historyBaseline.size > 0) {
+      this.log('history', `${this.historyBaseline.size} ligne(s) déjà connue(s) localement : arrêt dès recouvrement confirmé`);
+    }
     this.history = {
       status: 'downloading', announced: null, receivedRows: 0, newRows: 0,
       fragments: 0, gaps: 0, invalidFrames: 0,
@@ -937,10 +942,19 @@ export class VmiBleSession {
       this.history.receivedRows++;
       this.armHistoryNoLine();
       if (this.historyBaseline.has(parsed.key)) {
-        // Borne connue d'un transfert certifié : arrêt anticipé (Vmi2).
-        this.log('history', `borne déjà connue atteinte (${parsed.date}) : arrêt anticipé`);
-        this.finishHistory('borne déjà connue', true);
-        return;
+        // Recouvrement avec l'historique local (ordre décroissant) :
+        // 3 lignes connues consécutives confirment qu'on a atteint les
+        // dates déjà téléchargées — arrêt, même si le transfert
+        // précédent avait des lacunes (lignes partielles incluses).
+        this.historyKnownStreak++;
+        if (this.historyKnownStreak >= 3) {
+          this.log('history', `arrêt à la date déjà connue (${parsed.date}) : `
+            + `${this.historyKnownStreak} lignes consécutives déjà présentes localement`);
+          this.finishHistory('date déjà connue atteinte', this.history.gaps === 0);
+          return;
+        }
+      } else {
+        this.historyKnownStreak = 0;
       }
       this.historyRows.push({ ...parsed, partial: true });
       if (this.history.announced !== null && this.history.receivedRows >= this.history.announced) {

@@ -630,6 +630,49 @@ describe('mise à l’heure et historique', () => {
     await session.disconnect();
   });
 
+  it('arrêt à la date déjà connue : 3 lignes connues consécutives, même partielles', async () => {
+    const line = (date: string, counter: number) =>
+      `${date};1;2;3;4;5;6;7;8;9;10;${counter};`;
+    const known = [
+      line('03/01/2026 10:00:00', 44),
+      line('02/01/2026 10:00:00', 43),
+      line('01/01/2026 10:00:00', 42),
+    ];
+    const { session } = makeWorld({
+      historyInactivityMs: 5_000,
+      historyResponder: (frame, emit) => {
+        if (frame[5] === 0x2c) queueMicrotask(() => emit(notificationFrame(0x50, new Array(15).fill(0))));
+        if (frame[5] === 0x20) queueMicrotask(() => emit(notificationFrame(0x04, [0x02, 10, 0, 0, 0])));
+        if (frame[5] === 0x22) queueMicrotask(() => {
+          emit(historyFrame(0, 0, 'Date;Event;Vol\r'));
+          const rows = [
+            line('04/01/2026 10:00:00', 45), // nouvelle
+            ...known, // recouvrement
+            line('31/12/2025 10:00:00', 41), // ne doit pas être reçue
+          ];
+          rows.forEach((text, i) => {
+            for (let chunk = 0; chunk < 50; chunk += 10) {
+              emit(historyFrame(i + 1, chunk, chunk === 0 ? `\n${text}` : ';'));
+            }
+          });
+        });
+      },
+    });
+    await session.connect();
+    await sleep(20);
+    // Historique local préexistant, marqué partiel comme après un
+    // transfert avec lacunes : la borne doit quand même s'armer.
+    session.restoreHistoryLines(known, 'Date;Event;Vol');
+    await session.downloadHistory();
+    const snap = session.snapshot();
+    expect(snap.history.status).toBe('done');
+    expect(snap.history.receivedRows).toBe(4); // 1 nouvelle + 3 connues, arrêt
+    expect(snap.history.newRows).toBe(1);
+    expect(snap.history.store.rows).toHaveLength(4);
+    expect(snap.diagnostic.some((d) => d.message.includes('arrêt à la date déjà connue'))).toBe(true);
+    await session.disconnect();
+  });
+
   it('wake lock : tenu dès la connexion et après le transfert (session vivante), libéré à la déconnexion', async () => {
     const sentinels: (WakeLockSentinelLike & { releaseCalls: number })[] = [];
     const wakeLock: WakeLockLike = {

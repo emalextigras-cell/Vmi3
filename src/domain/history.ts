@@ -13,10 +13,7 @@ export interface HistoryRow {
   timestamp: number;
   /** Ligne CSV brute complète. */
   line: string;
-  /**
-   * true si reçue pendant un transfert non certifié complet : elle ne peut
-   * pas servir de borne d'arrêt anticipé (syncPartial de Vmi2).
-   */
+  /** true si reçue pendant un transfert non certifié complet (lacunes). */
   partial: boolean;
 }
 
@@ -99,9 +96,16 @@ export function mergeHistoryRows(store: HistoryStore, incoming: HistoryRow[]): n
   return added;
 }
 
-/** Clés pouvant servir de borne d'arrêt anticipé (transferts certifiés). */
+/**
+ * Clés déjà connues localement, partielles comprises : borne d'arrêt
+ * anticipé dès que le transfert (ordre décroissant) recouvre des dates
+ * déjà présentes, même si le transfert précédent avait des lacunes
+ * (exigence Alexis 13/12/2026 : ne pas retélécharger ce qu'on connaît).
+ * La clé inclut date + compteur, donc les dates 2018 reconstruites ne
+ * créent pas de faux recouvrement.
+ */
 export function baselineKeys(store: HistoryStore): Set<string> {
-  return new Set(store.rows.filter((r) => !r.partial).map((r) => r.key));
+  return new Set(store.rows.map((r) => r.key));
 }
 
 /** Export CSV : en-tête + lignes, séparateur ; et virgules décimales d'origine. */
