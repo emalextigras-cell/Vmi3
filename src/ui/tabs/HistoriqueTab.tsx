@@ -2,14 +2,14 @@ import type { VmiBleSession } from '../../ble/session';
 import type { HistorySnapshot } from '../../ble/types';
 import { historyToCsv } from '../../domain/history';
 import type { DailyMedian } from '../../domain/analysis';
-import { download, fmt, type PeriodId } from '../common';
+import { download, fmt } from '../common';
 
 export function HistoriqueTab({
-  session, history, connected, storedRows, eligibleCount, conflicts, duplicates, daily, period,
+  session, history, connected, storedRows, eligibleCount, conflicts, duplicates, daily, periodLabel,
 }: {
   session: VmiBleSession; history: HistorySnapshot; connected: boolean;
   storedRows: HistorySnapshot['store']['rows']; eligibleCount: number;
-  conflicts: number; duplicates: number; daily: DailyMedian[]; period: PeriodId;
+  conflicts: number; duplicates: number; daily: DailyMedian[]; periodLabel: string;
 }): React.JSX.Element {
   return (
     <section role="tabpanel" aria-label="Historique">
@@ -59,7 +59,7 @@ export function HistoriqueTab({
       </p>
       {daily.length > 0 && (
         <>
-          <h3>Chronologie par journée (médianes, période : {period === 'tout' ? 'tout' : period})</h3>
+          <h3>Chronologie par journée (médianes, période : {periodLabel})</h3>
           <div className="table-wrap">
             <table>
               <thead>

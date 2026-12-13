@@ -1,11 +1,12 @@
 /** Éléments UI partagés entre onglets (audit 13/12/2026 : découpage App). */
 import { nativeShareFile } from './native-services';
 
-export type PeriodId = '24h' | '7j' | '30j' | '90j' | 'tout';
-export const PERIOD_MS: Record<PeriodId, number | null> = {
-  '24h': 86_400_000, '7j': 7 * 86_400_000, '30j': 30 * 86_400_000,
-  '90j': 90 * 86_400_000, tout: null,
-};
+// Période : définie dans le domaine pur (src/domain/period.ts),
+// réexportée ici pour ne pas casser les imports existants
+// (App, HistoriqueTab, AnalysesTab, DonneesTab).
+export {
+  PERIOD_IDS, PERIOD_MS, type PeriodId, type PeriodSelection,
+} from '../domain/period';
 
 export async function download(
   name: string, content: string | ArrayBuffer, type = 'text/plain;charset=utf-8',

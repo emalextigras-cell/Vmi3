@@ -3,6 +3,10 @@ import {
   commandFrame, decodeNotification, timeFrame, type VmiNotification,
 } from '../protocol/vmi';
 import type { StorageLike } from '../domain/history';
+import {
+  filterLiveField, initialFieldState,
+  type FieldFilterState, type LiveField, type RejectedLiveValue,
+} from '../domain/live';
 import { HistoryTransfer } from './history-transfer';
 import { COMMAND_PRIORITY, CommandChannel } from './command-channel';
 import type {
@@ -129,6 +133,12 @@ export class VmiBleSession {
   private degradedReasons: string[] = [];
   private lastError: string | null = null;
   private data: LiveData = {};
+  /** État du filtre anti-saut live, par champ température/humidité. */
+  private liveFields: Record<LiveField, FieldFilterState> = {
+    roomTemperature: initialFieldState(), roomHumidity: initialFieldState(),
+    probe1Temperature: initialFieldState(), probe1Humidity: initialFieldState(),
+    probe2Temperature: initialFieldState(), probe2Humidity: initialFieldState(),
+  };
   private diagnostic: DiagnosticEntry[] = [];
   private connectedAt: number | null = null;
   private lastValidFrameAt = 0;
@@ -733,8 +743,45 @@ export class VmiBleSession {
     }
     if (decoded.kind === 'history') this.history.handleHistoryFrame(decoded, bytes.length);
     if (decoded.kind === 'state' || decoded.kind === 'room' || decoded.kind === 'probes') {
-      this.lastValidFrameAt = this.now();
-      this.data = { ...this.data, [decoded.kind]: decoded, updatedAt: this.now() };
+      const now = this.now();
+      this.lastValidFrameAt = now;
+      // Fraîcheur par flux : horodaté à la réception de la trame, même si le
+      // filtre écarte une de ses valeurs (le flux, lui, est vivant).
+      // Températures/humidités publiées = valeurs acceptées par le filtre
+      // anti-saut ; les brutes écartées sont signalées dans data.rejected.
+      // Le protocole (waiters ci-dessous) voit toujours la trame brute.
+      if (decoded.kind === 'state') {
+        this.data = { ...this.data, state: decoded, stateAt: now, updatedAt: now };
+      } else if (decoded.kind === 'room') {
+        const [temperature, humidity] = this.filterLive([
+          ['roomTemperature', decoded.temperature],
+          ['roomHumidity', decoded.humidity],
+        ], now);
+        this.data = {
+          ...this.data, roomAt: now, updatedAt: now,
+          // Rien de publiable tant qu'un champ n'a aucune valeur acceptée
+          // (1re trame hors plage) : on garde l'ancien affichage.
+          ...(temperature !== null && humidity !== null
+            ? { room: { ...decoded, temperature, humidity } } : {}),
+        };
+      } else {
+        const [t1, h1, t2, h2] = this.filterLive([
+          ['probe1Temperature', decoded.firstTemperature],
+          ['probe1Humidity', decoded.firstHumidity],
+          ['probe2Temperature', decoded.secondTemperature],
+          ['probe2Humidity', decoded.secondHumidity],
+        ], now);
+        this.data = {
+          ...this.data, probesAt: now, updatedAt: now,
+          ...(t1 !== null && h1 !== null && t2 !== null && h2 !== null
+            ? {
+              probes: {
+                ...decoded, firstTemperature: t1, firstHumidity: h1,
+                secondTemperature: t2, secondHumidity: h2,
+              },
+            } : {}),
+        };
+      }
       this.emit();
     }
     const waiter = this.waiters.get(decoded.kind);
@@ -743,6 +790,27 @@ export class VmiBleSession {
       waiter(decoded);
     }
   };
+
+  /**
+   * Applique le filtre anti-saut à des champs d'une trame et met à jour
+   * data.rejected (une entrée par champ actuellement écarté, effacée dès
+   * que le champ accepte). Rend les valeurs à afficher, dans l'ordre.
+   */
+  private filterLive<const T extends readonly [LiveField, number][]>(
+    fields: T, at: number,
+  ): { [K in keyof T]: number | null } {
+    const touched = new Set(fields.map(([field]) => field));
+    const rejected: RejectedLiveValue[] = (this.data.rejected ?? [])
+      .filter((r) => !touched.has(r.field));
+    const values = fields.map(([field, raw]) => {
+      const result = filterLiveField(field, this.liveFields[field], raw, at);
+      this.liveFields[field] = result.state;
+      if (result.rejected) rejected.push(result.rejected);
+      return result.value;
+    });
+    this.data = { ...this.data, rejected };
+    return values as { [K in keyof T]: number | null };
+  }
 
   private onGattDisconnected = (): void => {
     this.log('gatt', 'événement gattserverdisconnected');

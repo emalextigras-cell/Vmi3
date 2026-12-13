@@ -1,5 +1,6 @@
 import type { ProbesNotification, RoomNotification, StateNotification } from '../protocol/vmi';
 import type { HistoryStore } from '../domain/history';
+import type { RejectedLiveValue } from '../domain/live';
 
 /** Sous-ensemble Web Bluetooth utilisé — injectable pour les tests. */
 export interface BleDescriptor {
@@ -59,9 +60,23 @@ export type SessionStatus =
 
 export interface LiveData {
   state?: StateNotification;
+  /**
+   * Salon/sondes après filtre anti-saut (domain/live) : les températures et
+   * humidités sont les dernières valeurs acceptées, pas forcément celles de
+   * la dernière trame brute (voir `rejected`).
+   */
   room?: RoomNotification;
   probes?: ProbesNotification;
+  /** Dernière trame live valide, tous flux confondus. */
   updatedAt?: number;
+  /** Dernière trame reçue de chaque flux (fraîcheur par flux, même si une
+   * valeur de la trame a été écartée par le filtre : le flux est vivant). */
+  stateAt?: number;
+  roomAt?: number;
+  probesAt?: number;
+  /** Valeurs brutes actuellement écartées par le filtre anti-saut (une par
+   * champ concerné, effacée dès que le champ accepte une valeur). */
+  rejected?: RejectedLiveValue[];
 }
 
 export interface DiagnosticEntry {

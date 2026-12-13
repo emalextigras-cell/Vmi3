@@ -1,13 +1,37 @@
+import { useEffect, useState } from 'react';
 import type { VmiBleSession } from '../../ble/session';
 import type { SessionSnapshot } from '../../ble/types';
+import {
+  STALE_FLUX_MS, formatAge, isFluxStale, type LiveFlux,
+} from '../../domain/live';
 import type { PsychroPair } from '../../domain/psychrometry';
 import { Card, fmt } from '../common';
+
+const FLUX_LABELS: Record<LiveFlux, string> = {
+  room: 'Salon', probes: 'Sondes', state: 'État VMI',
+};
 
 export function DirectTab({ session, snap, connected, busy, livePsychro }: {
   session: VmiBleSession; snap: SessionSnapshot; connected: boolean;
   busy: boolean; livePsychro: PsychroPair;
 }): React.JSX.Element {
-  const { state, room, probes, updatedAt } = snap.data;
+  const { state, room, probes, updatedAt, rejected } = snap.data;
+  // Tick local 1 s : les âges de flux vieillissent à l'écran sans
+  // re-rendre le reste de l'app (état local à cet onglet).
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), 1_000);
+    return () => clearInterval(timer);
+  }, []);
+  // Pendant un transfert d'historique le polling est suspendu : les flux
+  // vieillissent légitimement, pas d'alerte « figé ».
+  const suspended = snap.history.status === 'downloading';
+  const fluxAt: Record<LiveFlux, number | undefined> = {
+    room: snap.data.roomAt, probes: snap.data.probesAt, state: snap.data.stateAt,
+  };
+  const stale = (flux: LiveFlux): boolean => isFluxStale(fluxAt[flux], now, {
+    connected, suspended, connectedAt: snap.connectedAt,
+  });
   return (
     <section role="tabpanel" aria-label="Données en direct">
       <div className="actions">
@@ -35,6 +59,36 @@ export function DirectTab({ session, snap, connected, busy, livePsychro }: {
           : snap.clockSynced === false ? ' — sans confirmation' : ''}.
       </p>
       {!state && !room && !probes && <p className="muted">Aucune donnée reçue pour le moment.</p>}
+      {(connected || updatedAt !== undefined) && (
+        <p className="muted small">
+          Fraîcheur des flux : {(Object.keys(FLUX_LABELS) as LiveFlux[]).map((flux, i) => (
+            <span key={flux}>
+              {i > 0 ? ' · ' : ''}
+              {FLUX_LABELS[flux]} : {formatAge(fluxAt[flux], now)}
+              {stale(flux) && <strong className="warning"> — figé ?</strong>}
+            </span>
+          ))}
+          {suspended && ' (transfert d’historique en cours : polling suspendu)'}
+          <br />
+          « Figé » = plus de {STALE_FLUX_MS / 1000} s sans trame du flux alors
+          que connecté (seuil heuristique ; polling environ toutes les 12 s).
+        </p>
+      )}
+      {rejected && rejected.length > 0 && (
+        <div className="warning small">
+          {rejected.map((r) => (
+            <p key={r.field}>
+              Valeur écartée ({r.reason === 'jump' ? 'saut suspect' : 'hors plage plausible'}) :{' '}
+              {r.label} brute {r.rawValue} {r.unit}
+              {r.acceptedValue !== null
+                ? `, affichée ${r.acceptedValue} ${r.unit}`
+                : ', aucune valeur acceptée pour l’instant'}
+              {' '}({formatAge(r.at, now)}).
+              {r.reason === 'jump' && ' Acceptée si la trame suivante la confirme.'}
+            </p>
+          ))}
+        </div>
+      )}
       <div className="grid">
         {room && <>
           <Card label="Salon (télécommande)" value={`${room.temperature} °C · ${room.humidity} %`} />
@@ -63,15 +117,13 @@ export function DirectTab({ session, snap, connected, busy, livePsychro }: {
             value={state.preheatOn ? `Oui (consigne ${state.preheatSetpoint} °C)` : 'Non'} />
         </>}
       </div>
-      {updatedAt && (
-        <p className="muted small">
-          Dernière trame valide : {new Date(updatedAt).toLocaleTimeString('fr-FR')}
-        </p>
-      )}
       <p className="muted small">
         Méthode : humidité absolue et rosée calculées (Magnus) depuis des
         entrées entières — précision affichée indicative. Étiquettes de
-        sondes supposées, non prouvées par le constructeur.
+        sondes supposées, non prouvées par le constructeur. Températures et
+        humidités filtrées anti-saut (saut de plus de 10 °C / 30 points écarté
+        sauf confirmation par la trame suivante ; valeur brute signalée
+        ci-dessus le cas échéant).
       </p>
     </section>
   );
