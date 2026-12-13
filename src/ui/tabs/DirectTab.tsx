@@ -4,18 +4,26 @@ import type { SessionSnapshot } from '../../ble/types';
 import {
   STALE_FLUX_MS, formatAge, isFluxStale, type LiveFlux,
 } from '../../domain/live';
+import type { ConditionsSnapshot } from '../../domain/conditions';
 import type { PsychroPair } from '../../domain/psychrometry';
+import type { SettingsSnapshot } from '../../domain/settings';
 import { Card, fmt } from '../common';
+import { ConditionsBlock, SettingsSection } from '../ConditionsSettings';
 
 const FLUX_LABELS: Record<LiveFlux, string> = {
   room: 'Salon', probes: 'Sondes', state: 'État VMI',
 };
 
-export function DirectTab({ session, snap, connected, busy, livePsychro }: {
+export function DirectTab({
+  session, snap, connected, busy, livePsychro, conditions, settings,
+}: {
   session: VmiBleSession; snap: SessionSnapshot; connected: boolean;
   busy: boolean; livePsychro: PsychroPair;
+  /** Dernières valeurs connues, affichées déconnecté (datées, pas du direct). */
+  conditions?: ConditionsSnapshot | null;
+  settings?: SettingsSnapshot | null;
 }): React.JSX.Element {
-  const { state, room, probes, updatedAt, rejected } = snap.data;
+  const { state, room, probes, rejected } = snap.data;
   // Tick local 1 s : les âges de flux vieillissent à l'écran sans
   // re-rendre le reste de l'app (état local à cet onglet).
   const [now, setNow] = useState(() => Date.now());
@@ -58,8 +66,28 @@ export function DirectTab({ session, snap, connected, busy, livePsychro }: {
         {snap.clockSynced === true ? ' — confirmée ✓'
           : snap.clockSynced === false ? ' — sans confirmation' : ''}.
       </p>
-      {!state && !room && !probes && <p className="muted">Aucune donnée reçue pour le moment.</p>}
-      {(connected || updatedAt !== undefined) && (
+      {connected && !state && !room && !probes && (
+        <p className="muted">Aucune donnée reçue pour le moment.</p>
+      )}
+      {!connected && !conditions && !settings && (
+        <p className="muted">
+          Aucune donnée connue pour le moment : connecte-toi à la VMI ou
+          télécharge l’historique pour voir les dernières valeurs ici.
+        </p>
+      )}
+      {!connected && (conditions || settings) && (
+        <>
+          <h3>Dernières valeurs connues</h3>
+          <p className="muted small">
+            Non connecté : valeurs du dernier relevé ou de la dernière
+            session, datées sous chaque bloc — ce n’est pas du direct.
+            Connecte-toi pour les valeurs en temps réel.
+          </p>
+          {conditions && <ConditionsBlock conditions={conditions} />}
+          {settings && <SettingsSection settings={settings} />}
+        </>
+      )}
+      {connected && (
         <p className="muted small">
           Fraîcheur des flux : {(Object.keys(FLUX_LABELS) as LiveFlux[]).map((flux, i) => (
             <span key={flux}>
@@ -74,7 +102,7 @@ export function DirectTab({ session, snap, connected, busy, livePsychro }: {
           que connecté (seuil heuristique ; polling environ toutes les 12 s).
         </p>
       )}
-      {rejected && rejected.length > 0 && (
+      {connected && rejected && rejected.length > 0 && (
         <div className="warning small">
           {rejected.map((r) => (
             <p key={r.field}>
@@ -89,6 +117,7 @@ export function DirectTab({ session, snap, connected, busy, livePsychro }: {
           ))}
         </div>
       )}
+      {connected && (
       <div className="grid">
         {room && <>
           <Card label="Salon (télécommande)" value={`${room.temperature} °C · ${room.humidity} %`} />
@@ -117,6 +146,7 @@ export function DirectTab({ session, snap, connected, busy, livePsychro }: {
             value={state.preheatOn ? `Oui (consigne ${state.preheatSetpoint} °C)` : 'Non'} />
         </>}
       </div>
+      )}
       <p className="muted small">
         Méthode : humidité absolue et rosée calculées (Magnus) depuis des
         entrées entières — précision affichée indicative. Étiquettes de

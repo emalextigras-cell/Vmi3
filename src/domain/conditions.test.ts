@@ -61,6 +61,27 @@ describe('conditions Accueil', () => {
     expect(c.deltaHa!).toBeGreaterThan(0); // entrant plus sec
   });
 
+  it('déconnecté : dernière session plus récente que l’historique retenue', () => {
+    const { rows } = prepareRows([record({})]);
+    const c = latestConditions(rows, {
+      connected: false, at: Date.UTC(2026, 11, 13, 10),
+      roomTemp: 21, roomRh: 45, incomingTemp: 5, incomingRh: 90,
+    })!;
+    expect(c.source).toBe('session');
+    expect(c.at).toBe(Date.UTC(2026, 11, 13, 10));
+    expect(c.indoor.temp).toBe(21);
+  });
+
+  it('déconnecté : session plus ancienne que l’historique écartée', () => {
+    const { rows } = prepareRows([record({})]);
+    const c = latestConditions(rows, {
+      connected: false, at: Date.UTC(2026, 11, 13, 7),
+      roomTemp: 21, roomRh: 45, incomingTemp: 5, incomingRh: 90,
+    })!;
+    expect(c.source).toBe('history');
+    expect(c.indoor.temp).toBeCloseTo(18.4);
+  });
+
   it('aucune donnée : null', () => {
     expect(latestConditions([], offline)).toBeNull();
   });

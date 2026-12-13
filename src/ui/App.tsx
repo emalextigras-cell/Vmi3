@@ -221,6 +221,17 @@ export function App(): React.JSX.Element {
   };
 
   const { room, probes } = snap.data;
+  // Conditions/réglages partagés Accueil + Direct déconnecté : live si
+  // connecté, sinon plus récent entre dernière session et historique.
+  const conditions = latestConditions(prepareRows(allRecords.eligible).rows, {
+    connected, at: snap.data.updatedAt,
+    roomTemp: room?.temperature ?? null, roomRh: room?.humidity ?? null,
+    incomingTemp: probes?.secondTemperature ?? null,
+    incomingRh: probes?.secondHumidity ?? null,
+  });
+  const settings = latestSettings(allRecords.eligible, {
+    connected, at: snap.data.stateAt, state: snap.data.state,
+  });
   const livePsychro = psychroPair(
     room?.temperature ?? null, room?.humidity ?? null,
     probes?.secondTemperature ?? null, probes?.secondHumidity ?? null);
@@ -276,15 +287,7 @@ export function App(): React.JSX.Element {
       {!dataLoaded && <p className="muted" aria-live="polite">Chargement des données locales…</p>}
       {tab === 'accueil' && (
         <AccueilTab summary={assistant} hourly={hourly} daily={daily}
-          conditions={latestConditions(prepareRows(allRecords.eligible).rows, {
-            connected, at: snap.data.updatedAt,
-            roomTemp: room?.temperature ?? null, roomRh: room?.humidity ?? null,
-            incomingTemp: probes?.secondTemperature ?? null,
-            incomingRh: probes?.secondHumidity ?? null,
-          })}
-          settings={latestSettings(allRecords.eligible, {
-            connected, at: snap.data.stateAt, state: snap.data.state,
-          })}
+          conditions={conditions} settings={settings}
           counters={[
           { label: 'Relevés exploitables', value: String(allRecords.eligible.length) },
           { label: 'Période analysée', value: periodLabel(selection) },
@@ -293,7 +296,7 @@ export function App(): React.JSX.Element {
       )}
       {tab === 'direct' && (
         <DirectTab session={session} snap={snap} connected={connected} busy={busy}
-          livePsychro={livePsychro} />
+          livePsychro={livePsychro} conditions={conditions} settings={settings} />
       )}
       {tab === 'historique' && (
         <HistoriqueTab session={session} history={history} connected={connected}
