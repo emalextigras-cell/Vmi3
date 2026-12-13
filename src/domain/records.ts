@@ -23,6 +23,13 @@ export interface VmiRecord {
   event: number | null;
   /** Code mode brut — ce n'est PAS la vitesse manuelle (audit Vmi2). */
   mode: number | null;
+  /** Colonnes consignes/état brutes : sémantique non documentée, jamais interprétées. */
+  consRes: number | null;
+  consHydroR: number | null;
+  consTmax: number | null;
+  seasonCode: number | null;
+  systemStateCode: number | null;
+  failureCode: number | null;
   speedCode: number | null;
   airflow: number | null;
   rpm: number | null;
@@ -183,7 +190,10 @@ export function recordFromCells(
   const num = (key: keyof ColumnMapping): number | null => parseNumber(cells[mapping[key]]);
   const record: VmiRecord = {
     t: parsed.t, rawDate, reconstructed: false,
-    event: num('event'), mode: num('mode'), speedCode: num('speed'),
+    event: num('event'), mode: num('mode'),
+    consRes: num('consRes'), consHydroR: num('consHydroR'), consTmax: num('consTmax'),
+    seasonCode: num('season'), systemStateCode: num('systemState'), failureCode: num('failure'),
+    speedCode: num('speed'),
     airflow: num('airflow'), rpm: num('rpm'), pwm: num('pwm'),
     volume: num('volume'), durationDays: num('durationDays'),
     filterIndexPct: num('filterIndexPct'), motorPressure: num('motorPressure'),
@@ -230,7 +240,8 @@ export function reconstructClock(records: VmiRecord[], now = Date.now()): VmiRec
 
 /** Éligible aux analyses : date plausible, pas dans le futur lointain. */
 const NUMERIC_RECORD_FIELDS = [
-  'event', 'mode', 'speedCode', 'airflow', 'rpm', 'pwm', 'volume',
+  'event', 'mode', 'consRes', 'consHydroR', 'consTmax', 'seasonCode',
+  'systemStateCode', 'failureCode', 'speedCode', 'airflow', 'rpm', 'pwm', 'volume',
   'durationDays', 'filterIndexPct', 'motorPressure', 'outdoorTemp',
   'probeTemp', 'probeHumidity', 'incomingTemp', 'incomingHumidity',
   'salonTemp', 'salonHumidity',

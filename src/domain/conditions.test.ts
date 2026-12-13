@@ -6,7 +6,7 @@ import type { VmiRecord } from './records';
 function record(partial: Partial<VmiRecord>): VmiRecord {
   return {
     t: Date.UTC(2026, 11, 13, 8), rawDate: '13/12/2026 08:00:00', reconstructed: false,
-    event: 0, mode: 1, speedCode: 3, airflow: 121, rpm: 1592, pwm: 397, volume: 337,
+    event: 0, mode: 1, consRes: 4, consHydroR: 0, consTmax: 25, seasonCode: 1, systemStateCode: 4, failureCode: 0, speedCode: 3, airflow: 121, rpm: 1592, pwm: 397, volume: 337,
     durationDays: 219, filterIndexPct: 90, motorPressure: 11.3, outdoorTemp: 9.2,
     probeTemp: 9.3, probeHumidity: 100, incomingTemp: 9.2, incomingHumidity: 100,
     salonTemp: 18.4, salonHumidity: 53, source: 'ble', ...partial,

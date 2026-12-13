@@ -45,7 +45,7 @@ function input(partial: Partial<AssistantInput> = {}): AssistantInput {
 function record(partial: Partial<VmiRecord>): VmiRecord {
   return {
     t: NOW - HOUR, rawDate: '13/12/2026 17:00:00', reconstructed: false,
-    event: 0, mode: 1, speedCode: 3, airflow: 120, rpm: 1500, pwm: 400,
+    event: 0, mode: 1, consRes: null, consHydroR: null, consTmax: null, seasonCode: null, systemStateCode: null, failureCode: null, speedCode: 3, airflow: 120, rpm: 1500, pwm: 400,
     volume: null, durationDays: 219, filterIndexPct: 42, motorPressure: 11,
     outdoorTemp: 8, probeTemp: 9, probeHumidity: 80,
     incomingTemp: 8, incomingHumidity: 85,

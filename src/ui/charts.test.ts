@@ -45,8 +45,8 @@ describe('buildSegments (trous et pics des graphiques)', () => {
 
 function record(t: number, patch: Partial<VmiRecord>): VmiRecord {
   return {
-    t, rawDate: '', reconstructed: false, event: null, mode: null,
-    speedCode: null, airflow: 121, rpm: 1300, pwm: null, volume: 337,
+    t, rawDate: '', reconstructed: false, event: null, mode: null, consRes: null, consHydroR: null, consTmax: null,
+    seasonCode: null, systemStateCode: null, failureCode: null, speedCode: null, airflow: 121, rpm: 1300, pwm: null, volume: 337,
     durationDays: null, filterIndexPct: null, motorPressure: null,
     outdoorTemp: 4, probeTemp: 5, probeHumidity: 90,
     incomingTemp: 4, incomingHumidity: 95,

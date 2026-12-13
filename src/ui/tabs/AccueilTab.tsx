@@ -8,6 +8,7 @@ import type {
 } from '../../domain/assistant';
 import type { DailyMedian, HourlyProfile } from '../../domain/analysis';
 import type { ConditionsSnapshot } from '../../domain/conditions';
+import type { SettingsSnapshot } from '../../domain/settings';
 import { Card, DayPills, fmt, HourStrip, Icon } from '../common';
 
 const STATE_LABEL: Record<AssistantState, string> = {
@@ -23,15 +24,60 @@ const LEVEL_LABEL: Record<AssistantFindingLevel, string> = {
 };
 
 export function AccueilTab({
-  summary, counters, conditions, hourly, daily,
+  summary, counters, conditions, settings, hourly, daily,
 }: {
   summary: AssistantSummary;
   /** Compteurs optionnels déjà formatés (relevés, dernier relevé, …). */
   counters?: readonly { label: string; value: string }[];
   conditions?: ConditionsSnapshot | null;
+  /** Réglages / état VMI, section séparée des conditions int/ext. */
+  settings?: SettingsSnapshot | null;
   hourly?: HourlyProfile[];
   daily?: DailyMedian[];
 }): React.JSX.Element {
+  const settingCards: { label: string; value: string }[] = [];
+  if (settings) {
+    const num = (label: string, value: number | null, unit: string, digits = 0): void => {
+      if (value !== null) settingCards.push({ label, value: `${fmt(value, digits)} ${unit}`.trim() });
+    };
+    const bool = (label: string, value: boolean | null, on: string, off: string): void => {
+      if (value !== null) settingCards.push({ label, value: value ? on : off });
+    };
+    num('Débit théorique', settings.airflowM3h, 'm³/h');
+    num('Renouvellement', settings.airChangesPerHour, 'vol/h', 2);
+    num('Code mode brut (pas la vitesse manuelle)', settings.modeCode, '');
+    num('Code vitesse brut', settings.speedCode, '');
+    num('Volume logement', settings.volumeM3, 'm³');
+    num('Filtre (compteur, jours)', settings.filterDays, 'j');
+    num('Indice encrassement filtre (brut, sans verdict)', settings.filterIndexPct, '%');
+    num('Jours de fonctionnement', settings.operatingDays, 'j');
+    bool('Boost', settings.boost, 'Oui', 'Non');
+    bool('Surventilation', settings.surventilation, 'Active', 'Inactive');
+    if (settings.holiday !== null) {
+      settingCards.push({
+        label: 'Vacances',
+        value: settings.holiday ? `${settings.vacationDays ?? '—'} j restants` : 'Non',
+      });
+    }
+    bool('Débit fixe', settings.fixedAirflow, 'Oui', 'Non');
+    num(settings.source === 'live' ? 'Limite été' : 'Cons TMax (limite été)',
+      settings.summerLimitC, '°C');
+    if (settings.preheatOn !== null) {
+      settingCards.push({
+        label: 'Préchauffage',
+        value: settings.preheatOn
+          ? `Oui (consigne ${settings.preheatSetpointC ?? '—'} °C)` : 'Non',
+      });
+    }
+    num('Cons Res (brut, signification non documentée)', settings.consRes, '');
+    num('Cons HydroR (brut, signification non documentée)', settings.consHydroR, '');
+    num('Code Saison (brut, signification non documentée)', settings.seasonCode, '');
+    num('Code État système (brut, signification non documentée)', settings.systemStateCode, '');
+    num('Code Panne (brut, signification non documentée)', settings.failureCode, '');
+    num('Pression moteur', settings.motorPressure, '', 1);
+    num('Régime moteur', settings.rpm, 'rpm');
+    num('PWM moteur', settings.pwmPerMille, '/1000');
+  }
   return (
     <section role="tabpanel" aria-labelledby="accueil-title">
       <h2 id="accueil-title">Accueil</h2>
@@ -83,6 +129,27 @@ export function AccueilTab({
           </>
         )}
       </div>
+
+      {settings && settingCards.length > 0 && (
+        <section aria-labelledby="reglages-title">
+          <h3 id="reglages-title">Réglages / état VMI</h3>
+          <div className="grid">
+            {settingCards.map((card) => (
+              <Card key={card.label} label={card.label} value={card.value} />
+            ))}
+          </div>
+          <p className="muted small">
+            {settings.source === 'live'
+              ? 'Trame d’état en direct'
+              : 'Dernier relevé historique porteur de l’état (non connecté)'}
+            {' : '}{new Date(settings.at).toLocaleString('fr-FR')}.
+            Codes et consignes rapportés bruts : le code mode n’est pas la
+            vitesse manuelle, l’indice d’encrassement est sans verdict, et
+            les champs « signification non documentée » ne sont pas interprétés.
+            Aucun réglage n’est modifié par l’application.
+          </p>
+        </section>
+      )}
 
       {hourly?.some((h) => h.count > 0) && (
         <>
