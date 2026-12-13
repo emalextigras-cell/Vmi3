@@ -105,6 +105,7 @@ class RetryableAttempt extends Error {
 interface AttemptStrategy {
   name: string;
   commandFirst: boolean;
+  skipNotifications: boolean;
   fullDiscovery: boolean;
   preNotificationDelay: boolean;
   settleAfterConnect: boolean;
@@ -115,9 +116,9 @@ interface AttemptStrategy {
  * même séquence a échoué 2 fois, puis cache GATT incohérent NotFoundError).
  */
 function strategyFor(attempt: number): AttemptStrategy {
-  if (attempt <= 1) return { name: 'standard (télémétrie d’abord)', commandFirst: false, fullDiscovery: false, preNotificationDelay: false, settleAfterConnect: false };
-  if (attempt === 2) return { name: 'commande d’abord + stabilisation', commandFirst: true, fullDiscovery: false, preNotificationDelay: true, settleAfterConnect: false };
-  return { name: 'stabilisation longue après connexion + découverte complète', commandFirst: false, fullDiscovery: true, preNotificationDelay: true, settleAfterConnect: true };
+  if (attempt <= 1) return { name: 'standard (télémétrie d’abord)', commandFirst: false, skipNotifications: false, fullDiscovery: false, preNotificationDelay: false, settleAfterConnect: false };
+  if (attempt === 2) return { name: 'sans activation des notifications + sonde polling', commandFirst: false, skipNotifications: true, fullDiscovery: false, preNotificationDelay: false, settleAfterConnect: false };
+  return { name: 'commande d’abord + stabilisation longue + découverte complète', commandFirst: true, skipNotifications: false, fullDiscovery: true, preNotificationDelay: true, settleAfterConnect: true };
 }
 
 const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
@@ -496,6 +497,26 @@ export class VmiBleSession {
     if (strategy.preNotificationDelay && this.timeouts.preNotificationDelayMs > 0) {
       this.log('notifications.stabilisation', `attente ${this.timeouts.preNotificationDelayMs} ms avant activation`);
       await sleep(this.timeouts.preNotificationDelayMs);
+    }
+
+    if (strategy.skipNotifications) {
+      // Contournement du blocage d'activation (constat répété 12-13/12/2026 :
+      // startNotifications pend, tout le reste répond). On n'active rien :
+      // écouteurs posés, sonde polling — si les notifications arrivent
+      // spontanément (CCCD déjà actif côté VMI), la session est viable en
+      // dégradé ; sinon tentative abandonnée proprement.
+      this.log('notifications.skip', 'activation sautée : sonde polling sans abonnement');
+      const probe = POLL_REGISTERS[0]!;
+      const responded = await this.writeAndWait(probe.register, 0, probe.kind);
+      this.log('notifications.skip', responded
+        ? 'données reçues sans activation : session dégradée viable'
+        : 'aucune donnée sans activation : tentative abandonnée');
+      if (!responded) {
+        throw new RetryableAttempt('aucune donnée sans activation des notifications',
+          new Error('Sonde polling sans réponse.'));
+      }
+      this.degradedReasons.push('Notifications non activées : données reçues spontanément (contournement du blocage d’activation).');
+      return;
     }
 
     this.setStatus('enabling-notifications');

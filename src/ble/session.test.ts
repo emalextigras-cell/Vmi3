@@ -13,6 +13,7 @@ class FakeChar implements BleCharacteristic {
   writes: Uint8Array[] = [];
   startCalls = 0;
   stopCalls = 0;
+  notificationsEnabled = false;
   constructor(private opts: {
     hangNotifications?: boolean; hangTimes?: number; rejectNotifications?: boolean;
     onWrite?: (f: Uint8Array) => void; label?: string; order?: string[];
@@ -32,12 +33,14 @@ class FakeChar implements BleCharacteristic {
       || (this.opts.hangFromCall !== undefined && this.startCalls >= this.opts.hangFromCall)) {
       return new Promise(() => { /* pendante comme sur le terrain */ });
     }
+    this.notificationsEnabled = true;
     return this;
   }
   async stopNotifications(): Promise<BleCharacteristic> {
     this.stopCalls++;
     if (this.opts.stopReject) throw new Error('stop refusé');
     if (this.opts.stopHang) return new Promise<BleCharacteristic>(() => { /* pendante */ });
+    this.notificationsEnabled = false;
     return this;
   }
   async writeValueWithResponse(value: BufferSource): Promise<void> {
@@ -117,8 +120,8 @@ function makeWorld(opts: {
     label: 'command', order, stopHang: opts.stopHang,
     onWrite: (frame) => {
       if (frame[2] === 0x1a && opts.clockAck !== false) {
-        queueMicrotask(() => telemetry.emit(notificationFrame(0x23, [0])));
-      } else if (frame[5] === 3) queueMicrotask(() => command.emit(stateFrame()));
+        if (telemetry.notificationsEnabled) queueMicrotask(() => telemetry.emit(notificationFrame(0x23, [0])));
+      } else if (frame[5] === 3 && command.notificationsEnabled) queueMicrotask(() => command.emit(stateFrame()));
       opts.historyResponder?.(frame, (b) => telemetry.emit(b));
     },
   });
@@ -261,7 +264,7 @@ describe('VmiBleSession', () => {
     expect(snap.lastError).toContain('3 tentatives');
     expect(snap.lastError).toContain('Attends une minute');
     expect(snap.degradedReasons).toEqual([]);
-    expect(telemetry.startCalls).toBe(3);
+    expect(telemetry.startCalls).toBe(2); // tentative 2 : sans activation
     expect(device.gatt?.connected).toBe(false);
     await sleep(0);
     expect(isLockHeld()).toBe(false);
@@ -324,7 +327,7 @@ describe('VmiBleSession', () => {
   });
 
   it('deux échecs puis découverte complète à la tentative 3', async () => {
-    const { session, fullDiscoveryCalls } = makeWorld({ telemetryHangTimes: 2 });
+    const { session, fullDiscoveryCalls } = makeWorld({ telemetryHangTimes: 1 });
     await session.connect();
     await sleep(20);
     expect(session.snapshot().status).toBe('connected');
@@ -411,7 +414,7 @@ describe('VmiBleSession', () => {
     const snap = session.snapshot();
     expect(snap.status).toBe('error');
     expect(snap.lastError).toContain('3 tentatives');
-    expect(extras[0]!.char.startCalls).toBe(3);
+    expect(extras[0]!.char.startCalls).toBe(2); // tentative 2 : sans activation
     expect(device.gatt?.connected).toBe(false);
     await sleep(0);
     expect(isLockHeld()).toBe(false);
@@ -466,7 +469,7 @@ describe('VmiBleSession', () => {
     await sleep(20);
     const snap = session.snapshot();
     expect(snap.status).toBe('connected');
-    expect(gattConnectCalls()).toBe(2);
+    expect(gattConnectCalls()).toBe(3); // tentative 2 sans activation : sonde sans réponse
     expect(snap.data.state?.volume).toBe(100);
     expect(isLockHeld()).toBe(true);
     expect(snap.diagnostic.some((d) => d.step === 'connect.attempt'
