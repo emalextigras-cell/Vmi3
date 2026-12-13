@@ -64,6 +64,19 @@ function spikeFields(records: VmiRecord[], index: number): string[] {
   return fields;
 }
 
+/**
+ * Valeur affichable d'un champ pour un relevé préparé : null si le relevé
+ * est un placeholder suspect ou si le champ a été exclu (pic/implausible).
+ * Les graphiques doivent passer par ici, jamais par la valeur brute,
+ * sinon les placeholders 20 °C / 50 % dessinent de faux pics.
+ */
+export function usableValue(
+  row: PreparedRow, field: TempField | HumField,
+): number | null {
+  return row.placeholder || row.excludedFields.includes(field)
+    ? null : row.record[field];
+}
+
 export function prepareRows(records: VmiRecord[]): { rows: PreparedRow[]; quality: QualityReport } {
   const sorted = [...records].sort((a, b) => a.t - b.t);
   const rows: PreparedRow[] = [];

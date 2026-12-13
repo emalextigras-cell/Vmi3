@@ -2,9 +2,16 @@ import type {
   EnergyEstimate, HourlyProfile, ModeSummary, PeriodAnalysis,
   RapidChange, WeeklyDiagnostic,
 } from '../../domain/analysis';
-import type { PreparedRow, QualityReport } from '../../domain/quality';
-import { TimeChart } from '../Charts';
+import { usableValue, type PreparedRow, type QualityReport } from '../../domain/quality';
+import { TimeChart, type ChartPoint } from '../Charts';
 import { Card, fmt, PERIOD_MS, type PeriodId } from '../common';
+
+
+/** Point de graphique nettoyé : placeholder/pic exclu = trou marqué, jamais la valeur brute. */
+function chartPoint(r: PreparedRow, field: Parameters<typeof usableValue>[1]): ChartPoint {
+  const v = usableValue(r, field);
+  return { t: r.record.t, v, excluded: v === null && r.record[field] !== null };
+}
 
 export function AnalysesTab({
   period, setPeriod, periodRows, periodAnalysis, rapids, hourly, modes, energy, weekly,
@@ -44,19 +51,27 @@ export function AnalysesTab({
             extrapolés ; seuil ±1 g/m³ de l’ordre de l’incertitude des sondes,
             verdict en « potentiel », jamais causal.
           </p>
+          <p className="muted small">
+            Graphiques : valeurs suspectes (placeholder 20 °C / 50 %, pics isolés)
+            exclues comme dans les analyses ; liaison en pointillés quand elles
+            séparent deux mesures, rupture seulement sur vrai trou de données.
+            {periodRows.rows.some((r) => r.record.reconstructed)
+              ? ` ${periodRows.rows.filter((r) => r.record.reconstructed).length} date(s) reconstruite(s) (horloge VMI fausse) placées par le compteur de fonctionnement.`
+              : ''}
+          </p>
           <TimeChart title="Humidité relative" unit="%" yMin={0} yMax={100} series={[
-            { label: 'Salon', color: '#0b6fa4', points: periodRows.rows.map((r) => ({ t: r.record.t, v: r.record.salonHumidity })) },
-            { label: 'Entrée d’air supposée', color: '#e8a13a', points: periodRows.rows.map((r) => ({ t: r.record.t, v: r.record.incomingHumidity })) },
-            { label: 'Sortie résistances supposée', color: '#1da851', points: periodRows.rows.map((r) => ({ t: r.record.t, v: r.record.probeHumidity })) },
+            { label: 'Salon', color: '#0b6fa4', points: periodRows.rows.map((r) => chartPoint(r, 'salonHumidity')) },
+            { label: 'Entrée d’air supposée', color: '#e8a13a', points: periodRows.rows.map((r) => chartPoint(r, 'incomingHumidity')) },
+            { label: 'Sortie résistances supposée', color: '#1da851', points: periodRows.rows.map((r) => chartPoint(r, 'probeHumidity')) },
           ]} />
           <TimeChart title="Humidité absolue calculée" unit="g/m³" series={[
-            { label: 'Salon', color: '#0b6fa4', points: periodRows.rows.map((r) => ({ t: r.record.t, v: r.psychro.haIn })) },
-            { label: 'Entrant', color: '#e8a13a', points: periodRows.rows.map((r) => ({ t: r.record.t, v: r.psychro.haOut })) },
+            { label: 'Salon', color: '#0b6fa4', points: periodRows.rows.map((r) => ({ t: r.record.t, v: r.psychro.haIn, excluded: r.psychro.haIn === null })) },
+            { label: 'Entrant', color: '#e8a13a', points: periodRows.rows.map((r) => ({ t: r.record.t, v: r.psychro.haOut, excluded: r.psychro.haOut === null })) },
           ]} />
           <TimeChart title="Températures" unit="°C" series={[
-            { label: 'Salon', color: '#0b6fa4', points: periodRows.rows.map((r) => ({ t: r.record.t, v: r.record.salonTemp })) },
-            { label: 'Entrant', color: '#e8a13a', points: periodRows.rows.map((r) => ({ t: r.record.t, v: r.record.incomingTemp })) },
-            { label: 'Extérieur', color: '#8a6fd6', points: periodRows.rows.map((r) => ({ t: r.record.t, v: r.record.outdoorTemp })) },
+            { label: 'Salon', color: '#0b6fa4', points: periodRows.rows.map((r) => chartPoint(r, 'salonTemp')) },
+            { label: 'Entrant', color: '#e8a13a', points: periodRows.rows.map((r) => chartPoint(r, 'incomingTemp')) },
+            { label: 'Extérieur', color: '#8a6fd6', points: periodRows.rows.map((r) => chartPoint(r, 'outdoorTemp')) },
           ]} />
           <TimeChart title="Débit rapporté" unit="m³/h" series={[
             { label: 'Débit', color: '#0b6fa4', points: periodRows.rows.map((r) => ({ t: r.record.t, v: r.record.airflow })) },
