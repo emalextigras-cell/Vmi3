@@ -5,6 +5,9 @@ on:
     branches: [main]
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   apk:
     runs-on: ubuntu-latest
@@ -50,3 +53,25 @@ jobs:
         with:
           name: Vmi3-apk
           path: android/app/build/outputs/apk/release/app-release.apk
+      - name: Publier la Release GitHub (mise à jour intégrée)
+        if: github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version_code=$((VERSION_CODE + 100))
+          tag="vmi3-$version_code"
+          apk="Vmi3-$version_code.apk"
+          cp android/app/build/outputs/apk/release/app-release.apk "$apk"
+          if gh release view "$tag" >/dev/null 2>&1; then
+            gh release upload "$tag" "$apk" --clobber
+          else
+            latest_code="$(gh release view --json tagName --jq '.tagName' 2>/dev/null | sed -n 's/^vmi3-\([0-9][0-9]*\)$/\1/p' || true)"
+            latest_flag="--latest"
+            if [ -n "$latest_code" ] && [ "$latest_code" -gt "$version_code" ]; then
+              latest_flag="--latest=false"
+            fi
+            gh release create "$tag" "$apk" \
+              --title "Vmi3 build $version_code" \
+              --generate-notes \
+              "$latest_flag"
+          fi
