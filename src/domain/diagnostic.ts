@@ -1,10 +1,10 @@
 import { STATUS_LABELS, type SessionSnapshot } from '../ble/types';
 
 /** Diagnostic structuré copiable, à coller dans un rapport de bug. */
-export function formatDiagnostic(snap: SessionSnapshot, now = new Date()): string {
+export function formatDiagnostic(snap: SessionSnapshot, now = new Date(), version = 'dev'): string {
   const lines = [
-    `VMI3 — diagnostic ${now.toLocaleString('fr-FR')}`,
-    `Navigateur : ${typeof navigator !== 'undefined' ? navigator.userAgent : 'inconnu'}`,
+    `VMI3 ${version} — diagnostic ${now.toLocaleString('fr-FR')}`,
+    `Environnement : ${typeof navigator !== 'undefined' ? navigator.userAgent : 'inconnu'}`,
     `État : ${STATUS_LABELS[snap.status]} (${snap.status})`,
     `Appareil : ${snap.deviceName ?? '—'}`,
     `Connecté depuis : ${snap.connectedAt ? new Date(snap.connectedAt).toLocaleTimeString('fr-FR') : '—'}`,
@@ -12,8 +12,8 @@ export function formatDiagnostic(snap: SessionSnapshot, now = new Date()): strin
     `Dernière erreur : ${snap.lastError ?? '—'}`,
     `Dernière donnée : ${snap.data.updatedAt ? new Date(snap.data.updatedAt).toLocaleTimeString('fr-FR') : 'aucune'}`,
     `Horloge VMI : ${snap.clockSynced === true ? 'mise à l’heure confirmée' : snap.clockSynced === false ? 'mise à l’heure sans ack' : '—'}`,
-    `Historique : ${snap.history.status} · ${snap.history.receivedRows}${snap.history.announced !== null ? `/${snap.history.announced}` : ''} lignes reçues · ${snap.history.store.rows.length} en local · lacunes ${snap.history.gaps}`,
-    `Verrou d’écran : ${snap.wakeLockHeld ? 'tenu (écran maintenu allumé)' : snap.wakeLockSupported ? 'non tenu' : 'non supporté par ce navigateur'}`,
+    `Historique : ${snap.history.status} · ${snap.history.receivedRows}${snap.history.announced !== null ? `/${snap.history.announced}` : ''} lignes reçues · ${snap.history.store.rows.length} en local · incidents de réception ${snap.history.gaps}`,
+    `Verrou d’écran : ${snap.wakeLockHeld ? 'tenu (écran maintenu allumé)' : snap.wakeLockSupported ? 'non tenu' : 'non supporté ici'}`,
     '',
     'Journal des étapes :',
   ];

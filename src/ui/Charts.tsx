@@ -19,21 +19,25 @@ interface Props {
   yMax?: number;
 }
 
-const W = 640;
+const W = 420;
 const H = 220;
 const PAD = { left: 44, right: 8, top: 10, bottom: 24 };
 
 export function TimeChart({ title, unit, series, yMin, yMax }: Props): React.JSX.Element {
   const [hidden, setHidden] = useState<Set<string>>(new Set());
-  const visible = series.filter((s) => !hidden.has(s.label));
+  const visible = useMemo(() => series.filter((s) => !hidden.has(s.label)), [series, hidden]);
   const model = useMemo(() => {
     const all = visible.flatMap((s) => s.points.filter((p) => p.v !== null));
     if (all.length === 0) return null;
-    const tMin = Math.min(...all.map((p) => p.t));
-    const tMax = Math.max(...all.map((p) => p.t));
-    const values = all.map((p) => p.v!);
-    let lo = yMin ?? Math.min(...values);
-    let hi = yMax ?? Math.max(...values);
+    let tMin = Infinity; let tMax = -Infinity; let vMin = Infinity; let vMax = -Infinity;
+    for (const p of all) {
+      if (p.t < tMin) tMin = p.t;
+      if (p.t > tMax) tMax = p.t;
+      if (p.v! < vMin) vMin = p.v!;
+      if (p.v! > vMax) vMax = p.v!;
+    }
+    let lo = yMin ?? vMin;
+    let hi = yMax ?? vMax;
     if (lo === hi) { lo -= 1; hi += 1; }
     if (yMin === undefined) lo -= (hi - lo) * 0.08;
     if (yMax === undefined) hi += (hi - lo) * 0.08;

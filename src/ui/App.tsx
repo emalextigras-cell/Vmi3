@@ -94,28 +94,33 @@ export function App(): React.JSX.Element {
     return prepareRows(selected);
   }, [allRecords, period]);
 
-  const periodAnalysis = useMemo(() => analyzePeriods(periodRows.rows), [periodRows]);
+  const periodAnalysis = useMemo(() => (tab === 'analyses' || tab === 'donnees' ? analyzePeriods(periodRows.rows) : analyzePeriods([])), [periodRows, tab]);
   const weekly = useMemo(
-    () => weeklyDiagnostic(prepareRows(allRecords.eligible).rows), [allRecords]);
-  const modes = useMemo(() => summarizeByMode(periodRows.rows), [periodRows]);
-  const energy = useMemo(() => estimateFanEnergy(periodRows.rows), [periodRows]);
-  const daily = useMemo(() => dailyMedians(periodRows.rows), [periodRows]);
-  const hourly = useMemo(() => hourlyProfile(periodRows.rows), [periodRows]);
-  const rapids = useMemo(() => rapidChanges(periodRows.rows), [periodRows]);
+    () => (tab === 'analyses' || tab === 'donnees'
+      ? weeklyDiagnostic(prepareRows(allRecords.eligible).rows)
+      : weeklyDiagnostic([])), [allRecords, tab]);
+  const modes = useMemo(() => (tab === 'analyses' ? summarizeByMode(periodRows.rows) : []), [periodRows, tab]);
+  const energy = useMemo(() => estimateFanEnergy(tab === 'analyses' ? periodRows.rows : []), [periodRows, tab]);
+  const daily = useMemo(() => (tab === 'historique' ? dailyMedians(periodRows.rows) : []), [periodRows, tab]);
+  const hourly = useMemo(() => (tab === 'analyses' ? hourlyProfile(periodRows.rows) : []), [periodRows, tab]);
+  const rapids = useMemo(() => (tab === 'analyses' ? rapidChanges(periodRows.rows) : []), [periodRows, tab]);
 
   const onImport = useCallback(async (file: File): Promise<void> => {
     setDataMessage(null);
     try {
       const buffer = await file.arrayBuffer();
       const sha = await sha256Hex(buffer);
-      await saveArchive({
+      const archived = await saveArchive({
         sha256: sha, fileName: file.name, importedAt: Date.now(),
         size: file.size, base64: bufferToBase64(buffer),
       });
+      if (!archived) throw new Error('Archive source non enregistrée (stockage local indisponible ou plein) : import interrompu pour ne pas perdre l’original.');
       const report = await importFile(file);
       const next = [...imported, ...report.records];
       setImported(next);
-      await saveImportedRecords(next);
+      if (!await saveImportedRecords(next)) {
+        setDataMessage('Attention : relevés importés affichés mais NON enregistrés localement (stockage indisponible ou plein) — ils disparaîtront au redémarrage.');
+      }
       setArchives(await listArchives());
       setImportReport(report);
     } catch (error) {
@@ -129,7 +134,10 @@ export function App(): React.JSX.Element {
       if (restored.importedRecords.length > 0) {
         const next = [...imported, ...restored.importedRecords];
         setImported(next);
-        await saveImportedRecords(next);
+        if (!await saveImportedRecords(next)) {
+          setDataMessage('Attention : relevés restaurés affichés mais NON enregistrés localement (stockage indisponible ou plein).');
+          return;
+        }
       }
       const addedLines = restored.historyLines.length
         ? session.restoreHistoryLines(restored.historyLines, restored.historyHeader) : 0;
@@ -142,7 +150,7 @@ export function App(): React.JSX.Element {
 
   const copyDiagnostic = async (): Promise<void> => {
     try {
-      await navigator.clipboard.writeText(formatDiagnostic(snap));
+      await navigator.clipboard.writeText(formatDiagnostic(snap, new Date(), __APP_VERSION__));
       setCopied(true);
       setTimeout(() => setCopied(false), 2000);
     } catch { /* journal visible ci-dessous */ }
@@ -251,8 +259,12 @@ export function App(): React.JSX.Element {
       {tab === 'historique' && (
         <section aria-label="Historique">
           <p className="muted small">
-            Le téléchargement complet prend plusieurs minutes : garde la session
-            ouverte sans déconnecter, le polling est suspendu pendant le transfert.
+            Le téléchargement complet prend plusieurs minutes : <strong>garde
+            l’application au premier plan, écran allumé</strong> — en arrière-plan,
+            Android bride le transfert et crée des lacunes. Ne déconnecte pas ;
+            le polling est suspendu pendant le transfert. Le compteur annoncé
+            (824) est la taille du tampon VMI, pas forcément le nombre de lignes
+            occupées : la fin peut arriver par inactivité, lignes conservées.
           </p>
           <div className="actions">
             <button type="button" className="primary"
@@ -261,7 +273,7 @@ export function App(): React.JSX.Element {
               {history.status === 'downloading' ? 'Téléchargement en cours…' : 'Télécharger l’historique'}
             </button>
             {history.status === 'downloading' && (
-              <button type="button" onClick={() => session.cancelHistory()}>Annuler</button>
+              <button type="button" onClick={() => session.cancelHistory()}>Terminer et conserver les lignes reçues</button>
             )}
             <button type="button" disabled={storedRows.length === 0}
               onClick={() => download(
@@ -276,8 +288,10 @@ export function App(): React.JSX.Element {
           <p className="muted" aria-live="polite">
             {history.status === 'downloading'
               ? `${history.receivedRows}${history.announced !== null ? `/${history.announced}` : ''} lignes reçues`
+                + (history.announced ? ` (${Math.min(100, Math.round(history.receivedRows / history.announced * 100))} %)` : '')
                 + ` · ${history.fragments} fragments`
-                + (history.gaps > 0 ? ` · ${history.gaps} lacune(s)` : '')
+                + (history.gaps > 0 ? ` · ${history.gaps} incident(s) de réception` : '')
+                + ' · garde l’application au premier plan'
               : history.message ?? (storedRows.length > 0
                 ? `${storedRows.length} lignes BLE en local, de ${storedRows[storedRows.length - 1]?.date} à ${storedRows[0]?.date}.`
                 : 'Aucun historique téléchargé pour le moment.')}
@@ -290,7 +304,7 @@ export function App(): React.JSX.Element {
           </p>
           {daily.length > 0 && (
             <>
-              <h3>Chronologie par journée (médianes)</h3>
+              <h3>Chronologie par journée (médianes, période : {period === 'tout' ? 'tout' : period})</h3>
               <div className="table-wrap">
                 <table>
                   <thead>
@@ -475,7 +489,7 @@ export function App(): React.JSX.Element {
             </>
           )}
 
-          <h3>Rapports et exports</h3>
+          <h3>Rapports et exports (période : {period === 'tout' ? 'tout' : period}, réglable dans Analyses)</h3>
           <div className="actions">
             <button type="button" disabled={periodRows.rows.length === 0}
               onClick={() => download('vmi-analytique.csv', analyticCsv(periodRows.rows),
@@ -533,7 +547,9 @@ export function App(): React.JSX.Element {
             <button type="button" disabled={imported.length === 0} onClick={() => {
               if (window.confirm('Effacer les relevés importés ? Les archives sources sont conservées.')) {
                 setImported([]);
-                void saveImportedRecords([]);
+                void saveImportedRecords([]).then((ok) => {
+                  if (!ok) setDataMessage('Effacement non enregistré localement : les imports peuvent réapparaître au redémarrage.');
+                });
               }
             }}>
               Effacer les imports
@@ -550,7 +566,7 @@ export function App(): React.JSX.Element {
             </button>
           </div>
           <p className="muted small">
-            Verrou d’écran : {snap.wakeLockHeld ? 'tenu' : 'non tenu'}
+            Version : {__APP_VERSION__} · Verrou d’écran : {snap.wakeLockHeld ? 'tenu' : 'non tenu'}
             {snap.wakeLockSupported ? '' : ' (non supporté ici)'}.
             Relevés exploitables : {allRecords.eligible.length}.
           </p>

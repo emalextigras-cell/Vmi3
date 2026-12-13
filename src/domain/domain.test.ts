@@ -5,9 +5,9 @@ import {
   mergeRecords, parseNumber, parseVmiDate, recordFromLine, reconstructClock,
 } from './records';
 import { prepareRows } from './quality';
-import { analyzePeriods, estimateFanEnergy, fanPowerW } from './analysis';
-import { parseCsvText } from './import';
-import { analyticCsv, parseBackup } from './reports';
+import { analyzePeriods, estimateFanEnergy, fanPowerW, summarizeByMode, weeklyDiagnostic } from './analysis';
+import { assertXlsxBudget, parseCsvText } from './import';
+import { analyticCsv, makeBackup, parseBackup } from './reports';
 import type { VmiRecord } from './records';
 
 const SAMPLE = '13/12/2026 08:12:23;35;337;1;04;00;28;25;06,4;1;6.4.2;219;01;04;00;'
@@ -149,5 +149,26 @@ describe('import et rapports', () => {
     expect(restored.importedRecords).toHaveLength(1);
     expect(restored.importedRecords[0]!.salonTemp).toBe(19);
     expect(restored.origin).toContain('Vmi2');
+  });
+});
+
+describe('audit 2026-12-13 : zones aveugles', () => {
+  it('aller-retour sauvegarde v4 et sauvegarde corrompue rejetée', () => {
+    const backup = makeBackup([record({})], ['13/12/2026 08:00:00;1'], 'Date;Event;');
+    const restored = parseBackup(JSON.stringify(backup));
+    expect(restored.importedRecords).toHaveLength(1);
+    expect(restored.historyLines).toHaveLength(1);
+    expect(restored.origin).toContain('v4');
+    expect(() => parseBackup('{"schema":"autre"}')).toThrow(/non reconnue/);
+    expect(() => parseBackup('pas du json')).toThrow();
+  });
+  it('budget XLSX : fichier non-ZIP rejeté avant SheetJS', () => {
+    expect(() => assertXlsxBudget(new ArrayBuffer(10))).toThrow(/XLSX/);
+  });
+  it('diagnostic hebdomadaire et modes sur données vides et peuplées', () => {
+    expect(weeklyDiagnostic([]).statement.length).toBeGreaterThan(0);
+    const { rows } = prepareRows([record({}), record({ t: Date.UTC(2026, 11, 13, 9) })]);
+    expect(summarizeByMode(rows)).toHaveLength(1);
+    expect(summarizeByMode(rows)[0]!.count).toBe(2);
   });
 });

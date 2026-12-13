@@ -1,26 +1,32 @@
 # VMI3
 
-PWA **React + TypeScript strict** pour piloter une VMI Purevent en Web Bluetooth
-(Chrome Android). Réécriture organisée de Vmi2, centrée d’abord sur une liaison
-Bluetooth fiable. Vmi2 reste le repli.
+Application **React + TypeScript strict + Vite**, en version web (PWA GitHub
+Pages, Web Bluetooth) et **application Android native** (Capacitor, Bluetooth
+natif) pour une VMI Purevent. Réécriture organisée de Vmi2 (qui reste le
+repli, intact). Aucune commande manuelle de réglage pour l'instant :
+connexion, données en direct, mise à l'heure comme VMI+, historique,
+imports CSV/XLSX, analyses hygrométriques, graphiques, rapports, diagnostic.
 
 ## Architecture
 
-- `src/protocol/` — protocole VMI pur (UUID, CRC, trames, décodage), validé dans Vmi2, testé.
-- `src/ble/` — noyau BLE TypeScript pur, sans React : machine à états explicite,
-  événements typés (snapshots), verrou Web Locks inter-onglets fail-closed,
-  timeouts par étape, activation de notifications rejetée = mode dégradé
-  explicite, activation pendante = abandon + réessais bornés au même appareil
-  (la promesse pendante bloque la file GATT), déconnexion confirmée avec
-  `stopNotifications()`, aucune reconnexion automatique.
-- `src/domain/` — diagnostic structuré copiable.
-- `src/ui/` — interface React (affichage + intentions uniquement).
+- `src/protocol/` — protocole VMI pur (UUID, trames, checksum, historique
+  0x30), vérifié contre capture BTSnoop VMI+ et références publiques.
+- `src/ble/` — noyau BLE sans React : machine à états explicite, snapshots
+  typés, verrou inter-onglets (web), adaptateur natif Capacitor
+  (`native.ts`), wake lock, timeouts par étape, aucune reconnexion auto.
+- `src/domain/` — relevés, psychrométrie, qualité, analyses, import,
+  rapports/sauvegardes, stockage IndexedDB, diagnostic copiable.
+- `src/ui/` — interface React 5 onglets (Direct, Historique, Analyses,
+  Données, Diagnostic) et graphiques SVG sans dépendance.
+
+Stockage : historique BLE en localStorage, imports et archives sources
+originales (SHA-256) en IndexedDB. Sauvegarde v4, restauration Vmi2 v1-v3.
 
 ## Développement
 
 ```bash
 npm ci
-npm test        # Vitest : protocole + noyau BLE
+npm test        # Vitest (TZ Europe/Paris)
 npm run typecheck
 npm run build
 npm run dev
@@ -28,11 +34,19 @@ npm run dev
 
 ## Déploiement
 
-GitHub Actions : CI (typecheck + tests + build) et déploiement GitHub Pages
-sur `main`. Base relative : l’app fonctionne sous `/Vmi3/`.
+GitHub Actions sur `main` : CI (typecheck + tests + build), déploiement
+GitHub Pages (https://emalextigras-cell.github.io/Vmi3/) et construction
+de l'APK Android signé (signature fixe via secrets, artefact `Vmi3-apk`,
+mises à jour par-dessus sans perte de données). Voir
+`docs/workflow-apk-github-actions.md` et `docs/audit-complet-2026-12-13.md`.
 
-## État
+## Limites connues
 
-Première version : connexion/déconnexion, données en direct (état, pièce,
-sondes) via polling des registres 3/6/7, diagnostic copiable.
-Pas encore validée sur VMI physique. Historique, imports et analyses à migrer ensuite.
+- Web Bluetooth : sur certains téléphones (Pixel 9 Pro XL constaté), la
+  pile Android/Chrome coince après une session web ; l'APK natif contourne.
+- Transfert d'historique : garder l'app au premier plan ; le compteur
+  annoncé (824) est la taille du tampon, la fin peut arriver par
+  inactivité ou dès recouvrement des dates déjà connues.
+- Étiquettes de sondes supposées, seuils hygrométriques heuristiques,
+  énergie estimée (préchauffage exclu) : méthode et limites affichées
+  dans l'application.
