@@ -1,0 +1,153 @@
+import { describe, expect, it } from 'vitest';
+import { absoluteHumidity, dewPoint } from './psychrometry';
+import { median } from './statistics';
+import {
+  mergeRecords, parseNumber, parseVmiDate, recordFromLine, reconstructClock,
+} from './records';
+import { prepareRows } from './quality';
+import { analyzePeriods, estimateFanEnergy, fanPowerW } from './analysis';
+import { parseCsvText } from './import';
+import { analyticCsv, parseBackup } from './reports';
+import type { VmiRecord } from './records';
+
+const SAMPLE = '13/12/2026 08:12:23;35;337;1;04;00;28;25;06,4;1;6.4.2;219;01;04;00;'
+  + '4225;47;1268;99;11,3;0205;090;03;121;0112;1592;397;10,2;000;000;000;FU;FU;FU;000;00;000;'
+  + 'TEXT;INACTIF;9,2;9,3;100;07,18;9,2;100;07,13;OFF;OFF;OFF;;;;;;;;;;;;;OFF;;;;;;OFF;;;;;;'
+  + 'OFF;;;;;;OFF;;;;;;OFF;;;;;;OFF;;;;;;OFF;;;;;;OFF;;;;;;OFF;;;;;;ASSIS/01;042EF33A;018,4;053,0;0000;049;';
+
+function record(partial: Partial<VmiRecord>): VmiRecord {
+  return {
+    t: Date.UTC(2026, 11, 13, 8), rawDate: '13/12/2026 08:00:00', reconstructed: false,
+    event: 0, mode: 1, speedCode: 3, airflow: 121, rpm: 1592, pwm: 397, volume: 337,
+    durationDays: 219, filterIndexPct: 90, motorPressure: 11.3, outdoorTemp: 9.2,
+    probeTemp: 9.3, probeHumidity: 100, incomingTemp: 9.2, incomingHumidity: 100,
+    salonTemp: 18.4, salonHumidity: 53, source: 'ble', ...partial,
+  };
+}
+
+describe('psychrométrie', () => {
+  it('valeurs de référence 20 °C / 50 %', () => {
+    expect(absoluteHumidity(20, 50)).toBeCloseTo(8.62, 1);
+    expect(dewPoint(20, 50)).toBeCloseTo(9.26, 1);
+  });
+  it('gardes de domaine', () => {
+    expect(absoluteHumidity(20, 101)).toBeNull();
+    expect(absoluteHumidity(20, 0)).toBe(0);
+    expect(dewPoint(20, 0)).toBeNull();
+  });
+});
+
+describe('relevés', () => {
+  it('parse la ligne réelle d’Alexis aux bons indices', () => {
+    const r = recordFromLine(SAMPLE);
+    expect(r).not.toBeNull();
+    expect(r!.mode).toBe(1);
+    expect(r!.airflow).toBe(121);
+    expect(r!.rpm).toBe(1592);
+    expect(r!.salonTemp).toBeCloseTo(18.4);
+    expect(r!.salonHumidity).toBeCloseTo(53);
+    expect(r!.incomingTemp).toBeCloseTo(9.2);
+    expect(r!.durationDays).toBe(219);
+  });
+  it('sentinelles -> null, jamais 0', () => {
+    expect(parseNumber('OFF')).toBeNull();
+    expect(parseNumber('')).toBeNull();
+    expect(parseNumber('06,4')).toBeCloseTo(6.4);
+  });
+  it('date jour d’abord et heure inexistante DST rejetée', () => {
+    expect(parseVmiDate('13/12/2026 08:12:23')).not.toBeNull();
+    // 29/03/2026 02:30 n'existe pas en Europe/Paris (saut de printemps).
+    const paris = Intl.DateTimeFormat().resolvedOptions().timeZone;
+    if (paris === 'Europe/Paris') expect(parseVmiDate('29/03/2026 02:30:00')).toBeNull();
+  });
+  it('reconstruction d’horloge 2018 par compteur de jours', () => {
+    const anchor = record({ t: new Date(2026, 11, 13, 8).getTime(), durationDays: 219 });
+    const old = record({
+      t: new Date(2018, 4, 14, 8).getTime(), rawDate: '14/05/2018 08:00:00', durationDays: 200,
+    });
+    const [rebuilt] = reconstructClock([old, anchor]).filter((r) => r.reconstructed);
+    expect(rebuilt).toBeDefined();
+    expect(new Date(rebuilt!.t).getFullYear()).toBe(2026);
+    expect(rebuilt!.rawDate).toContain('2018');
+  });
+  it('doublons contradictoires exclus, identiques fusionnés', () => {
+    const a = record({});
+    const b = record({ salonTemp: null });
+    const c = record({ salonTemp: 25 });
+    const merged = mergeRecords([a, b]);
+    expect(merged.records).toHaveLength(1);
+    expect(merged.duplicates).toBe(1);
+    const conflict = mergeRecords([a, c]);
+    expect(conflict.records).toHaveLength(0);
+    expect(conflict.conflicts).toBe(1);
+  });
+});
+
+describe('qualité et analyses', () => {
+  it('placeholder suspect compté et exclu des paires', () => {
+    const placeholder = record({
+      salonTemp: 20, salonHumidity: 50, probeTemp: 20, probeHumidity: 50,
+      incomingTemp: 20, incomingHumidity: 50,
+    });
+    const { rows, quality } = prepareRows([placeholder]);
+    expect(quality.placeholders).toBe(1);
+    expect(rows[0]!.psychro.deltaHa).toBeNull();
+  });
+  it('période asséchante par interpolation, trou non extrapolé', () => {
+    const base = new Date(2026, 11, 1, 0).getTime();
+    const mk = (hours: number): VmiRecord => record({
+      t: base + hours * 3_600_000, incomingHumidity: 60,
+    });
+    const { rows } = prepareRows([mk(0), mk(1), mk(2), mk(10)]);
+    const period = analyzePeriods(rows);
+    expect(period.dryingMs).toBeGreaterThan(0);
+    expect(period.gapMs).toBeGreaterThan(0);
+    expect(period.medianDeltaHa).not.toBeNull();
+  });
+  it('énergie ventilateur bornée, sans extrapolation', () => {
+    expect(fanPowerW(10)).toBeNull();
+    expect(fanPowerW(400)).toBeNull();
+    expect(fanPowerW(100)).toBe(11);
+    const base = new Date(2026, 11, 1, 0).getTime();
+    const { rows } = prepareRows([
+      record({ t: base, airflow: 100 }),
+      record({ t: base + 3_600_000, airflow: 100 }),
+    ]);
+    const energy = estimateFanEnergy(rows);
+    expect(energy.kwh).toBeCloseTo(0.011, 3);
+  });
+  it('médiane robuste', () => {
+    expect(median([1, 100, 2])).toBe(2);
+    expect(median([])).toBeNull();
+  });
+});
+
+describe('import et rapports', () => {
+  it('import CSV avec en-tête VMI+', () => {
+    const header = 'Date;Event;Vol(m3);mode;Cons Res;Cons HydroR;Tcu;Cons TMax;TRMN (Deg);'
+      + 'Caisson;Version Soft;Duree fonc (j);Saison;Etat Systeme;Panne;Kmoteur;Jmoteur;Kreseau;'
+      + 'Jreseau;Pression Moteur;Etat filtre;Indice Encr (%);Vitesse;Debit;Cons Dp;Tachy (rpm);'
+      + 'PWM (1/1000);Offset Press;% fonct;% fonct;Dcint;NA;NA;NA;Position Volet Reel;'
+      + 'TConsBypass;Position Volet Voulue;Etat Algo;Type Bypass;Tempext;Temp;Hum rel (%);'
+      + 'Hum abs (%);Temp;Hum rel (%);Hum abs (%)';
+    const report = parseCsvText(`${header}\n${SAMPLE}\nligne-invalide`, 'export.csv');
+    expect(report.headerFound).toBe(true);
+    expect(report.imported).toBe(1);
+    expect(report.invalid).toBe(1);
+  });
+  it('CSV analytique avec provenance', () => {
+    const { rows } = prepareRows([record({})]);
+    const csv = analyticCsv(rows);
+    expect(csv).toContain('delta_hum_abs_g_m3');
+    expect(csv).toContain('13/12/2026 08:00:00');
+  });
+  it('lecture sauvegarde Vmi2', () => {
+    const restored = parseBackup(JSON.stringify({
+      version: 3,
+      history: [{ t: 1_700_000_000_000, st: 19, sh: 55, te: 5, he: 80, debit: 120 }],
+    }));
+    expect(restored.importedRecords).toHaveLength(1);
+    expect(restored.importedRecords[0]!.salonTemp).toBe(19);
+    expect(restored.origin).toContain('Vmi2');
+  });
+});

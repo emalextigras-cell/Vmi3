@@ -1,0 +1,283 @@
+/**
+ * Relevés normalisés VmiRecord : interprétation des 122 colonnes de
+ * l'historique VMI, partagée entre le flux BLE et l'import de fichiers.
+ *
+ * Mapping repris de Vmi2 (dataio.js) après audit :
+ * - indices de secours vérifiés sur l'export réel d'Alexis (13/12/2026) ;
+ * - P0 (40-42) = sortie résistances supposée, P1 (43-45) = entrée d'air
+ *   supposée, salon = assistant ASSIS Data1/Data2 (117/118) : étiquettes
+ *   supposées, affichées comme telles dans l'UI ;
+ * - sentinelles OFF/NA/vide -> null, jamais 0 ;
+ * - correction d'horloge prudente : les lignes datées avant 2020 (horloge
+ *   VMI fausse, constaté 2018) sont reconstruites depuis le compteur de
+ *   jours de fonctionnement ancré sur le relevé plausible le plus récent,
+ *   marquées `reconstructed`, date brute conservée.
+ */
+
+export interface VmiRecord {
+  /** Horodatage retenu (ms), reconstruit si `reconstructed`. */
+  t: number;
+  /** Date brute JJ/MM/AAAA hh:mm:ss telle que reçue. */
+  rawDate: string;
+  reconstructed: boolean;
+  event: number | null;
+  /** Code mode brut — ce n'est PAS la vitesse manuelle (audit Vmi2). */
+  mode: number | null;
+  speedCode: number | null;
+  airflow: number | null;
+  rpm: number | null;
+  pwm: number | null;
+  volume: number | null;
+  durationDays: number | null;
+  filterIndexPct: number | null;
+  motorPressure: number | null;
+  outdoorTemp: number | null;
+  /** P0, sortie résistances supposée. */
+  probeTemp: number | null;
+  probeHumidity: number | null;
+  /** P1, entrée d'air supposée. */
+  incomingTemp: number | null;
+  incomingHumidity: number | null;
+  /** Assistant salon supposé (ASSIS Data1/Data2). */
+  salonTemp: number | null;
+  salonHumidity: number | null;
+  source: 'ble' | 'import';
+}
+
+export const FALLBACK_COLUMN = {
+  date: 0, event: 1, volume: 2, mode: 3, consRes: 4, consHydroR: 5,
+  consTmax: 7, durationDays: 11, season: 12, systemState: 13, failure: 14,
+  motorPressure: 19, filterIndexPct: 21, speed: 22, airflow: 23,
+  rpm: 25, pwm: 26, outdoorTemp: 39, probeTemp: 40, probeHumidity: 41,
+  incomingTemp: 43, incomingHumidity: 44, salonTemp: 117, salonHumidity: 118,
+} as const;
+
+export type ColumnMapping = Record<keyof typeof FALLBACK_COLUMN, number>;
+
+const HEADER_ALIASES: Partial<Record<keyof typeof FALLBACK_COLUMN, string[]>> = {
+  date: ['date'], event: ['event', 'evenement'], volume: ['vol m3', 'volume m3'],
+  mode: ['mode'], consRes: ['cons res'], consHydroR: ['cons hydror'],
+  consTmax: ['cons tmax'], motorPressure: ['pression moteur'],
+  durationDays: ['duree fonc j', 'duree fonctionnement j'], season: ['saison'],
+  systemState: ['etat systeme'], failure: ['panne'],
+  filterIndexPct: ['indice encr %', 'indice encrassement %'],
+  speed: ['vitesse'], airflow: ['debit'], rpm: ['tachy rpm'],
+  pwm: ['pwm 1 1000', 'pwm'], outdoorTemp: ['tempext', 'temperature exterieure'],
+};
+
+export function normalizeHeader(value: unknown): string {
+  return String(value ?? '')
+    .normalize('NFD').replace(/[̀-ͯ]/g, '')
+    .toLowerCase().replace(/[^a-z0-9%]+/g, ' ').trim();
+}
+
+/** En-tête VMI+ cherché dans les 20 premières lignes, exige Date+Mode+Debit. */
+export function findHeaderRowIndex(rows: readonly (readonly unknown[])[], maxRows = 20): number {
+  const limit = Math.min(rows.length, Math.max(1, maxRows));
+  for (let i = 0; i < limit; i++) {
+    const headers = (rows[i] ?? []).map(normalizeHeader);
+    if (headers.includes('date') && headers.includes('mode') && headers.includes('debit')) return i;
+  }
+  return -1;
+}
+
+export function columnMapping(
+  headerRow: readonly unknown[] | null,
+  groupRow: readonly unknown[] | null,
+): ColumnMapping {
+  const mapping: ColumnMapping = { ...FALLBACK_COLUMN };
+  const groups = (groupRow ?? []).map(normalizeHeader);
+  const p0 = groups.indexOf('p0 sortieresitance');
+  const p1 = groups.indexOf('p1 entreeair');
+  const asst = groups.indexOf('asst');
+  if (p0 >= 0) { mapping.probeTemp = p0; mapping.probeHumidity = p0 + 1; }
+  if (p1 >= 0) { mapping.incomingTemp = p1; mapping.incomingHumidity = p1 + 1; }
+  if (asst >= 0) { mapping.salonTemp = asst + 2; mapping.salonHumidity = asst + 3; }
+  const headers = (headerRow ?? []).map(normalizeHeader);
+  for (const [key, aliases] of Object.entries(HEADER_ALIASES)) {
+    const index = headers.findIndex((h) => (aliases ?? []).includes(h));
+    if (index >= 0) mapping[key as keyof ColumnMapping] = index;
+  }
+  return mapping;
+}
+
+const SENTINELS = new Set(['', 'off', 'na', 'n/a', 'fu', 'text', 'inactif', '-']);
+
+/** Nombre strict : virgule décimale acceptée, sentinelles -> null. */
+export function parseNumber(value: unknown): number | null {
+  if (typeof value === 'number') return Number.isFinite(value) ? value : null;
+  const text = String(value ?? '').trim();
+  if (SENTINELS.has(text.toLowerCase())) return null;
+  if (!/^[+-]?(\d+([.,]\d*)?|[.,]\d+)([eE][+-]?\d+)?$/.test(text)) return null;
+  const parsed = Number(text.replace(',', '.'));
+  return Number.isFinite(parsed) ? parsed : null;
+}
+
+/** Candidats d'instant pour une heure civile locale (0 = inexistante DST,
+ * 2 = répétée). Porté de Vmi2. */
+export function localDateTimeCandidates(
+  year: number, month: number, day: number, hour: number, minute: number, second: number,
+): number[] {
+  if (![year, month, day, hour, minute, second].every(Number.isInteger)
+    || month < 1 || month > 12 || day < 1 || day > 31
+    || hour < 0 || hour > 23 || minute < 0 || minute > 59 || second < 0 || second > 59) return [];
+  const wall = new Date(0);
+  wall.setUTCFullYear(year, month - 1, day);
+  wall.setUTCHours(hour, minute, second, 0);
+  const wallUtc = wall.getTime();
+  if (wall.getUTCFullYear() !== year || wall.getUTCMonth() !== month - 1
+    || wall.getUTCDate() !== day) return [];
+  const candidates = new Set<number>();
+  for (const offsetGuess of [-14, -2, 0, 2, 14]) {
+    const probe = new Date(wallUtc + offsetGuess * 3_600_000);
+    const offset = -probe.getTimezoneOffset() * 60_000;
+    const candidate = wallUtc - offset;
+    const check = new Date(candidate);
+    if (check.getFullYear() === year && check.getMonth() === month - 1
+      && check.getDate() === day && check.getHours() === hour
+      && check.getMinutes() === minute && check.getSeconds() === second) {
+      candidates.add(candidate);
+    }
+  }
+  return [...candidates].sort((a, b) => a - b);
+}
+
+export interface ParsedDate {
+  t: number;
+  /** Heure civile répétée (DST automne) : instant ambigu. */
+  ambiguous: boolean;
+}
+
+/** Date texte VMI. `dayFirst` : CSV/BLE = jour d'abord ; tableur = mois
+ * d'abord (hypothèse Vmi2 sur l'export VMI+, signalée à l'import). */
+export function parseVmiDate(value: unknown, dayFirst = true): ParsedDate | null {
+  const text = String(value ?? '').trim();
+  const match = text.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})(?:[ T](\d{1,2}):(\d{2})(?::(\d{2}))?)?$/);
+  if (!match) {
+    const iso = text.match(/^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2})(?::(\d{2}))?$/);
+    if (!iso) return null;
+    const candidates = localDateTimeCandidates(
+      Number(iso[1]), Number(iso[2]), Number(iso[3]),
+      Number(iso[4]), Number(iso[5]), Number(iso[6] ?? 0));
+    return candidates.length ? { t: candidates[0]!, ambiguous: candidates.length > 1 } : null;
+  }
+  const first = Number(match[1]);
+  const second = Number(match[2]);
+  const day = dayFirst ? first : second;
+  const month = dayFirst ? second : first;
+  const candidates = localDateTimeCandidates(
+    Number(match[3]), month, day,
+    Number(match[4] ?? 0), Number(match[5] ?? 0), Number(match[6] ?? 0));
+  return candidates.length ? { t: candidates[0]!, ambiguous: candidates.length > 1 } : null;
+}
+
+export function recordFromCells(
+  cells: readonly unknown[],
+  mapping: ColumnMapping,
+  source: 'ble' | 'import',
+  dayFirst = true,
+): VmiRecord | null {
+  const rawDate = String(cells[mapping.date] ?? '').trim();
+  const parsed = parseVmiDate(cells[mapping.date], dayFirst);
+  if (!parsed) return null;
+  const num = (key: keyof ColumnMapping): number | null => parseNumber(cells[mapping[key]]);
+  const record: VmiRecord = {
+    t: parsed.t, rawDate, reconstructed: false,
+    event: num('event'), mode: num('mode'), speedCode: num('speed'),
+    airflow: num('airflow'), rpm: num('rpm'), pwm: num('pwm'),
+    volume: num('volume'), durationDays: num('durationDays'),
+    filterIndexPct: num('filterIndexPct'), motorPressure: num('motorPressure'),
+    outdoorTemp: num('outdoorTemp'),
+    probeTemp: num('probeTemp'), probeHumidity: num('probeHumidity'),
+    incomingTemp: num('incomingTemp'), incomingHumidity: num('incomingHumidity'),
+    salonTemp: num('salonTemp'), salonHumidity: num('salonHumidity'),
+    source,
+  };
+  const hasMeasure = [record.airflow, record.rpm, record.salonTemp, record.incomingTemp,
+    record.probeTemp, record.outdoorTemp].some((v) => v !== null);
+  return hasMeasure ? record : null;
+}
+
+export function recordFromLine(line: string, source: 'ble' | 'import' = 'ble'): VmiRecord | null {
+  return recordFromCells(line.split(';'), { ...FALLBACK_COLUMN }, source, true);
+}
+
+const PLAUSIBLE_MIN = Date.UTC(2020, 0, 1);
+
+/**
+ * Reconstruction prudente des dates d'horloge fausse (< 2020) via le
+ * compteur de jours de fonctionnement, ancré sur le relevé plausible le
+ * plus récent porteur d'un compteur. Sans ancre, la date brute est gardée
+ * et le relevé sera inéligible aux analyses.
+ */
+export function reconstructClock(records: VmiRecord[], now = Date.now()): VmiRecord[] {
+  const anchor = records
+    .filter((r) => r.t >= PLAUSIBLE_MIN && r.t <= now + 2 * 86_400_000 && r.durationDays !== null)
+    .sort((a, b) => b.t - a.t)[0];
+  if (!anchor) return records;
+  return records.map((r) => {
+    if (r.t >= PLAUSIBLE_MIN || r.durationDays === null || anchor.durationDays === null) return r;
+    const dayOffset = anchor.durationDays - r.durationDays;
+    if (dayOffset < 0) return r;
+    const anchorDate = new Date(anchor.t);
+    const raw = new Date(r.t);
+    const rebuilt = new Date(
+      anchorDate.getFullYear(), anchorDate.getMonth(), anchorDate.getDate() - dayOffset,
+      raw.getHours(), raw.getMinutes(), raw.getSeconds());
+    return { ...r, t: rebuilt.getTime(), reconstructed: true };
+  });
+}
+
+/** Éligible aux analyses : date plausible, pas dans le futur lointain. */
+export function isEligible(record: VmiRecord, now = Date.now()): boolean {
+  return record.t >= PLAUSIBLE_MIN && record.t <= now + 2 * 86_400_000;
+}
+
+export interface MergeResult {
+  records: VmiRecord[];
+  /** Groupes de même horodatage aux valeurs contradictoires, exclus. */
+  conflicts: number;
+  duplicates: number;
+}
+
+const COMPARE_FIELDS: (keyof VmiRecord)[] = [
+  'mode', 'airflow', 'rpm', 'salonTemp', 'salonHumidity',
+  'incomingTemp', 'incomingHumidity', 'probeTemp', 'probeHumidity',
+];
+
+/**
+ * Fusion par horodatage : doublons identiques fusionnés champ à champ,
+ * groupes contradictoires exclus en bloc (jamais de choix arbitraire).
+ */
+export function mergeRecords(all: VmiRecord[]): MergeResult {
+  const byTime = new Map<number, VmiRecord[]>();
+  for (const record of all) {
+    const group = byTime.get(record.t) ?? [];
+    group.push(record);
+    byTime.set(record.t, group);
+  }
+  const records: VmiRecord[] = [];
+  let conflicts = 0;
+  let duplicates = 0;
+  for (const group of byTime.values()) {
+    if (group.length === 1) { records.push(group[0]!); continue; }
+    const contradictory = COMPARE_FIELDS.some((field) => {
+      const values = new Set(group.map((r) => r[field]).filter((v) => v !== null));
+      return values.size > 1;
+    });
+    if (contradictory) { conflicts++; continue; }
+    duplicates += group.length - 1;
+    const merged = { ...group[0]! };
+    for (const record of group.slice(1)) {
+      for (const key of Object.keys(merged) as (keyof VmiRecord)[]) {
+        if (merged[key] === null && record[key] !== null) {
+          (merged as Record<string, unknown>)[key] = record[key];
+        }
+      }
+      merged.reconstructed = merged.reconstructed && record.reconstructed;
+    }
+    records.push(merged);
+  }
+  records.sort((a, b) => a.t - b.t);
+  return { records, conflicts, duplicates };
+}

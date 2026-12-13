@@ -1,0 +1,271 @@
+/**
+ * Analyses hygrométrique, temporelle, fonctionnement, énergie, hebdomadaire.
+ * Reprises de Vmi2 après audit (voir docs/inventaire-ecart-vmi2-vmi3.md) :
+ * - interpolation ΔHA bornée à 2 h, trous jamais extrapolés ;
+ * - médiane des médianes journalières, jours communs pour comparer ;
+ * - seuil ΔHA ±1 g/m³ de l'ordre de l'incertitude des sondes : verdicts en
+ *   « potentiel », incertitude affichée ;
+ * - regroupement par « mode brut », jamais « vitesse manuelle » ;
+ * - énergie = estimation étiquetée, préchauffage exclu, jamais un total.
+ */
+import type { PreparedRow } from './quality';
+import { median, medianOfNullable } from './statistics';
+
+export const DELTA_HA_THRESHOLD = 1; // g/m³, heuristique ~ incertitude sondes
+const MAX_GAP_MS = 2 * 3_600_000;
+
+export interface PeriodAnalysis {
+  dryingMs: number;
+  humidifyingMs: number;
+  neutralMs: number;
+  gapMs: number;
+  observedMs: number;
+  medianDeltaHa: number | null;
+  medianSalonRh: number | null;
+  medianSalonTemp: number | null;
+  medianIncomingTemp: number | null;
+  medianDewOut: number | null;
+  pairs: number;
+  days: number;
+  coverage: 'faible' | 'modérée' | 'élevée';
+  verdict: string;
+}
+
+/** Durées par régime via interpolation linéaire de ΔHA entre relevés. */
+export function analyzePeriods(rows: PreparedRow[]): PeriodAnalysis {
+  const usable = rows.filter((r) => r.psychro.deltaHa !== null);
+  let drying = 0;
+  let humidifying = 0;
+  let neutral = 0;
+  let gap = 0;
+  for (let i = 1; i < usable.length; i++) {
+    const a = usable[i - 1]!;
+    const b = usable[i]!;
+    const dt = b.record.t - a.record.t;
+    if (dt <= 0) continue;
+    if (dt > MAX_GAP_MS) { gap += dt; continue; }
+    const va = a.psychro.deltaHa!;
+    const vb = b.psychro.deltaHa!;
+    // Découpe du segment aux seuils ±1.
+    const cuts = [0, 1];
+    for (const threshold of [DELTA_HA_THRESHOLD, -DELTA_HA_THRESHOLD]) {
+      if (va !== vb) {
+        const f = (threshold - va) / (vb - va);
+        if (f > 0 && f < 1) cuts.push(f);
+      }
+    }
+    cuts.sort((x, y) => x - y);
+    for (let c = 1; c < cuts.length; c++) {
+      const mid = va + (vb - va) * ((cuts[c - 1]! + cuts[c]!) / 2);
+      const span = dt * (cuts[c]! - cuts[c - 1]!);
+      if (mid > DELTA_HA_THRESHOLD) drying += span;
+      else if (mid < -DELTA_HA_THRESHOLD) humidifying += span;
+      else neutral += span;
+    }
+  }
+  const observed = drying + humidifying + neutral;
+  const days = new Set(usable.map((r) => dayKey(r.record.t))).size;
+  const medianDeltaHa = medianOfNullable(usable.map((r) => r.psychro.deltaHa));
+  const coverageRatio = observed + gap > 0 ? observed / (observed + gap) : 0;
+  const coverage: PeriodAnalysis['coverage'] =
+    usable.length >= 60 && days >= 5 && coverageRatio >= 0.5 ? 'élevée'
+      : usable.length >= 24 && days >= 2 ? 'modérée' : 'faible';
+  let verdict = 'Données insuffisantes pour conclure (couverture faible).';
+  if (coverage !== 'faible' && medianDeltaHa !== null && observed > 0) {
+    const dryingShare = drying / observed;
+    const humidifyingShare = humidifying / observed;
+    if (medianDeltaHa > DELTA_HA_THRESHOLD && dryingShare >= 0.6) {
+      verdict = 'Potentiel d’assèchement : l’air entrant est le plus souvent plus sec que l’air intérieur.';
+    } else if (medianDeltaHa < -DELTA_HA_THRESHOLD && humidifyingShare >= 0.6) {
+      verdict = 'Potentiel d’humidification : l’air entrant est le plus souvent plus humide que l’air intérieur.';
+    } else {
+      verdict = 'Régime mixte ou neutre : pas de dominance nette sur la période.';
+    }
+  }
+  return {
+    dryingMs: drying, humidifyingMs: humidifying, neutralMs: neutral, gapMs: gap,
+    observedMs: observed, medianDeltaHa,
+    medianSalonRh: medianOfNullable(rows.map((r) => r.record.salonHumidity)),
+    medianSalonTemp: medianOfNullable(rows.map((r) => r.record.salonTemp)),
+    medianIncomingTemp: medianOfNullable(rows.map((r) => r.record.incomingTemp)),
+    medianDewOut: medianOfNullable(rows.map((r) => r.psychro.dewOut)),
+    pairs: usable.length, days, coverage, verdict,
+  };
+}
+
+export function dayKey(t: number): string {
+  const d = new Date(t);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
+
+export interface DailyMedian {
+  day: string;
+  count: number;
+  salonRh: number | null;
+  salonTemp: number | null;
+  deltaHa: number | null;
+  haIn: number | null;
+  haOut: number | null;
+}
+
+export function dailyMedians(rows: PreparedRow[]): DailyMedian[] {
+  const byDay = new Map<string, PreparedRow[]>();
+  for (const row of rows) {
+    const key = dayKey(row.record.t);
+    const group = byDay.get(key) ?? [];
+    group.push(row);
+    byDay.set(key, group);
+  }
+  return [...byDay.entries()].sort(([a], [b]) => a.localeCompare(b)).map(([day, group]) => ({
+    day,
+    count: group.length,
+    salonRh: medianOfNullable(group.map((r) => r.record.salonHumidity)),
+    salonTemp: medianOfNullable(group.map((r) => r.record.salonTemp)),
+    deltaHa: medianOfNullable(group.map((r) => r.psychro.deltaHa)),
+    haIn: medianOfNullable(group.map((r) => r.psychro.haIn)),
+    haOut: medianOfNullable(group.map((r) => r.psychro.haOut)),
+  }));
+}
+
+export interface HourlyProfile {
+  hour: number;
+  count: number;
+  deltaHa: number | null;
+  salonRh: number | null;
+}
+
+export function hourlyProfile(rows: PreparedRow[]): HourlyProfile[] {
+  return Array.from({ length: 24 }, (_, hour) => {
+    const group = rows.filter((r) => new Date(r.record.t).getHours() === hour);
+    return {
+      hour,
+      count: group.length,
+      deltaHa: medianOfNullable(group.map((r) => r.psychro.deltaHa)),
+      salonRh: medianOfNullable(group.map((r) => r.record.salonHumidity)),
+    };
+  });
+}
+
+export interface RapidChange {
+  t: number;
+  deltaHaPerHour: number;
+}
+
+/** Changements rapides normalisés en taux horaire, critère HA prioritaire
+ * (correction de Vmi2 : un saut de HR peut venir de la température). */
+export function rapidChanges(rows: PreparedRow[], thresholdPerHour = 3): RapidChange[] {
+  const usable = rows.filter((r) => r.psychro.haIn !== null);
+  const changes: RapidChange[] = [];
+  for (let i = 1; i < usable.length; i++) {
+    const a = usable[i - 1]!;
+    const b = usable[i]!;
+    const hours = (b.record.t - a.record.t) / 3_600_000;
+    if (hours <= 0 || hours > 2) continue;
+    const rate = (b.psychro.haIn! - a.psychro.haIn!) / hours;
+    if (Math.abs(rate) >= thresholdPerHour) changes.push({ t: b.record.t, deltaHaPerHour: rate });
+  }
+  return changes;
+}
+
+export interface ModeSummary {
+  mode: number;
+  count: number;
+  medianAirflow: number | null;
+  medianRpm: number | null;
+  medianSalonRh: number | null;
+  medianDeltaHa: number | null;
+  dryingShare: number | null;
+}
+
+/** Regroupement par mode brut (pas la vitesse manuelle). Observationnel :
+ * météo et occupation non neutralisées. */
+export function summarizeByMode(rows: PreparedRow[]): ModeSummary[] {
+  const byMode = new Map<number, PreparedRow[]>();
+  for (const row of rows) {
+    if (row.record.mode === null) continue;
+    const group = byMode.get(row.record.mode) ?? [];
+    group.push(row);
+    byMode.set(row.record.mode, group);
+  }
+  return [...byMode.entries()].sort(([a], [b]) => a - b).map(([mode, group]) => {
+    const deltas = group.map((r) => r.psychro.deltaHa).filter((v): v is number => v !== null);
+    return {
+      mode,
+      count: group.length,
+      medianAirflow: medianOfNullable(group.map((r) => r.record.airflow)),
+      medianRpm: medianOfNullable(group.map((r) => r.record.rpm)),
+      medianSalonRh: medianOfNullable(group.map((r) => r.record.salonHumidity)),
+      medianDeltaHa: median(deltas),
+      dryingShare: deltas.length
+        ? deltas.filter((v) => v > DELTA_HA_THRESHOLD).length / deltas.length : null,
+    };
+  });
+}
+
+/** Points constructeur débit -> puissance ventilateur (Vmi2, TÜV).
+ * Estimation seulement : pression d'installation inconnue, préchauffage
+ * exclu, incohérence 99 W vs 169 W max moteur non résolue. */
+const FAN_POINTS: [number, number][] = [[50, 4], [100, 11], [150, 24], [250, 55], [350, 99]];
+
+export function fanPowerW(airflow: number): number | null {
+  if (!Number.isFinite(airflow) || airflow < 50 || airflow > 350) return null;
+  for (let i = 1; i < FAN_POINTS.length; i++) {
+    const [x1, y1] = FAN_POINTS[i - 1]!;
+    const [x2, y2] = FAN_POINTS[i]!;
+    if (airflow <= x2) return y1 + ((y2 - y1) * (airflow - x1)) / (x2 - x1);
+  }
+  return null;
+}
+
+export interface EnergyEstimate {
+  kwh: number;
+  integratedHours: number;
+  excludedIntervals: number;
+}
+
+/** Intégration trapézoïdale, intervalles ≤ 2 h, sans extrapolation. */
+export function estimateFanEnergy(rows: PreparedRow[]): EnergyEstimate {
+  const usable = rows.filter((r) => r.record.airflow !== null);
+  let wh = 0;
+  let hours = 0;
+  let excluded = 0;
+  for (let i = 1; i < usable.length; i++) {
+    const a = usable[i - 1]!;
+    const b = usable[i]!;
+    const dtHours = (b.record.t - a.record.t) / 3_600_000;
+    const pa = fanPowerW(a.record.airflow!);
+    const pb = fanPowerW(b.record.airflow!);
+    if (dtHours <= 0 || dtHours > 2 || pa === null || pb === null) { excluded++; continue; }
+    wh += ((pa + pb) / 2) * dtHours;
+    hours += dtHours;
+  }
+  return { kwh: wh / 1000, integratedHours: hours, excludedIntervals: excluded };
+}
+
+export interface WeeklyDiagnostic {
+  current: DailyMedian[];
+  previous: DailyMedian[];
+  deltaHaChange: number | null;
+  statement: string;
+}
+
+/** Deux fenêtres de 7 jours ancrées sur le dernier relevé, médiane des
+ * médianes journalières (jours ≥ 3 relevés). */
+export function weeklyDiagnostic(rows: PreparedRow[]): WeeklyDiagnostic {
+  const daily = dailyMedians(rows).filter((d) => d.count >= 3 && d.deltaHa !== null);
+  const current = daily.slice(-7);
+  const previous = daily.slice(-14, -7);
+  const currentMedian = medianOfNullable(current.map((d) => d.deltaHa));
+  const previousMedian = medianOfNullable(previous.map((d) => d.deltaHa));
+  const change = currentMedian !== null && previousMedian !== null
+    ? currentMedian - previousMedian : null;
+  let statement = 'Pas assez de jours exploitables pour comparer les deux semaines.';
+  if (change !== null && current.length >= 3 && previous.length >= 3) {
+    statement = Math.abs(change) < 0.8
+      ? 'ΔHA médian stable d’une semaine à l’autre (écart < 0,8 g/m³, de l’ordre de l’incertitude des sondes).'
+      : change > 0
+        ? 'ΔHA médian en hausse : l’air entrant a été relativement plus sec cette semaine. Constat descriptif, pas causal.'
+        : 'ΔHA médian en baisse : l’air entrant a été relativement plus humide cette semaine. Constat descriptif, pas causal.';
+  }
+  return { current, previous, deltaHaChange: change, statement };
+}
