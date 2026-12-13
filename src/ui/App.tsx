@@ -14,7 +14,7 @@ import {
   rapidChanges, summarizeByMode, weeklyDiagnostic,
 } from '../domain/analysis';
 import { psychroPair } from '../domain/psychrometry';
-import { importFile, sha256Hex, type ImportReport } from '../domain/import';
+import { IMPORT_LIMITS, importFile, sha256Hex, type ImportReport } from '../domain/import';
 import {
   base64ToBuffer, bufferToBase64, getArchive, listArchives,
   loadImportedRecords, saveArchive, saveImportedRecords, type SourceArchive,
@@ -22,8 +22,11 @@ import {
 import { aiDiagnostic, analyticCsv, makeBackup, parseBackup, textReport } from '../domain/reports';
 import { TimeChart } from './Charts';
 
-const BUSY = new Set(['acquiring-lock', 'selecting', 'connecting', 'discovering',
-  'enabling-notifications', 'retrying', 'disconnecting']);
+const BUSY: Record<SessionSnapshot['status'], boolean> = {
+  idle: false, 'acquiring-lock': true, selecting: true, connecting: true,
+  discovering: true, 'enabling-notifications': true, connected: false,
+  degraded: false, retrying: true, disconnecting: true, error: false,
+};
 const TABS = [
   { id: 'direct', label: 'Direct' },
   { id: 'historique', label: 'Historique' },
@@ -73,7 +76,7 @@ export function App(): React.JSX.Element {
   }, []);
 
   const connected = snap.status === 'connected' || snap.status === 'degraded';
-  const busy = BUSY.has(snap.status);
+  const busy = BUSY[snap.status];
   const history = snap.history;
   const storedRows = history.store.rows;
 
@@ -108,6 +111,12 @@ export function App(): React.JSX.Element {
   const onImport = useCallback(async (file: File): Promise<void> => {
     setDataMessage(null);
     try {
+      // Valider avant archivage : ne pas charger/archiver un fichier refusé.
+      const isCsv = /\.csv$/i.test(file.name);
+      const isXlsx = /\.xlsx$/i.test(file.name);
+      if (!isCsv && !isXlsx) throw new Error('Format non pris en charge : CSV ou XLSX VMI+ uniquement.');
+      if (isCsv && file.size > IMPORT_LIMITS.csvBytes) throw new Error('CSV refusé : plus de 5 Mio.');
+      if (isXlsx && file.size > IMPORT_LIMITS.xlsxBytes) throw new Error('XLSX refusé : plus de 10 Mio.');
       const buffer = await file.arrayBuffer();
       const sha = await sha256Hex(buffer);
       const archived = await saveArchive({

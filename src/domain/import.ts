@@ -26,6 +26,7 @@ export const IMPORT_LIMITS = {
   xlsxBytes: 10 * 1024 * 1024,
   zipEntries: 10_000,
   zipUncompressedBytes: 50 * 1024 * 1024,
+  maxRows: 100_000,
 } as const;
 
 export async function sha256Hex(data: ArrayBuffer): Promise<string> {
@@ -85,6 +86,9 @@ function rowsToReport(
     headerFound ? rows[headerIndex]! : null,
     headerFound && headerIndex >= 1 ? rows[headerIndex - 1]! : null);
   const dataRows = headerFound ? rows.slice(headerIndex + 1) : rows;
+  if (dataRows.length > IMPORT_LIMITS.maxRows) {
+    throw new Error(`Import refusé : ${dataRows.length} lignes (limite ${IMPORT_LIMITS.maxRows}).`);
+  }
   const records: VmiRecord[] = [];
   let invalid = 0;
   for (const cells of dataRows) {
@@ -122,7 +126,7 @@ function loadSheetJs(): Promise<SheetJs> {
         if (xlsx) resolve(xlsx);
         else reject(new Error('SheetJS chargé mais introuvable.'));
       };
-      script.onerror = () => reject(new Error('Échec du chargement de SheetJS.'));
+      script.onerror = () => { sheetJsPromise = null; reject(new Error('Échec du chargement de SheetJS.')); };
       document.head.appendChild(script);
     });
   }

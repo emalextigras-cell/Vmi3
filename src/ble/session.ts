@@ -852,9 +852,14 @@ export class VmiBleSession {
   private async writeAndWait(register: number, value: number, kind: string): Promise<boolean> {
     const char = this.commandChar;
     if (!char) return false;
+    let waiterRef: ((n: VmiNotification) => void) | null = null;
     const response = new Promise<boolean>((resolve) => {
-      const timer = setTimeout(() => { this.waiters.delete(kind); resolve(false); }, this.timeouts.responseMs);
-      this.waiters.set(kind, () => { clearTimeout(timer); resolve(true); });
+      const timer = setTimeout(() => {
+        if (waiterRef && this.waiters.get(kind) === waiterRef) this.waiters.delete(kind);
+        resolve(false);
+      }, this.timeouts.responseMs);
+      waiterRef = () => { clearTimeout(timer); resolve(true); };
+      this.waiters.set(kind, waiterRef);
     });
     try {
       const frame = commandFrame(register, value);
@@ -864,7 +869,7 @@ export class VmiBleSession {
       if (!write) throw new Error('Caractéristique commande non inscriptible.');
       await withTimeout(write(frame), this.timeouts.writeMs, 'gatt.write');
     } catch (e) {
-      this.waiters.delete(kind);
+      if (waiterRef && this.waiters.get(kind) === waiterRef) this.waiters.delete(kind);
       this.log('gatt.write', `échec registre ${register} : ${errorMessage(e)}`, { errorName: errorName(e) });
       return false;
     }
@@ -878,9 +883,14 @@ export class VmiBleSession {
   ): Promise<VmiNotification | null> {
     const char = this.commandChar;
     if (!char) return null;
+    let waiterRef: ((n: VmiNotification) => void) | null = null;
     const response = new Promise<VmiNotification | null>((resolve) => {
-      const timer = setTimeout(() => { this.waiters.delete(kind); resolve(null); }, ms);
-      this.waiters.set(kind, (n) => { clearTimeout(timer); resolve(n); });
+      const timer = setTimeout(() => {
+        if (waiterRef && this.waiters.get(kind) === waiterRef) this.waiters.delete(kind);
+        resolve(null);
+      }, ms);
+      waiterRef = (n) => { clearTimeout(timer); resolve(n); };
+      this.waiters.set(kind, waiterRef);
     });
     try {
       const write = char.writeValueWithResponse?.bind(char)
@@ -889,7 +899,7 @@ export class VmiBleSession {
       if (!write) throw new Error('Caractéristique commande non inscriptible.');
       await withTimeout(write(frame), this.timeouts.writeMs, 'gatt.write');
     } catch (e) {
-      this.waiters.delete(kind);
+      if (waiterRef && this.waiters.get(kind) === waiterRef) this.waiters.delete(kind);
       this.log('gatt.write', `échec : ${errorMessage(e)}`, { errorName: errorName(e) });
       return null;
     }
@@ -1118,7 +1128,9 @@ export class VmiBleSession {
         + `${this.history.announced !== null ? `/${this.history.announced}` : ''} lignes`);
     }
     this.armHistoryInactivity();
-    this.emit();
+    // Émission coalescée : ~14 fragments/s ne doivent pas re-rendre
+    // toute l'UI à chaque fragment (audit performance 13/12/2026).
+    if (stats.fragmentsAccepted % 25 === 0) this.emit();
   }
 
   private onHistoryInvalid(reason: string): void {

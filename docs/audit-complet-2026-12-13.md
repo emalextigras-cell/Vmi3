@@ -196,3 +196,22 @@ réutilisé, lignes écartées comptées), échec rapide explicite si aucune
 ligne assemblée après 30 s de flood, reprise du polling différée de 3 s
 après transfert (fragments résiduels → « pas de réponse state »).
 Test de régression avec flood résiduel simulé et en-tête manqué.
+
+## Addendum — volets architecture/performance détaillés
+
+Correctifs bornés supplémentaires livrés : émission historique coalescée
+(1 rendu/25 fragments au lieu de 14/s), waiters à identité (plus de
+suppression croisée), validation taille/format avant archivage, plafond
+100 000 lignes importées, archives listées par curseur sans charger tous
+les base64, validation des relevés restaurés/chargés + ErrorBoundary,
+connexion/déconnexion natives sérialisées avec génération anti-liaison
+fantôme, localisation grossière fusionnée retirée du manifest,
+`allowBackup=false`, keystore ignoré par git, `decodeHistoryFrame`
+dédupliqué sur le décodeur unique, `BUSY` exhaustif vérifié par le
+compilateur, échec SheetJS non mis en cache définitivement.
+
+Constats restants proposés : cycle de couches domain↔ble (casser par le
+haut), registre de capteurs (non recommandé avant besoin réel), canal de
+commande sérialisé à construire avant toute commande manuelle, snapshot
+historique exposant le store vivant, métadonnées d'archives en store
+dédié, validation CSV quotée.
