@@ -21,6 +21,7 @@ import {
   saveImportedRecords, type SourceArchive,
 } from '../domain/storage';
 import { parseBackup } from '../domain/reports';
+import { dedupeRecords } from '../domain/records';
 import type { PeriodId } from './common';
 import {
   periodLabel, presetPeriod, recordsTimeRange, selectPeriodRecords,
@@ -178,7 +179,7 @@ export function App(): React.JSX.Element {
       });
       if (!archived) throw new Error('Archive source non enregistrée (stockage local indisponible ou plein) : import interrompu pour ne pas perdre l’original.');
       const report = await importFile(file);
-      const next = [...imported, ...report.records];
+      const next = dedupeRecords([...imported, ...report.records]).records;
       setImported(next);
       if (!await saveImportedRecords(next)) {
         setDataMessage('Attention : relevés importés affichés mais NON enregistrés localement (stockage indisponible ou plein) — ils disparaîtront au redémarrage.');
@@ -195,18 +196,29 @@ export function App(): React.JSX.Element {
   const onRestore = useCallback(async (file: File): Promise<void> => {
     try {
       const restored = parseBackup(await file.text());
+      let archivesRestored = 0;
+      for (const archive of restored.sourceArchives) {
+        if (await saveArchive(archive)) archivesRestored++;
+      }
+      if (archivesRestored > 0) setArchives(await listArchives());
       if (restored.importedRecords.length > 0) {
-        const next = [...imported, ...restored.importedRecords];
+        const next = dedupeRecords(
+          [...imported, ...restored.importedRecords]).records;
         setImported(next);
         if (!await saveImportedRecords(next)) {
           setDataMessage('Attention : relevés restaurés affichés mais NON enregistrés localement (stockage indisponible ou plein).');
           return;
         }
       }
-      const addedLines = restored.historyLines.length
-        ? session.restoreHistoryLines(restored.historyLines, restored.historyHeader) : 0;
+      const historyRestore = restored.historyLines.length
+        ? await session.restoreHistoryLines(restored.historyLines, restored.historyHeader)
+        : { added: 0, saved: true };
       setDataMessage(`Restauration ${restored.origin} : `
-        + `${restored.importedRecords.length} relevé(s) importé(s), ${addedLines} ligne(s) d’historique ajoutée(s).`);
+        + `${restored.importedRecords.length} relevé(s) importé(s), ${historyRestore.added} ligne(s) d’historique ajoutée(s), ${archivesRestored} archive(s) source restaurée(s).`
+        + (restored.excluded.length
+          ? ` Non inclus dans cette sauvegarde : ${restored.excluded.join(' ')}` : '')
+        + (historyRestore.saved ? ''
+          : ' ATTENTION : historique restauré affiché mais NON enregistré durablement (voir message de stockage) — exporte une sauvegarde.'));
     } catch (error) {
       setDataMessage(error instanceof Error ? error.message : String(error));
     }
@@ -221,6 +233,17 @@ export function App(): React.JSX.Element {
   };
 
   const { room, probes } = snap.data;
+  // Conditions/réglages partagés Accueil + Direct déconnecté : live si
+  // connecté, sinon plus récent entre dernière session et historique.
+  const conditions = latestConditions(prepareRows(allRecords.eligible).rows, {
+    connected, at: snap.data.updatedAt,
+    roomTemp: room?.temperature ?? null, roomRh: room?.humidity ?? null,
+    incomingTemp: probes?.secondTemperature ?? null,
+    incomingRh: probes?.secondHumidity ?? null,
+  });
+  const settings = latestSettings(allRecords.eligible, {
+    connected, at: snap.data.stateAt, state: snap.data.state,
+  });
   const livePsychro = psychroPair(
     room?.temperature ?? null, room?.humidity ?? null,
     probes?.secondTemperature ?? null, probes?.secondHumidity ?? null);
@@ -273,18 +296,21 @@ export function App(): React.JSX.Element {
         ))}
       </div>
 
-      {!dataLoaded && <p className="muted" aria-live="polite">Chargement des données locales…</p>}
+      {history.storageError && (
+        <section className="status" aria-live="polite">
+          <div>
+            <strong>Stockage de l’historique</strong>
+            <div className="warning">{history.storageError}</div>
+          </div>
+        </section>
+      )}
+
+      {(!dataLoaded || history.storageState === 'loading') && (
+        <p className="muted" aria-live="polite">Chargement des données locales…</p>
+      )}
       {tab === 'accueil' && (
         <AccueilTab summary={assistant} hourly={hourly} daily={daily}
-          conditions={latestConditions(prepareRows(allRecords.eligible).rows, {
-            connected, at: snap.data.updatedAt,
-            roomTemp: room?.temperature ?? null, roomRh: room?.humidity ?? null,
-            incomingTemp: probes?.secondTemperature ?? null,
-            incomingRh: probes?.secondHumidity ?? null,
-          })}
-          settings={latestSettings(allRecords.eligible, {
-            connected, at: snap.data.stateAt, state: snap.data.state,
-          })}
+          conditions={conditions} settings={settings}
           counters={[
           { label: 'Relevés exploitables', value: String(allRecords.eligible.length) },
           { label: 'Période analysée', value: periodLabel(selection) },
@@ -293,7 +319,7 @@ export function App(): React.JSX.Element {
       )}
       {tab === 'direct' && (
         <DirectTab session={session} snap={snap} connected={connected} busy={busy}
-          livePsychro={livePsychro} />
+          livePsychro={livePsychro} conditions={conditions} settings={settings} />
       )}
       {tab === 'historique' && (
         <HistoriqueTab session={session} history={history} connected={connected}

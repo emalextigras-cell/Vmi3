@@ -1,6 +1,8 @@
 import type { VmiBleSession } from '../../ble/session';
 import type { HistorySnapshot } from '../../ble/types';
-import { historyToCsv } from '../../domain/history';
+import {
+  historyRetentionLevel, historyToCsv, HISTORY_MAX_ROWS, HISTORY_WARN_ROWS,
+} from '../../domain/history';
 import type { DailyMedian } from '../../domain/analysis';
 import { DayPills, download, fmt } from '../common';
 
@@ -20,6 +22,10 @@ export function HistoriqueTab({
         le polling est suspendu pendant le transfert. Le compteur annoncé
         (824) est la taille du tampon VMI, pas forcément le nombre de lignes
         occupées : la fin peut arriver par inactivité, lignes conservées.
+        Après un transfert interrompu ou lacunaire, le téléchargement
+        suivant traverse les lignes déjà connues pour récupérer celles qui
+        manquent ; « Tout retélécharger » relit tout le tampon sans arrêt
+        anticipé, si tu soupçonnes encore des lignes manquantes.
       </p>
       <div className="actions">
         <button type="button" className="primary"
@@ -30,6 +36,11 @@ export function HistoriqueTab({
         {history.status === 'downloading' && (
           <button type="button" onClick={() => session.cancelHistory()}>Terminer et conserver les lignes reçues</button>
         )}
+        <button type="button"
+          disabled={!connected || history.status === 'downloading'}
+          onClick={() => void session.downloadHistory(true)}>
+          Tout retélécharger
+        </button>
         <button type="button" disabled={storedRows.length === 0}
           onClick={() => void download(
             `vmi-historique-${new Date().toISOString().slice(0, 10)}.csv`,
@@ -51,6 +62,27 @@ export function HistoriqueTab({
             ? `${storedRows.length} lignes BLE en local, de ${storedRows[storedRows.length - 1]?.date} à ${storedRows[0]?.date}.`
             : 'Aucun historique téléchargé pour le moment.')}
       </p>
+      <p className="muted small">
+        Conservation : {storedRows.length} relevé(s) BLE dans IndexedDB, plafond{' '}
+        {HISTORY_MAX_ROWS.toLocaleString('fr-FR')} (alerte dès{' '}
+        {HISTORY_WARN_ROWS.toLocaleString('fr-FR')}). Aucune suppression
+        automatique, jamais : au plafond, l’app continue d’enregistrer et te
+        prévient — exporte le CSV ou une sauvegarde, puis efface manuellement
+        dans Données si tu veux repartir de zéro.
+      </p>
+      {historyRetentionLevel(storedRows.length) !== 'ok' && (
+        <p className="warning" aria-live="polite">
+          {historyRetentionLevel(storedRows.length) === 'full'
+            ? 'Plafond de conservation atteint : exporte l’historique maintenant, puis efface-le manuellement dans Données.'
+            : 'Historique presque plein : pense à exporter une sauvegarde.'}
+        </p>
+      )}
+      {history.storageState === 'loading' && (
+        <p className="muted" aria-live="polite">Chargement de l’historique local…</p>
+      )}
+      {history.storageError && (
+        <p className="warning" aria-live="polite">{history.storageError}</p>
+      )}
       <p className="muted">
         Relevés exploitables (BLE + imports, dates reconstruites marquées) :{' '}
         {eligibleCount}

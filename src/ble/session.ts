@@ -7,7 +7,7 @@ import {
   filterLiveField, initialFieldState,
   type FieldFilterState, type LiveField, type RejectedLiveValue,
 } from '../domain/live';
-import { HistoryTransfer } from './history-transfer';
+import { HistoryTransfer, type HistoryRestoreResult } from './history-transfer';
 import { COMMAND_PRIORITY, CommandChannel } from './command-channel';
 import type {
   BleCharacteristic, BleDevice, BleServer, BleService, BleValueEvent, BluetoothLike, DiagnosticEntry,
@@ -24,7 +24,7 @@ export interface SessionDeps {
   locks?: LockManagerLike | null;
   now?: () => number;
   timeouts?: Partial<typeof DEFAULT_TIMEOUTS>;
-  /** Stockage local de l'historique (localStorage par défaut, injectable). */
+  /** Ancien stockage localStorage de l'historique (migration/secours, injectable). */
   storage?: StorageLike | null;
   /** Screen Wake Lock (navigator.wakeLock par défaut, injectable, null = absent). */
   wakeLock?: WakeLockLike | null;
@@ -967,14 +967,21 @@ export class VmiBleSession {
     this.emit();
   }
 
-  /** Téléchargement de l'historique : voir HistoryTransfer. */
-  async downloadHistory(): Promise<void> { return this.history.download(); }
+  /**
+   * Téléchargement de l'historique : voir HistoryTransfer.
+   * `full` = « Tout retélécharger », aucun arrêt anticipé.
+   */
+  async downloadHistory(full = false): Promise<void> {
+    return this.history.download({ full });
+  }
 
-  /** Efface l'historique BLE local (confirmation côté UI). */
-  clearHistory(): void { this.history.clear(); }
+  /** Efface l'historique BLE local (confirmation côté UI) ; false si échec signalé. */
+  async clearHistory(): Promise<boolean> { return this.history.clear(); }
 
   /** Restaure des lignes d'historique depuis une sauvegarde. */
-  restoreHistoryLines(lines: string[], header: string | null): number {
+  async restoreHistoryLines(
+    lines: string[], header: string | null,
+  ): Promise<HistoryRestoreResult> {
     return this.history.restoreLines(lines, header);
   }
 

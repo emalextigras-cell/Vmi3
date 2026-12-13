@@ -2,11 +2,13 @@
  * Import de fichiers VMI+ (CSV, XLSX) — repris de Vmi2 après audit :
  * archivage SHA-256 avant parsing, limites anti zip-bomb (XLSX seulement,
  * correction du blocage .xls de Vmi2), compteurs détaillés, doublons
- * contradictoires exclus, SheetJS 0.20.3 vendorisé chargé paresseusement
- * avec SRI (pas le paquet npm figé en 0.18.5).
+ * exacts écartés (contradictoires exclus à la fusion), SheetJS 0.20.3
+ * vendorisé chargé paresseusement avec SRI (pas le paquet npm figé en
+ * 0.18.5). Dates : texte toujours JJ/MM/AAAA ; cellules date XLSX lues
+ * en sériel Excel, indépendantes du format d'affichage FR/US.
  */
 import {
-  columnMapping, findHeaderRowIndex, recordFromCells, type VmiRecord,
+  columnMapping, dedupeRecords, findHeaderRowIndex, recordFromCells, type VmiRecord,
 } from './records';
 
 export interface ImportReport {
@@ -109,11 +111,11 @@ export function parseCsvText(text: string, fileName: string): ImportReport {
   const clean = text.replace(/^﻿/, '');
   const firstLine = clean.split(/\r\n|\r|\n/, 1)[0] ?? '';
   const separator = detectSeparator(firstLine);
-  return rowsToReport(parseCsvRows(clean, separator), fileName, 'csv', true);
+  return rowsToReport(parseCsvRows(clean, separator), fileName, 'csv');
 }
 
 function rowsToReport(
-  rows: unknown[][], fileName: string, kind: 'csv' | 'xlsx', dayFirst: boolean,
+  rows: unknown[][], fileName: string, kind: 'csv' | 'xlsx',
 ): ImportReport {
   const warnings: string[] = [];
   const headerIndex = findHeaderRowIndex(rows);
@@ -128,15 +130,23 @@ function rowsToReport(
   if (dataRows.length > IMPORT_LIMITS.maxRows) {
     throw new Error(`Import refusé : ${dataRows.length} lignes (limite ${IMPORT_LIMITS.maxRows}).`);
   }
-  const records: VmiRecord[] = [];
+  const parsed: VmiRecord[] = [];
   let invalid = 0;
   for (const cells of dataRows) {
-    const record = recordFromCells(cells, mapping, 'import', dayFirst);
-    if (record) records.push(record);
+    const record = recordFromCells(cells, mapping, 'import');
+    if (record) parsed.push(record);
     else invalid++;
   }
+  // Doublons exacts dans le fichier même : un seul exemplaire gardé.
+  // (Le double import du même fichier est dédupliqué à l'enregistrement,
+  // voir saveImportedRecords ; les contradictoires restent pour
+  // mergeRecords.)
+  const { records, duplicates } = dedupeRecords(parsed);
+  if (duplicates > 0) {
+    warnings.push(`${duplicates} doublon(s) exact(s) dans le fichier ignoré(s).`);
+  }
   if (kind === 'xlsx') {
-    warnings.push('Dates tableur lues mois d’abord (hypothèse Vmi2 sur l’export VMI+, à revalider sur un export réel).');
+    warnings.push('Dates XLSX : cellules date lues en sériel Excel (même date calendaire quel que soit le format d’affichage FR/US), dates texte lues JJ/MM/AAAA.');
   }
   return {
     fileName, kind, totalRows: dataRows.length, imported: records.length,
@@ -144,7 +154,7 @@ function rowsToReport(
   };
 }
 
-interface SheetJs {
+export interface SheetJs {
   read(data: ArrayBuffer, options: { type: 'array'; cellDates: boolean }): {
     SheetNames: string[];
     Sheets: Record<string, unknown>;
@@ -172,26 +182,77 @@ function loadSheetJs(): Promise<SheetJs> {
   return sheetJsPromise;
 }
 
-export async function parseXlsx(buffer: ArrayBuffer, fileName: string): Promise<ImportReport> {
+/**
+ * Sériel Excel -> texte JJ/MM/AAAA hh:mm:ss (heure murale naïve).
+ * 25 569 = sériel du 1er janvier 1970 (bug du 29/02/1900 d'Excel déjà
+ * absorbé pour toute date postérieure à février 1900). Les composantes
+ * UTC du résultat sont l'heure murale stockée dans la cellule : le
+ * texte produit est ensuite relu comme heure locale par parseVmiDate,
+ * exactement comme une date texte JJ/MM/AAAA. Le format d'affichage de
+ * la cellule (JJ/MM/AAAA en locale FR, MM/JJ/AAAA en locale US) n'entre
+ * jamais en jeu : SheetJS en `raw: true` rend le sériel, pas le texte
+ * formaté. Plage acceptée 20 000-80 000 (1954-2119) : hors plage, la
+ * cellule n'est pas une date VMI plausible et la ligne sera invalide.
+ */
+export function excelSerialToText(serial: number): string | null {
+  if (!Number.isFinite(serial) || serial <= 20_000 || serial >= 80_000) return null;
+  const date = new Date(Math.round((serial - 25_569) * 86_400_000));
+  const pad = (n: number): string => String(n).padStart(2, '0');
+  return `${pad(date.getUTCDate())}/${pad(date.getUTCMonth() + 1)}/${date.getUTCFullYear()} `
+    + `${pad(date.getUTCHours())}:${pad(date.getUTCMinutes())}:${pad(date.getUTCSeconds())}`;
+}
+
+/**
+ * Lignes XLSX brutes (sortie `sheet_to_json` en `raw: true`) -> rapport.
+ * Seule la colonne date (repérée par l'en-tête, repli indice 0) est
+ * convertie quand elle contient un sériel numérique — ou un sériel en
+ * texte, ou un objet Date si SheetJS en rend un. L'ancien code
+ * convertissait toute cellule égale à la première de la ligne (une
+ * autre colonne de même valeur était corrompue, une date hors colonne 0
+ * jamais convertie), puis relisait le texte JJ/MM produit en mois
+ * d'abord : 5 décembre lu 12 mai, 13 décembre rejeté. Les dates texte
+ * restent telles quelles et sont lues JJ/MM/AAAA, comme le CSV.
+ */
+export function xlsxRowsToReport(rows: unknown[][], fileName: string): ImportReport {
+  const headerIndex = findHeaderRowIndex(rows);
+  const mapping = columnMapping(
+    headerIndex >= 0 ? rows[headerIndex]! : null,
+    headerIndex >= 1 ? rows[headerIndex - 1]! : null);
+  const normalized = rows.map((row) => {
+    const cell = row[mapping.date];
+    let text: string | null = null;
+    if (typeof cell === 'number') {
+      text = excelSerialToText(cell);
+    } else if (cell instanceof Date) {
+      text = excelSerialToText(cell.getTime() / 86_400_000 + 25_569);
+    } else if (typeof cell === 'string' && /^\d+(\.\d+)?$/.test(cell.trim())) {
+      text = excelSerialToText(Number(cell.trim()));
+    }
+    if (text === null) return row;
+    const copy = [...row];
+    copy[mapping.date] = text;
+    return copy;
+  });
+  return rowsToReport(normalized, fileName, 'xlsx');
+}
+
+/** Cœur testable de parseXlsx : SheetJS injecté (vendorisé en prod). */
+export function parseXlsxBuffer(
+  buffer: ArrayBuffer, fileName: string, xlsx: SheetJs,
+): ImportReport {
   assertXlsxBudget(buffer);
-  const xlsx = await loadSheetJs();
+  // cellDates: false + raw: true : les cellules date arrivent en sériel
+  // numérique, indépendamment de leur format d'affichage FR/US.
   const workbook = xlsx.read(buffer, { type: 'array', cellDates: false });
   const firstSheet = workbook.Sheets[workbook.SheetNames[0] ?? ''];
   if (!firstSheet) throw new Error('Classeur XLSX sans feuille lisible.');
   const rows = xlsx.utils.sheet_to_json(firstSheet, { header: 1, raw: true, defval: '' });
-  // Dates numériques Excel : converties en texte JJ/MM/AAAA par recordFromCells
-  // uniquement si textuelles ; les cellules date brutes sont converties ici.
-  const normalized = rows.map((row) => row.map((cell) => {
-    if (typeof cell === 'number' && cell > 20_000 && cell < 80_000
-      && String(row[0] ?? '').trim() === String(cell)) {
-      const date = new Date(Math.round((cell - 25_569) * 86_400_000));
-      const pad = (n: number): string => String(n).padStart(2, '0');
-      return `${pad(date.getUTCDate())}/${pad(date.getUTCMonth() + 1)}/${date.getUTCFullYear()} `
-        + `${pad(date.getUTCHours())}:${pad(date.getUTCMinutes())}:${pad(date.getUTCSeconds())}`;
-    }
-    return cell;
-  }));
-  return rowsToReport(normalized, fileName, 'xlsx', false);
+  return xlsxRowsToReport(rows, fileName);
+}
+
+export async function parseXlsx(buffer: ArrayBuffer, fileName: string): Promise<ImportReport> {
+  assertXlsxBudget(buffer);
+  return parseXlsxBuffer(buffer, fileName, await loadSheetJs());
 }
 
 export async function importFile(file: File): Promise<ImportReport> {

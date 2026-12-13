@@ -14,6 +14,9 @@ import { aiDiagnostic, analyticCsv, makeBackup, textReport } from '../../domain/
 import {
   base64ToBuffer, getArchive, saveImportedRecords, type SourceArchive,
 } from '../../domain/storage';
+import {
+  historyRetentionLevel, HISTORY_MAX_ROWS, HISTORY_WARN_ROWS,
+} from '../../domain/history';
 import { Card, download } from '../common';
 
 const formatDate = (t: number): string => new Date(t).toLocaleDateString('fr-FR');
@@ -190,6 +193,7 @@ export function DonneesTab({
                   void getArchive(archive.sha256).then((full) => {
                     if (full) void download(full.fileName, base64ToBuffer(full.base64),
                       'application/octet-stream');
+                    else setDataMessage(`Archive ${archive.fileName} introuvable dans le stockage local : retéléchargement impossible.`);
                   });
                 }}>
                   Retélécharger l’original
@@ -224,7 +228,9 @@ export function DonneesTab({
       <h3>Sauvegarde</h3>
       <p className="muted small">
         La VMI ne garde que ~800 relevés : sauvegarde régulièrement.
-        Restauration compatible Vmi3 v4 et Vmi2 v1-v3.
+        Contient relevés importés, historique BLE et fichiers originaux
+        importés (plafond 25 Mio d'originaux, sinon le fichier de
+        sauvegarde le signale). Restauration compatible Vmi3 v4 et Vmi2 v1-v3.
       </p>
       <input ref={backupRef} type="file" accept=".json" hidden
         onChange={(e) => {
@@ -233,11 +239,17 @@ export function DonneesTab({
           e.target.value = '';
         }} />
       <div className="actions">
-        <button type="button" onClick={() => void download(
-          `vmi3-sauvegarde-${new Date().toISOString().slice(0, 10)}.json`,
-          JSON.stringify(makeBackup(
-            imported, storedRows.map((r) => r.line), history.store.header), null, 2),
-          'application/json;charset=utf-8')}>
+        <button type="button" onClick={() => void (async () => {
+          const full = (await Promise.all(
+            archives.map((a) => getArchive(a.sha256))))
+            .filter((a): a is SourceArchive => a !== null);
+          await download(
+            `vmi3-sauvegarde-${new Date().toISOString().slice(0, 10)}.json`,
+            JSON.stringify(makeBackup(
+              imported, storedRows.map((r) => r.line), history.store.header,
+              full), null, 2),
+            'application/json;charset=utf-8');
+        })()}>
           Télécharger la sauvegarde
         </button>
         <button type="button" onClick={() => backupRef.current?.click()}>
@@ -246,17 +258,55 @@ export function DonneesTab({
       </div>
       {dataMessage && <p aria-live="polite">{dataMessage}</p>}
 
+      <h3>Conservation de l’historique BLE</h3>
+      <p className="muted small">
+        {storedRows.length} relevé(s) dans IndexedDB, plafond{' '}
+        {HISTORY_MAX_ROWS.toLocaleString('fr-FR')} (alerte dès{' '}
+        {HISTORY_WARN_ROWS.toLocaleString('fr-FR')}, soit plus de 4 ans au
+        rythme actuel). Aucune purge automatique : au plafond, l’app continue
+        d’enregistrer et te prévient à chaque transfert. Exporte alors la
+        sauvegarde ci-dessus, puis efface manuellement ci-dessous.
+      </p>
+      {historyRetentionLevel(storedRows.length) !== 'ok' && (
+        <p className="warning" aria-live="polite">
+          {historyRetentionLevel(storedRows.length) === 'full'
+            ? 'Plafond atteint : télécharge la sauvegarde, puis efface l’historique BLE local.'
+            : 'Historique presque plein : télécharge une sauvegarde par prudence.'}
+        </p>
+      )}
+      {history.storageError && (
+        <p className="warning" aria-live="polite">{history.storageError}</p>
+      )}
+
       <h3>Effacement</h3>
       <div className="actions">
-        <button type="button" disabled={storedRows.length === 0} onClick={() => {
-          if (window.confirm('Effacer l’historique BLE local ? Les archives sources sont conservées.')) {
-            session.clearHistory();
+        <button type="button" disabled={storedRows.length === 0 && !history.storageError} onClick={() => {
+          // Exactitude (audit) : l'historique BLE n'a PAS d'archive source,
+          // contrairement aux imports — ne pas rassurer à tort. La copie
+          // locale est la seule ; seuls les ~800 derniers relevés encore
+          // dans la VMI sont retéléchargeables.
+          if (window.confirm(
+            `Effacer définitivement les ${storedRows.length} relevé(s) BLE stockés localement ?\n\n`
+            + 'L’historique Bluetooth n’a pas d’archive source : cette copie locale '
+            + 'est la seule. Les relevés importés et leurs archives ne sont pas '
+            + 'touchés, mais ils ne contiennent pas cet historique. Sans sauvegarde '
+            + 'exportée, seuls les ~800 derniers relevés encore dans la VMI '
+            + 'pourront être retéléchargés.\n\n'
+            + 'Pense à télécharger la sauvegarde ci-dessus avant. Continuer ?')) {
+            void session.clearHistory().then((ok) => {
+              setDataMessage(ok
+                ? 'Historique BLE local effacé.'
+                : 'Effacement incomplet : voir le message de stockage ci-dessus, les lignes sont conservées.');
+            });
           }
         }}>
           Effacer l’historique BLE local
         </button>
         <button type="button" disabled={imported.length === 0} onClick={() => {
-          if (window.confirm('Effacer les relevés importés ? Les archives sources sont conservées.')) {
+          if (window.confirm(
+            `Effacer les ${imported.length} relevé(s) importés ? `
+            + 'Les fichiers originaux archivés sont conservés : tu pourras les '
+            + 'retélécharger puis les réimporter. L’historique BLE n’est pas touché.')) {
             setImported([]);
             void saveImportedRecords([]).then((ok) => {
               if (!ok) setDataMessage('Effacement non enregistré localement : les imports peuvent réapparaître au redémarrage.');

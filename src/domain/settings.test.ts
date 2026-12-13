@@ -61,6 +61,23 @@ describe('réglages / état VMI Accueil', () => {
     expect(s.rpm).toBeNull();
   });
 
+  it('déconnecté : dernière session plus récente que l’historique retenue', () => {
+    const s = latestSettings([record({})], {
+      connected: false, at: Date.UTC(2026, 11, 13, 10), state: liveState,
+    })!;
+    expect(s.source).toBe('session');
+    expect(s.boost).toBe(false);
+    expect(s.filterDays).toBe(42);
+  });
+
+  it('déconnecté : session plus ancienne que l’historique écartée', () => {
+    const s = latestSettings([record({})], {
+      connected: false, at: Date.UTC(2026, 11, 13, 7), state: liveState,
+    })!;
+    expect(s.source).toBe('history');
+    expect(s.filterIndexPct).toBe(90);
+  });
+
   it('dernier relevé sans état écarté, précédent retenu ; aucune donnée : null', () => {
     const empty = record({
       t: Date.UTC(2026, 11, 13, 9), mode: null, speedCode: null, airflow: null,

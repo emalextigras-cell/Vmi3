@@ -46,7 +46,20 @@ export async function nativeHistoryService(start: boolean): Promise<void> {
   } catch { /* le transfert continue sans service : l'avertissement UI reste affiché */ }
 }
 
-/** Export via le sélecteur de partage Android ; false = repli téléchargement web. */
+/** Message visible quand le partage Android échoue (jamais silencieux). */
+export function shareErrorMessage(name: string, error: unknown): string {
+  const detail = error instanceof Error ? error.message : String(error);
+  return `Export de ${name} échoué : le partage Android n’a pas abouti`
+    + `${detail ? ` (${detail})` : ''}. Rien n’a été enregistré : réessaie, `
+    + 'ou choisis une autre application de destination.';
+}
+
+/**
+ * Export via le sélecteur de partage Android ; false = pas en natif,
+ * repli téléchargement web. En natif, un échec du plugin est PROPAGÉ
+ * (pas de repli blob, inopérant dans la WebView) : l'appelant doit le
+ * montrer à l'utilisateur.
+ */
 export async function nativeShareFile(
   name: string,
   content: string | ArrayBuffer,

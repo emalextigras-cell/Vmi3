@@ -13,6 +13,7 @@ export function formatDiagnostic(snap: SessionSnapshot, now = new Date(), versio
     `Dernière donnée : ${snap.data.updatedAt ? new Date(snap.data.updatedAt).toLocaleTimeString('fr-FR') : 'aucune'}`,
     `Horloge VMI : ${snap.clockSynced === true ? 'mise à l’heure confirmée' : snap.clockSynced === false ? 'mise à l’heure sans ack' : '—'}`,
     `Historique : ${snap.history.status} · ${snap.history.receivedRows}${snap.history.announced !== null ? `/${snap.history.announced}` : ''} lignes reçues · ${snap.history.store.rows.length} en local · incidents de réception ${snap.history.gaps}`,
+    `Stockage historique : IndexedDB ${snap.history.storageState}${snap.history.storageError ? ` · erreur : ${snap.history.storageError}` : ''}`, 
     `Verrou d’écran : ${snap.wakeLockHeld ? 'tenu (écran maintenu allumé)' : snap.wakeLockSupported ? 'non tenu' : 'non supporté ici'}`,
     '',
     'Journal des étapes :',

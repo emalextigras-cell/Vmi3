@@ -1,0 +1,157 @@
+import { describe, expect, it } from 'vitest';
+import { prepareRows } from './quality';
+import type { VmiRecord } from './records';
+import {
+  analyticCsv, BACKUP_SOURCE_ARCHIVES_MAX_BYTES, makeBackup, parseBackup,
+  type BackupSourceArchive,
+} from './reports';
+
+function record(partial: Partial<VmiRecord>): VmiRecord {
+  return {
+    t: new Date(2026, 11, 13, 8).getTime(), rawDate: '13/12/2026 08:00:00',
+    reconstructed: false, event: 0, mode: 1, consRes: 4, consHydroR: 0,
+    consTmax: 25, seasonCode: 1, systemStateCode: 4, failureCode: 0,
+    speedCode: 3, airflow: 121, rpm: 1592, pwm: 397, volume: 337,
+    durationDays: 219, filterIndexPct: 90, motorPressure: 11.3,
+    outdoorTemp: 9.2, probeTemp: 9.3, probeHumidity: 100,
+    incomingTemp: 9.2, incomingHumidity: 100, salonTemp: 18.4,
+    salonHumidity: 53, source: 'import', ...partial,
+  };
+}
+
+function csvCells(csv: string): { header: string[]; rows: string[][] } {
+  const lines = csv.replace(/^﻿/, '').trimEnd().split('\r\n');
+  return {
+    header: lines[0]!.split(';'),
+    rows: lines.slice(1).map((l) => l.split(';')),
+  };
+}
+
+describe('CSV analytique : qualité (audit externe, point 5)', () => {
+  it('placeholder 20 °C/50 % : cellules T/HR vides et flag explicite', () => {
+    const placeholder = record({
+      salonTemp: 20, salonHumidity: 50, probeTemp: 20, probeHumidity: 50,
+      incomingTemp: 20, incomingHumidity: 50,
+    });
+    const normal = record({ t: new Date(2026, 11, 13, 9).getTime() });
+    const { rows } = prepareRows([placeholder, normal]);
+    const { header, rows: cells } = csvCells(analyticCsv(rows));
+    const col = (name: string): number => header.indexOf(name);
+    expect(col('qualite_placeholder_suspect')).toBeGreaterThan(0);
+    expect(col('champs_exclus_qualite')).toBeGreaterThan(0);
+    const [bad, good] = cells;
+    // Aucune valeur placeholder présentée comme mesure.
+    for (const name of ['salon_temp_C', 'salon_hum_rel_pct', 'entrant_temp_C',
+      'entrant_hum_rel_pct', 'sonde_p0_temp_C', 'sonde_p0_hum_rel_pct',
+      'exterieur_temp_C', 'salon_hum_abs_g_m3', 'delta_hum_abs_g_m3']) {
+      expect(bad![col(name)], name).toBe('');
+    }
+    expect(bad![col('qualite_placeholder_suspect')]).toBe('oui');
+    // Les champs non T/HR restent, qualifiés par le flag.
+    expect(bad![col('debit_m3_h')]).toBe('121');
+    // Ligne normale inchangée.
+    expect(good![col('salon_temp_C')]).toBe('18,4');
+    expect(good![col('qualite_placeholder_suspect')]).toBe('non');
+    expect(good![col('champs_exclus_qualite')]).toBe('');
+  });
+
+  it('champ exclu (implausible) : cellule vide + nom de colonne signalé', () => {
+    const { rows } = prepareRows([record({ salonTemp: 99 })]);
+    const { header, rows: cells } = csvCells(analyticCsv(rows));
+    const col = (name: string): number => header.indexOf(name);
+    expect(cells[0]![col('salon_temp_C')]).toBe('');
+    expect(cells[0]![col('qualite_placeholder_suspect')]).toBe('non');
+    expect(cells[0]![col('champs_exclus_qualite')]).toContain('salon_temp_C');
+    // Le reste du relevé n'est pas sacrifié.
+    expect(cells[0]![col('entrant_temp_C')]).toBe('9,2');
+  });
+});
+
+const archive = (partial: Partial<BackupSourceArchive> = {}): BackupSourceArchive => ({
+  sha256: 'abc123', fileName: 'export-vmi-plus.csv', importedAt: 1_700_000_000_000,
+  size: 4, base64: 'QUJDRA==', ...partial,
+});
+
+describe('sauvegarde manuelle : archives sources et manifeste', () => {
+  it('sans archives fournies : manifeste dit explicitement non incluses', () => {
+    const backup = makeBackup([record({})], ['ligne'], 'Date;');
+    expect(backup.sourceArchives).toEqual([]);
+    expect(backup.contents).toMatchObject({
+      importedRecords: 1, historyLines: 1, sourceArchives: 0,
+    });
+    expect(backup.contents.excluded.join(' ')).toContain('Archives sources');
+    expect(backup.contents.excluded.join(' ')).toContain('non incluses');
+    const restored = parseBackup(JSON.stringify(backup));
+    expect(restored.sourceArchives).toEqual([]);
+    expect(restored.excluded.join(' ')).toContain('non incluses');
+  });
+
+  it('archives fournies sous le plafond : incluses et restaurées', () => {
+    const backup = makeBackup([record({})], [], null, [archive()]);
+    expect(backup.sourceArchives).toHaveLength(1);
+    expect(backup.contents.sourceArchives).toBe(1);
+    expect(backup.contents.excluded).toEqual([]);
+    const restored = parseBackup(JSON.stringify(backup));
+    expect(restored.sourceArchives).toEqual([archive()]);
+    expect(restored.excluded).toEqual([]);
+  });
+
+  it('aucune archive existante ([] explicite) : rien à signaler', () => {
+    const backup = makeBackup([], [], null, []);
+    expect(backup.contents.excluded).toEqual([]);
+  });
+
+  it('archives au-delà du plafond : exclues, manifeste chiffré', () => {
+    const huge = archive({
+      size: BACKUP_SOURCE_ARCHIVES_MAX_BYTES + 3,
+      base64: 'QUJD'.repeat(Math.floor(BACKUP_SOURCE_ARCHIVES_MAX_BYTES / 3) + 2),
+    });
+    const backup = makeBackup([record({})], [], null, [huge]);
+    expect(backup.sourceArchives).toEqual([]);
+    expect(backup.contents.excluded.join(' ')).toContain('plafond');
+    expect(backup.importedRecords).toHaveLength(1);
+  });
+
+  it('restauration : archive invalide ou mensongère écartée', () => {
+    const backup = makeBackup([], [], null, [archive()]);
+    const tampered = JSON.parse(JSON.stringify(backup)) as Record<string, unknown>;
+    tampered.sourceArchives = [
+      archive({ sha256: '' }),
+      archive({ base64: 'pas du base64 !!!' }),
+      archive({ size: 1, base64: 'QUJD'.repeat(Math.floor(BACKUP_SOURCE_ARCHIVES_MAX_BYTES / 3) + 2) }),
+      archive(),
+    ];
+    const restored = parseBackup(JSON.stringify(tampered));
+    expect(restored.sourceArchives).toEqual([archive()]);
+  });
+
+  it('ancienne sauvegarde v4 sans manifeste : exclusion signalée', () => {
+    const restored = parseBackup(JSON.stringify({
+      schema: 'vmi3-backup', version: 4, exportedAt: '2026-12-13T00:00:00Z',
+      importedRecords: [record({})], historyLines: [], historyHeader: null,
+    }));
+    expect(restored.importedRecords).toHaveLength(1);
+    expect(restored.excluded.join(' ')).toContain('non incluses');
+  });
+});
+
+describe('sauvegarde/restauration : doublons exacts', () => {
+  it('makeBackup déduplique relevés et lignes', () => {
+    const backup = makeBackup([record({}), record({})], ['a', 'a', 'b'], null, []);
+    expect(backup.importedRecords).toHaveLength(1);
+    expect(backup.historyLines).toEqual(['a', 'b']);
+    expect(backup.contents.importedRecords).toBe(1);
+  });
+  it('parseBackup déduplique une sauvegarde déjà gonflée', () => {
+    const backup = makeBackup([record({})], ['a'], null, []);
+    const bloated = {
+      ...backup,
+      importedRecords: [record({}), record({}), record({ salonTemp: 19 })],
+      historyLines: ['a', 'a'],
+    };
+    const restored = parseBackup(JSON.stringify(bloated));
+    // Doublon exact écarté ; même horodatage valeur différente conservé.
+    expect(restored.importedRecords).toHaveLength(2);
+    expect(restored.historyLines).toEqual(['a']);
+  });
+});

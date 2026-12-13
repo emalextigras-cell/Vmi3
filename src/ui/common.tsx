@@ -1,5 +1,5 @@
 /** Éléments UI partagés entre onglets (audit 13/12/2026 : découpage App). */
-import { nativeShareFile } from './native-services';
+import { isNative, nativeShareFile, shareErrorMessage } from './native-services';
 
 // Période : définie dans le domaine pur (src/domain/period.ts),
 // réexportée ici pour ne pas casser les imports existants
@@ -8,21 +8,40 @@ export {
   PERIOD_IDS, PERIOD_MS, type PeriodId, type PeriodSelection,
 } from '../domain/period';
 
+/**
+ * Export d'un fichier. Retourne true si le partage/téléchargement a été
+ * lancé. Tout échec est montré à l'utilisateur (alert, cohérent avec les
+ * confirm d'effacement) : avant l'audit, un échec du partage Android
+ * retombait silencieusement sur le blob + <a download>, inopérant dans
+ * la WebView — l'utilisateur ne voyait rien et croyait l'export fait.
+ */
 export async function download(
   name: string, content: string | ArrayBuffer, type = 'text/plain;charset=utf-8',
-): Promise<void> {
+): Promise<boolean> {
   // En natif, le blob + <a download> ne fait rien dans la WebView :
-  // passer par le sélecteur de partage Android.
+  // passer par le sélecteur de partage Android, sans repli muet.
+  if (isNative()) {
+    try {
+      await nativeShareFile(name, content, type.split(';')[0] ?? 'text/plain');
+      return true;
+    } catch (error) {
+      window.alert(shareErrorMessage(name, error));
+      return false;
+    }
+  }
   try {
-    if (await nativeShareFile(name, content, type.split(';')[0] ?? 'text/plain')) return;
-  } catch { /* repli web ci-dessous */ }
-  const blob = new Blob([content], { type });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = name;
-  a.click();
-  URL.revokeObjectURL(url);
+    const blob = new Blob([content], { type });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = name;
+    a.click();
+    URL.revokeObjectURL(url);
+    return true;
+  } catch (error) {
+    window.alert(shareErrorMessage(name, error));
+    return false;
+  }
 }
 
 export const fmt = (value: number | null, digits = 1): string =>

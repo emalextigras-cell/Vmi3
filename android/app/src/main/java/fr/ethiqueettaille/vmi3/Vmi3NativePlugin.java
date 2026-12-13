@@ -14,6 +14,7 @@ import android.os.Handler;
 import android.os.Looper;
 import android.provider.Settings;
 import android.util.Base64;
+import android.util.Log;
 import androidx.core.app.ActivityCompat;
 import androidx.core.content.ContextCompat;
 import androidx.core.content.FileProvider;
@@ -382,6 +383,28 @@ public class Vmi3NativePlugin extends Plugin {
     @PluginMethod
     public void startHistoryService(PluginCall call) {
         Context context = getContext();
+        // Android 14+ : le type connectedDevice du service exige, au moment
+        // du démarrage, BLUETOOTH_CONNECT (ou BLUETOOTH_SCAN) accordée. Le
+        // flux normal le garantit (transfert lancé VMI connectée), mais si
+        // la permission a été révoquée, échouer proprement et le
+        // journaliser plutôt que laisser startForeground() lever une
+        // SecurityException dans le service. Le transfert continue alors
+        // sans maintien de processus (le JS avale ce rejet).
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE
+            && ContextCompat.checkSelfPermission(context, Manifest.permission.BLUETOOTH_CONNECT)
+                != PackageManager.PERMISSION_GRANTED
+            && ContextCompat.checkSelfPermission(context, Manifest.permission.BLUETOOTH_SCAN)
+                != PackageManager.PERMISSION_GRANTED) {
+            Log.w(
+                "Vmi3HistoryService",
+                "Service de transfert non démarré : permission Bluetooth non accordée."
+            );
+            call.reject(
+                "Service de transfert non démarré : permission Bluetooth non accordée.",
+                "BLUETOOTH_PERMISSION"
+            );
+            return;
+        }
         boolean notificationPermission = Build.VERSION.SDK_INT < 33
             || ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS)
                 == PackageManager.PERMISSION_GRANTED;

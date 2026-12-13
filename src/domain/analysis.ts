@@ -8,7 +8,7 @@
  * - regroupement par « mode brut », jamais « vitesse manuelle » ;
  * - énergie = estimation étiquetée, préchauffage exclu, jamais un total.
  */
-import type { PreparedRow } from './quality';
+import { usableValue, type PreparedRow } from './quality';
 import { median, medianOfNullable } from './statistics';
 
 export const DELTA_HA_THRESHOLD = 1; // g/m³, heuristique ~ incertitude sondes
@@ -85,9 +85,13 @@ export function analyzePeriods(rows: PreparedRow[]): PeriodAnalysis {
   return {
     dryingMs: drying, humidifyingMs: humidifying, neutralMs: neutral, gapMs: gap,
     observedMs: observed, medianDeltaHa,
-    medianSalonRh: medianOfNullable(rows.map((r) => r.record.salonHumidity)),
-    medianSalonTemp: medianOfNullable(rows.map((r) => r.record.salonTemp)),
-    medianIncomingTemp: medianOfNullable(rows.map((r) => r.record.incomingTemp)),
+    // Médianes T/HR via usableValue (placeholders 20 °C/50 %, pics et
+    // valeurs implausibles exclus), comme les graphiques ; les grandeurs
+    // psychrométriques (ΔHA, rosée) sont déjà calculées sur valeurs
+    // exploitables par prepareRows.
+    medianSalonRh: medianOfNullable(rows.map((r) => usableValue(r, 'salonHumidity'))),
+    medianSalonTemp: medianOfNullable(rows.map((r) => usableValue(r, 'salonTemp'))),
+    medianIncomingTemp: medianOfNullable(rows.map((r) => usableValue(r, 'incomingTemp'))),
     medianDewOut: medianOfNullable(rows.map((r) => r.psychro.dewOut)),
     pairs: usable.length, days, coverage, verdict,
   };
@@ -119,8 +123,8 @@ export function dailyMedians(rows: PreparedRow[]): DailyMedian[] {
   return [...byDay.entries()].sort(([a], [b]) => a.localeCompare(b)).map(([day, group]) => ({
     day,
     count: group.length,
-    salonRh: medianOfNullable(group.map((r) => r.record.salonHumidity)),
-    salonTemp: medianOfNullable(group.map((r) => r.record.salonTemp)),
+    salonRh: medianOfNullable(group.map((r) => usableValue(r, 'salonHumidity'))),
+    salonTemp: medianOfNullable(group.map((r) => usableValue(r, 'salonTemp'))),
     deltaHa: medianOfNullable(group.map((r) => r.psychro.deltaHa)),
     haIn: medianOfNullable(group.map((r) => r.psychro.haIn)),
     haOut: medianOfNullable(group.map((r) => r.psychro.haOut)),
@@ -142,7 +146,7 @@ export function hourlyProfile(rows: PreparedRow[]): HourlyProfile[] {
     hour,
     count: group.length,
     deltaHa: medianOfNullable(group.map((r) => r.psychro.deltaHa)),
-    salonRh: medianOfNullable(group.map((r) => r.record.salonHumidity)),
+    salonRh: medianOfNullable(group.map((r) => usableValue(r, 'salonHumidity'))),
   }));
 }
 
@@ -192,9 +196,12 @@ export function summarizeByMode(rows: PreparedRow[]): ModeSummary[] {
     return {
       mode,
       count: group.length,
+      // Débit/rpm : mesures ventilateur sans exclusion qualité associée
+      // (usableValue ne couvre que T/HR ; un placeholder signale les
+      // sondes T/HR, pas le ventilateur) — valeurs brutes assumées.
       medianAirflow: medianOfNullable(group.map((r) => r.record.airflow)),
       medianRpm: medianOfNullable(group.map((r) => r.record.rpm)),
-      medianSalonRh: medianOfNullable(group.map((r) => r.record.salonHumidity)),
+      medianSalonRh: medianOfNullable(group.map((r) => usableValue(r, 'salonHumidity'))),
       medianDeltaHa: median(deltas),
       dryingShare: deltas.length
         ? deltas.filter((v) => v > DELTA_HA_THRESHOLD).length / deltas.length : null,
@@ -249,18 +256,59 @@ export interface WeeklyDiagnostic {
   statement: string;
 }
 
-/** Deux fenêtres de 7 jours ancrées sur le dernier relevé, médiane des
- * médianes journalières (jours ≥ 3 relevés). */
+/** Jours exploitables minimum par fenêtre pour comparer : en dessous de
+ * 3 médianes journalières sur 7, un jour isolé domine la « médiane des
+ * médianes » et la comparaison n'a pas de sens. */
+const WEEKLY_MIN_DAYS = 3;
+/** Relevés avec ΔHA exploitable minimum pour qu'un jour compte : un jour
+ * de placeholders (ΔHA null) ou quasi vide ne doit pas peser autant
+ * qu'un jour complet. */
+const WEEKLY_MIN_READINGS_PER_DAY = 3;
+
+/**
+ * Tendance hebdomadaire sur fenêtres CALENDAIRES ancrées sur le jour du
+ * dernier relevé : 7 derniers jours (J-6 → J) contre les 7 jours qui les
+ * précèdent (J-13 → J-7). Jamais « les 14 derniers jours ayant des
+ * données » : un trou de plusieurs semaines ne doit pas faire comparer
+ * septembre à décembre. Si une fenêtre compte moins de
+ * WEEKLY_MIN_DAYS jours exploitables, pas de comparaison :
+ * deltaHaChange = null et le message dit les effectifs.
+ */
 export function weeklyDiagnostic(rows: PreparedRow[]): WeeklyDiagnostic {
-  const daily = dailyMedians(rows).filter((d) => d.count >= 3 && d.deltaHa !== null);
-  const current = daily.slice(-7);
-  const previous = daily.slice(-14, -7);
+  const usablePerDay = new Map<string, number>();
+  let lastT = -Infinity;
+  for (const row of rows) {
+    if (row.record.t > lastT) lastT = row.record.t;
+    if (row.psychro.deltaHa !== null) {
+      const key = dayKey(row.record.t);
+      usablePerDay.set(key, (usablePerDay.get(key) ?? 0) + 1);
+    }
+  }
+  const exploitable = dailyMedians(rows).filter(
+    (d) => d.deltaHa !== null
+      && (usablePerDay.get(d.day) ?? 0) >= WEEKLY_MIN_READINGS_PER_DAY);
+  let current: DailyMedian[] = [];
+  let previous: DailyMedian[] = [];
+  if (Number.isFinite(lastT)) {
+    const anchor = new Date(lastT);
+    const dayAt = (offset: number): string => dayKey(new Date(
+      anchor.getFullYear(), anchor.getMonth(), anchor.getDate() + offset).getTime());
+    const currentStart = dayAt(-6);
+    const currentEnd = dayAt(0);
+    const previousStart = dayAt(-13);
+    const previousEnd = dayAt(-7);
+    current = exploitable.filter((d) => d.day >= currentStart && d.day <= currentEnd);
+    previous = exploitable.filter((d) => d.day >= previousStart && d.day <= previousEnd);
+  }
+  const enough = current.length >= WEEKLY_MIN_DAYS && previous.length >= WEEKLY_MIN_DAYS;
   const currentMedian = medianOfNullable(current.map((d) => d.deltaHa));
   const previousMedian = medianOfNullable(previous.map((d) => d.deltaHa));
-  const change = currentMedian !== null && previousMedian !== null
+  const change = enough && currentMedian !== null && previousMedian !== null
     ? currentMedian - previousMedian : null;
-  let statement = 'Pas assez de jours exploitables pour comparer les deux semaines.';
-  if (change !== null && current.length >= 3 && previous.length >= 3) {
+  let statement = 'Pas assez de jours exploitables pour comparer les deux semaines '
+    + `(7 derniers jours : ${current.length} j, 7 jours précédents : ${previous.length} j ; `
+    + `minimum ${WEEKLY_MIN_DAYS} j exploitables par fenêtre).`;
+  if (change !== null) {
     statement = Math.abs(change) < 0.8
       ? 'ΔHA médian stable d’une semaine à l’autre (écart < 0,8 g/m³, de l’ordre de l’incertitude des sondes).'
       : change > 0

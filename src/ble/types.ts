@@ -103,6 +103,10 @@ export interface HistorySnapshot {
   message: string | null;
   /** Historique stocké localement (dédupliqué), pour liste et export. */
   store: HistoryStore;
+  /** Chargement/migration IndexedDB : 'loading' au démarrage seulement. */
+  storageState: 'loading' | 'ready' | 'error';
+  /** Échec de stockage à afficher (migration, sauvegarde, effacement). */
+  storageError: string | null;
 }
 
 export interface SessionSnapshot {

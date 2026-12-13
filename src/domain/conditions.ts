@@ -1,8 +1,10 @@
 /**
  * Conditions intérieur / air entrant pour l'Accueil : température,
  * humidité relative et absolue des deux côtés, et leurs différences.
- * Source : valeurs live si connecté, sinon dernier relevé historique
- * valide (placeholders et champs exclus écartés via usableValue).
+ * Source : valeurs live si connecté ; déconnecté, la plus récente entre
+ * la dernière session et le dernier relevé historique valide
+ * (placeholders et champs exclus écartés via usableValue), étiquetée
+ * 'session' ou 'history' pour ne pas la confondre avec du direct.
  * Convention : Δ = intérieur − entrant ; ΔHA positif = air entrant
  * plus sec que l'air intérieur.
  */
@@ -16,7 +18,7 @@ export interface SideConditions {
 }
 
 export interface ConditionsSnapshot {
-  source: 'live' | 'history';
+  source: 'live' | 'session' | 'history';
   at: number;
   indoor: SideConditions;
   /** Air entrant (sonde d'entrée supposée), pas forcément l'extérieur brut. */
@@ -36,7 +38,7 @@ export interface LiveConditionsInput {
 }
 
 function build(
-  source: 'live' | 'history', at: number,
+  source: ConditionsSnapshot['source'], at: number,
   inTemp: number | null, inRh: number | null,
   outTemp: number | null, outRh: number | null,
 ): ConditionsSnapshot {
@@ -56,12 +58,14 @@ function build(
 export function latestConditions(
   rows: PreparedRow[], live: LiveConditionsInput,
 ): ConditionsSnapshot | null {
-  if (live.connected && live.at !== undefined
+  const hasLive = live.at !== undefined
     && (live.roomTemp !== null || live.roomRh !== null
-      || live.incomingTemp !== null || live.incomingRh !== null)) {
-    return build('live', live.at,
+      || live.incomingTemp !== null || live.incomingRh !== null);
+  if (live.connected && hasLive) {
+    return build('live', live.at!,
       live.roomTemp, live.roomRh, live.incomingTemp, live.incomingRh);
   }
+  let history: ConditionsSnapshot | null = null;
   for (let i = rows.length - 1; i >= 0; i--) {
     const row = rows[i]!;
     if (row.placeholder) continue;
@@ -70,7 +74,14 @@ export function latestConditions(
     const outTemp = usableValue(row, 'incomingTemp');
     const outRh = usableValue(row, 'incomingHumidity');
     if (inTemp === null && inRh === null && outTemp === null && outRh === null) continue;
-    return build('history', row.record.t, inTemp, inRh, outTemp, outRh);
+    history = build('history', row.record.t, inTemp, inRh, outTemp, outRh);
+    break;
   }
-  return null;
+  // Déconnecté : valeurs de la dernière session seulement si elles sont
+  // plus récentes que le dernier relevé historique, sinon l'historique.
+  if (hasLive && (history === null || live.at! > history.at)) {
+    return build('session', live.at!,
+      live.roomTemp, live.roomRh, live.incomingTemp, live.incomingRh);
+  }
+  return history;
 }

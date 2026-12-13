@@ -8,11 +8,20 @@
 import { commandFrame, type VmiNotification } from '../protocol/vmi';
 import { HISTORY_REGISTERS, HistoryAssembler } from '../protocol/history';
 import {
-  baselineKeys, loadHistory, mergeHistoryRows, parseHistoryRow, saveHistory,
+  baselineKeys, defaultLegacyStorage, historyRetentionLevel, mergeHistoryRows,
+  parseHistoryRow, readLegacyHistory, removeLegacyHistory, writeLegacyHistory,
+  HISTORY_MAX_ROWS, HISTORY_WARN_ROWS,
   type HistoryRow, type HistoryStore, type StorageLike,
 } from '../domain/history';
+import {
+  clearBleHistory, loadBleHistory, saveBleHistoryRows,
+  type HistorySaveResult,
+} from '../domain/storage';
 import type { HistorySnapshot } from './types';
 import { errorMessage, sleep } from './session-helpers';
+
+/** Lignes reçues entre deux enregistrements intermédiaires IndexedDB. */
+export const INCREMENTAL_PERSIST_EVERY = 50;
 
 export interface HistoryTimeouts {
   historyInactivityMs: number;
@@ -24,9 +33,16 @@ export interface HistoryTimeouts {
   historyResponseMs: number;
 }
 
+export interface HistoryRestoreResult {
+  added: number;
+  /** false si ni IndexedDB ni le secours local n'ont accepté l'écriture. */
+  saved: boolean;
+}
+
 export interface HistoryTransferDeps {
   now: () => number;
   timeouts: HistoryTimeouts;
+  /** Ancien stockage localStorage (migration + secours), injectable. */
   storage: StorageLike | null | undefined;
   log: (step: string, message: string) => void;
   emit: () => void;
@@ -45,14 +61,22 @@ export interface HistoryTransferDeps {
 }
 
 export class HistoryTransfer {
-  private store: HistoryStore;
+  private store: HistoryStore = { header: null, rows: [] };
   private state: Omit<HistorySnapshot, 'store'> = {
     status: 'idle', announced: null, receivedRows: 0, newRows: 0,
     fragments: 0, gaps: 0, invalidFrames: 0, message: null,
+    storageState: 'loading', storageError: null,
   };
+  /** Chargement IndexedDB + migration héritée, lancé à la construction. */
+  private readonly ready: Promise<void>;
   private assembler: HistoryAssembler | null = null;
   private rows: HistoryRow[] = [];
   private baseline = new Set<string>();
+  /** Sous-ensemble certifié (non partiel) de la borne : seul lui arme l'arrêt. */
+  private baselineCertified = new Set<string>();
+  /** « Tout retélécharger » : aucun arrêt anticipé, même certifié. */
+  private fullDownload = false;
+  private partialOverlapLogged = false;
   private knownStreak = 0;
   private inactivityTimer: ReturnType<typeof setTimeout> | null = null;
   private noLineTimer: ReturnType<typeof setTimeout> | null = null;
@@ -62,9 +86,150 @@ export class HistoryTransfer {
   private residualFragments = 0;
   private finishResolve: ((reason: string) => void) | null = null;
   private finishing = false;
+  /** Démarrage en cours (attente du chargement IndexedDB) : anti-doublon. */
+  private starting = false;
+  /** Sauvegarde de fin de transfert en cours : les autres opérations l'attendent. */
+  private pendingPersist: Promise<{ ok: boolean; note: string }> | null = null;
+  /** L'erreur de stockage affichée vient d'une sauvegarde échouée (pas de la migration). */
+  private persistErrorActive = false;
+  /**
+   * Persistance incrémentale (audit 13/12/2026, app tuée pendant le
+   * transfert) : toutes les INCREMENTAL_PERSIST_EVERY lignes reçues, le
+   * lot est upserté dans IndexedDB en partial=true, sans attendre la
+   * fin. Si l'app est tuée, ces lignes survivent ; partielles, elles
+   * n'arment pas l'arrêt anticipé du transfert suivant, qui les
+   * traverse pour récupérer les manquantes (même marqueur que
+   * l'annulation). Perte bornée à < 50 lignes, les plus récentes,
+   * encore dans le tampon VMI. La chaîne sérialise les lots et la
+   * sauvegarde finale l'attend (pendingPersist) : un lot tardif ne
+   * peut ni rétrograder une ligne certifiée (règle d'upsert) ni
+   * ressusciter après un effacement.
+   */
+  private persistedRows = 0;
+  private incrementalPersist: Promise<void> = Promise.resolve();
 
   constructor(private readonly deps: HistoryTransferDeps) {
-    this.store = loadHistory(deps.storage);
+    this.ready = this.load();
+  }
+
+  private legacyStorage(): StorageLike | null {
+    return this.deps.storage === undefined ? defaultLegacyStorage() : this.deps.storage;
+  }
+
+  /**
+   * Chargement initial asynchrone (IndexedDB) avec migration sans perte
+   * de l'ancien localStorage : voir loadBleHistory. Le snapshot part en
+   * 'loading' puis émet dès que l'historique est là ; tout échec reste
+   * visible (storageError) et les lignes récupérables sont affichées.
+   */
+  private async load(): Promise<void> {
+    const result = await loadBleHistory(this.legacyStorage());
+    this.store = result.store;
+    this.state = {
+      ...this.state,
+      storageState: result.storageError ? 'error' : 'ready',
+      storageError: result.storageError,
+      message: result.migratedRows > 0 && !result.storageError
+        ? `Historique migré vers IndexedDB : ${result.migratedRows} ligne(s) `
+          + 'transférée(s) et vérifiée(s), ancien stockage local supprimé.'
+        : this.retentionMessage(),
+    };
+    if (result.migratedRows > 0) {
+      this.deps.log('history.storage',
+        `migration localStorage → IndexedDB : ${result.migratedRows} ligne(s) vérifiée(s)`
+        + `${result.legacyKept ? ', ancienne clé conservée (voir message)' : ', ancienne clé supprimée'}`);
+    }
+    if (result.storageError) this.deps.log('history.storage', result.storageError);
+    this.deps.emit();
+  }
+
+  /** Avertissement de rétention selon le compte actuel, ou null. */
+  private retentionMessage(): string | null {
+    const count = this.store.rows.length;
+    const level = historyRetentionLevel(count);
+    if (level === 'full') {
+      return `Plafond de conservation atteint : ${count} relevés (plafond `
+        + `${HISTORY_MAX_ROWS}). Aucune suppression automatique : exporte un CSV `
+        + 'ou une sauvegarde, puis efface manuellement si tu veux repartir de zéro.';
+    }
+    if (level === 'warning') {
+      return `Historique presque plein : ${count} relevés sur ${HISTORY_MAX_ROWS} `
+        + `(alerte dès ${HISTORY_WARN_ROWS}). Pense à exporter une sauvegarde ; `
+        + 'aucune suppression automatique.';
+    }
+    return null;
+  }
+
+  /**
+   * Persiste des lignes dans IndexedDB ; en cas d'échec, secours dans
+   * l'ancien localStorage (fusionné au prochain lancement) et erreur
+   * visible dans tous les cas. Retourne le texte à joindre au message.
+   */
+  private async persist(
+    rows: HistoryRow[], header: string | null,
+  ): Promise<{ ok: boolean; note: string }> {
+    const saved: HistorySaveResult = await saveBleHistoryRows(rows, header);
+    if (saved.ok) {
+      // Ne lever que l'erreur d'une sauvegarde précédente : une erreur de
+      // migration (ancienne copie conservée) doit rester visible.
+      if (this.persistErrorActive) {
+        this.persistErrorActive = false;
+        this.state = { ...this.state, storageState: 'ready', storageError: null };
+      }
+      const retention = this.retentionMessage();
+      return { ok: true, note: retention ? ` · ${retention}` : '' };
+    }
+    const fallback = writeLegacyHistory(this.store, this.legacyStorage());
+    const message = `${saved.storageError} `
+      + (fallback
+        ? 'Copie de secours enregistrée dans l’ancien stockage local : elle sera '
+          + 'fusionnée dans IndexedDB au prochain lancement. Exporte une sauvegarde par prudence.'
+        : 'Secours local également impossible : ces lignes ne sont qu’en mémoire, '
+          + 'exporte un CSV ou une sauvegarde avant de fermer l’application.');
+    this.persistErrorActive = true;
+    this.state = { ...this.state, storageState: 'error', storageError: message };
+    this.deps.log('history.storage', message);
+    return { ok: false, note: ` · ATTENTION stockage : ${message}` };
+  }
+
+  /**
+   * Enregistre le lot de lignes reçues depuis le dernier lot (voir
+   * persistedRows). N'utilise pas persist() : le store n'est pas encore
+   * fusionné pendant le transfert, son secours localStorage écrirait
+   * l'ancien historique. Un échec est visible et sera réessayé par la
+   * sauvegarde finale, qui ré-upserte toutes les lignes reçues.
+   */
+  private queueIncrementalPersist(): void {
+    const batch = this.rows.slice(this.persistedRows);
+    if (batch.length === 0) return;
+    this.persistedRows = this.rows.length;
+    const header = this.store.header;
+    this.incrementalPersist = this.incrementalPersist.then(async () => {
+      let saved: HistorySaveResult;
+      try {
+        saved = await saveBleHistoryRows(batch, header);
+      } catch (error) {
+        saved = {
+          ok: false, total: null, retention: 'ok',
+          storageError: `Enregistrement intermédiaire échoué (${errorMessage(error)}).`,
+        };
+      }
+      if (saved.ok) {
+        if (this.persistErrorActive) {
+          this.persistErrorActive = false;
+          this.state = { ...this.state, storageState: 'ready', storageError: null };
+          this.deps.emit();
+        }
+        return;
+      }
+      const message = `${saved.storageError} Enregistrement intermédiaire `
+        + 'impossible : les lignes reçues restent en mémoire et seront '
+        + 'réessayées en fin de transfert — ne ferme pas l’application.';
+      this.persistErrorActive = true;
+      this.state = { ...this.state, storageState: 'error', storageError: message };
+      this.deps.log('history.storage', message);
+      this.deps.emit();
+    });
   }
 
   get active(): boolean { return this.assembler !== null; }
@@ -103,26 +268,62 @@ export class HistoryTransfer {
    * Téléchargement de l'historique (séquence vérifiée capture VMI+ / Vmi2) :
    * 0x2C → 0x50, 0x20 → compteur annoncé, 0x22 → flood 0x30.
    * Polling suspendu pendant le transfert ; fin sur compteur atteint,
-   * borne déjà connue (transfert certifié précédent), inactivité 20 s
-   * ou annulation. Session longue recommandée : ne pas déconnecter.
+   * borne déjà connue CERTIFIÉE, inactivité 20 s ou annulation.
+   * Session longue recommandée : ne pas déconnecter.
+   *
+   * Borne (audit 13/12/2026, point 1) : seules les lignes connues
+   * certifiées (partial=false, transfert précédent complet) arment
+   * l'arrêt anticipé. Une ligne connue partielle prouve au contraire
+   * qu'un transfert précédent a été coupé ou lacunaire : des lignes
+   * peuvent manquer sous elle, le flood la traverse donc pour les
+   * récupérer (coupure à 4/10 : l'ancien arrêt aux dates connues
+   * restait à 4 pour toujours). L'arrêt rapide est conservé quand
+   * l'historique local est complet sans lacune connue. Le marqueur
+   * « transfert incomplet » existe déjà : c'est le drapeau partial
+   * persisté par ligne (IndexedDB), pas besoin d'un marqueur global.
+   * `full: true` (« Tout retélécharger ») désarme tout arrêt anticipé :
+   * échappatoire manuelle si un doute subsiste.
    */
-  async download(): Promise<void> {
+  async download(options: { full?: boolean } = {}): Promise<void> {
     if (!this.deps.isConnected()) {
       this.deps.log('history', 'ignoré : non connecté');
       return;
     }
-    if (this.assembler) {
+    if (this.assembler || this.starting) {
       this.deps.log('history', 'ignoré : transfert déjà en cours');
       return;
     }
+    this.starting = true;
+    try {
+      // La borne d'arrêt anticipé exige l'historique local chargé/migré,
+      // et une sauvegarde précédente terminée.
+      await this.ready;
+      await this.pendingPersist?.catch(() => undefined);
+    } finally {
+      this.starting = false;
+    }
+    if (!this.deps.isConnected() || this.assembler) return;
     const gen = this.deps.generation();
     this.rows = [];
+    this.persistedRows = 0;
     this.baseline = baselineKeys(this.store);
+    this.baselineCertified = new Set(
+      this.store.rows.filter((r) => !r.partial).map((r) => r.key));
+    this.fullDownload = options.full === true;
+    this.partialOverlapLogged = false;
     this.knownStreak = 0;
-    if (this.baseline.size > 0) {
-      this.deps.log('history', `${this.baseline.size} ligne(s) déjà connue(s) localement : arrêt dès recouvrement confirmé`);
+    if (this.fullDownload) {
+      this.deps.log('history', 'tout retélécharger : aucun arrêt anticipé, relecture complète du tampon VMI');
+    } else if (this.baseline.size > 0) {
+      const partialCount = this.baseline.size - this.baselineCertified.size;
+      this.deps.log('history', `${this.baseline.size} ligne(s) déjà connue(s) localement`
+        + ` (${this.baselineCertified.size} certifiée(s), ${partialCount} partielle(s)) : `
+        + (partialCount > 0
+          ? 'les partielles n’arrêtent pas le transfert, pour récupérer les lignes manquantes sous la borne'
+          : 'arrêt dès recouvrement confirmé'));
     }
     this.state = {
+      ...this.state,
       status: 'downloading', announced: null, receivedRows: 0, newRows: 0,
       fragments: 0, gaps: 0, invalidFrames: 0,
       message: 'Préparation du transfert… garde la session ouverte (plusieurs minutes).',
@@ -140,22 +341,32 @@ export class HistoryTransfer {
       }
       this.state.receivedRows++;
       this.armNoLine();
-      if (this.baseline.has(parsed.key)) {
-        // Recouvrement avec l'historique local (ordre décroissant) :
-        // 3 lignes connues consécutives confirment qu'on a atteint les
-        // dates déjà téléchargées — arrêt, même si le transfert
-        // précédent avait des lacunes (lignes partielles incluses).
+      if (!this.fullDownload && this.baselineCertified.has(parsed.key)) {
+        // Recouvrement certifié (ordre décroissant) : 3 lignes connues
+        // complètes consécutives confirment qu'on a atteint les dates
+        // déjà téléchargées sans lacune connue en dessous — arrêt rapide.
         this.knownStreak++;
         if (this.knownStreak >= 3) {
           this.deps.log('history', `arrêt à la date déjà connue (${parsed.date}) : `
-            + `${this.knownStreak} lignes consécutives déjà présentes localement`);
+            + `${this.knownStreak} lignes certifiées consécutives déjà présentes localement`);
           this.finish('date déjà connue atteinte', this.state.gaps === 0);
           return;
         }
       } else {
         this.knownStreak = 0;
+        if (!this.fullDownload && this.baseline.has(parsed.key)
+          && !this.partialOverlapLogged) {
+          // Ligne connue mais partielle : le transfert précédent était
+          // incomplet, des lignes peuvent manquer plus bas — on traverse.
+          this.partialOverlapLogged = true;
+          this.deps.log('history', `ligne déjà connue mais partielle (${parsed.date}) : `
+            + 'transfert précédent incomplet, poursuite pour récupérer les lignes manquantes');
+        }
       }
       this.rows.push({ ...parsed, partial: true });
+      if (this.rows.length - this.persistedRows >= INCREMENTAL_PERSIST_EVERY) {
+        this.queueIncrementalPersist();
+      }
       if (this.state.announced !== null && this.state.receivedRows >= this.state.announced) {
         this.finish('compteur annoncé atteint', this.state.gaps === 0);
       }
@@ -222,26 +433,73 @@ export class HistoryTransfer {
     }
   }
 
-  /** Efface l'historique BLE local (confirmation côté UI). */
-  clear(): void {
+  /**
+   * Efface l'historique BLE local (confirmation côté UI). IndexedDB
+   * d'abord, ancienne clé ensuite, affichage vidé seulement si les deux
+   * ont réussi : un échec laisse les lignes visibles et signalées
+   * (jamais d'effacement fantôme, jamais de résurrection silencieuse).
+   */
+  async clear(): Promise<boolean> {
+    await this.ready;
+    await this.pendingPersist?.catch(() => undefined);
+    if (this.assembler || this.starting) {
+      const message = 'Effacement refusé pendant un transfert d’historique : '
+        + 'termine ou annule le transfert d’abord.';
+      this.state = { ...this.state, storageError: message };
+      this.deps.log('history.storage', message);
+      this.deps.emit();
+      return false;
+    }
+    const cleared = await clearBleHistory();
+    if (!cleared.ok) {
+      this.state = {
+        ...this.state, storageState: 'error', storageError: cleared.storageError,
+      };
+      this.deps.log('history.storage', cleared.storageError ?? 'effacement échoué');
+      this.deps.emit();
+      return false;
+    }
+    const legacy = this.legacyStorage();
+    if (readLegacyHistory(legacy).present && !removeLegacyHistory(legacy)) {
+      // IndexedDB est vide mais l'ancienne copie subsiste : elle serait
+      // re-migrée au prochain lancement. Le dire, garder l'affichage.
+      const message = 'Historique IndexedDB effacé, mais l’ancien stockage local '
+        + 'n’a pas pu être supprimé : ses lignes peuvent réapparaître au prochain '
+        + 'lancement. Réessaie l’effacement.';
+      this.state = { ...this.state, storageState: 'error', storageError: message };
+      this.deps.log('history.storage', message);
+      this.deps.emit();
+      return false;
+    }
     this.store = { header: null, rows: [] };
-    saveHistory(this.store, this.deps.storage);
+    this.persistErrorActive = false;
+    this.state = {
+      ...this.state, storageState: 'ready', storageError: null,
+      message: 'Historique BLE local effacé.',
+    };
     this.deps.log('history', 'historique local effacé par l’utilisateur');
     this.deps.emit();
+    return true;
   }
 
   /** Restaure des lignes d'historique depuis une sauvegarde (fusion dédupliquée). */
-  restoreLines(lines: string[], header: string | null): number {
+  async restoreLines(
+    lines: string[], header: string | null,
+  ): Promise<HistoryRestoreResult> {
+    await this.ready;
+    await this.pendingPersist?.catch(() => undefined);
     const rows = lines
       .map((line) => parseHistoryRow(line))
       .filter((r): r is NonNullable<typeof r> => r !== null)
       .map((r) => ({ ...r, partial: false }));
-    if (header && !this.store.header) this.store.header = header;
+    const headerToSave = header && !this.store.header ? header : null;
+    if (headerToSave) this.store.header = headerToSave;
     const added = mergeHistoryRows(this.store, rows);
-    saveHistory(this.store, this.deps.storage);
-    this.deps.log('history', `restauration sauvegarde : ${added} ligne(s) ajoutée(s)`);
+    const persisted = await this.persist(rows, headerToSave);
+    this.deps.log('history',
+      `restauration sauvegarde : ${added} ligne(s) ajoutée(s)${persisted.note}`);
     this.deps.emit();
-    return added;
+    return { added, saved: persisted.ok };
   }
 
   /** Annulation manuelle : la VMI peut continuer d'émettre, on ignore. */
@@ -253,13 +511,32 @@ export class HistoryTransfer {
     this.deps.emit();
   }
 
+  /**
+   * Fin de flood propre : le flux s'est arrêté de lui-même (silence),
+   * sans aucune lacune de séquence, liaison toujours vivante, au moins
+   * une ligne reçue. Le compteur annoncé ne peut pas être le seul
+   * critère de complétude : c'est la taille du tampon VMI (824), pas
+   * le nombre de lignes occupées (800 constatées) — exiger
+   * received >= announced laisserait toutes les lignes partielles et
+   * forcerait un transfert complet à chaque fois, puisque les
+   * partielles n'arment plus l'arrêt anticipé. Un flood contigu en
+   * séquences qui se tait liaison vivante est donc certifié ; une
+   * coupure (déconnexion/annulation) ou des lacunes ne le sont jamais.
+   * Risque résiduel assumé : une VMI qui se figerait en plein flood
+   * > 20 s sans couper la liaison certifierait un transfert tronqué —
+   * le bouton « Tout retélécharger » est l'échappatoire.
+   */
+  private cleanFloodEnd(): boolean {
+    return this.state.gaps === 0 && this.state.invalidFrames === 0
+      && this.state.receivedRows > 0 && this.deps.isConnected();
+  }
+
   private armInactivity(): void {
     if (this.inactivityTimer) clearTimeout(this.inactivityTimer);
     this.inactivityTimer = setTimeout(() => {
       this.finish(
         `inactivité ${Math.round(this.deps.timeouts.historyInactivityMs / 1000)} s sans fragment`,
-        this.state.gaps === 0 && this.state.announced !== null
-          && this.state.receivedRows >= this.state.announced);
+        this.cleanFloodEnd());
     }, this.deps.timeouts.historyInactivityMs);
   }
 
@@ -269,7 +546,9 @@ export class HistoryTransfer {
     this.noLineTimer = setTimeout(() => {
       this.deps.log('history', `aucune nouvelle ligne utile depuis ${Math.round(this.deps.timeouts.historyNoLineMs / 1000)} s`
         + ` (${this.state.receivedRows}${this.state.announced !== null ? `/${this.state.announced}` : ''}) : fin du transfert, lignes conservées`);
-      this.finish('aucune nouvelle ligne utile', false);
+      // Même certification qu'en inactivité si le flood s'est tu proprement
+      // (un flot de trames invalides a gaps > 0 : jamais certifié).
+      this.finish('aucune nouvelle ligne utile', this.cleanFloodEnd());
     }, this.deps.timeouts.historyNoLineMs);
   }
 
@@ -339,7 +618,11 @@ export class HistoryTransfer {
     const rows = this.rows.map((r) => ({ ...r, partial: !certified }));
     this.rows = [];
     const added = mergeHistoryRows(this.store, rows);
-    const saved = saveHistory(this.store, this.deps.storage);
+    const baseMessage = `Terminé (${reason}) : ${this.state.receivedRows} lignes reçues, `
+      + `${added} nouvelles, ${this.store.rows.length} au total en local`
+      + `${stats.gaps > 0 ? ` · ${stats.gaps} incident(s) de réception` : ''}`
+      + `${this.state.announced !== null && this.state.receivedRows < this.state.announced
+        ? ` · ~${this.state.announced - this.state.receivedRows} ligne(s) annoncée(s) non reçue(s)` : ''}`;
     this.state = {
       ...this.state,
       status: reason === 'annulé' ? 'cancelled' : 'done',
@@ -347,17 +630,12 @@ export class HistoryTransfer {
       fragments: stats.fragmentsAccepted,
       gaps: stats.gaps,
       invalidFrames: stats.invalidFrames,
-      message: `Terminé (${reason}) : ${this.state.receivedRows} lignes reçues, `
-        + `${added} nouvelles, ${this.store.rows.length} au total en local`
-        + `${stats.gaps > 0 ? ` · ${stats.gaps} incident(s) de réception` : ''}`
-        + `${this.state.announced !== null && this.state.receivedRows < this.state.announced
-          ? ` · ~${this.state.announced - this.state.receivedRows} ligne(s) annoncée(s) non reçue(s)` : ''}`
-        + `${saved ? '' : ' · stockage local indisponible'}.`,
+      message: `${baseMessage} · enregistrement local en cours…`,
     };
-    this.deps.log('history.finish', this.state.message ?? reason);
     // Reprise de session après transfert (constat 13/12/2026) : le watchdog
     // ne doit pas compter le temps du transfert, l'écran reste maintenu tant
-    // que la session vit, et le polling repart immédiatement.
+    // que la session vit, et le polling repart immédiatement. Elle n'attend
+    // pas la sauvegarde IndexedDB, qui ne bloque pas le polling.
     this.deps.markValidFrame();
     if (this.deps.isConnected()) {
       this.deps.acquireWakeLock();
@@ -365,9 +643,25 @@ export class HistoryTransfer {
     } else {
       this.deps.releaseWakeLock();
     }
-    const finish = this.finishResolve;
-    this.finishResolve = null;
-    finish?.(reason);
     this.deps.emit();
+    // Sauvegarde asynchrone (upsert des seules lignes reçues + en-tête) :
+    // le message final et la résolution de download() attendent son issue,
+    // pour ne jamais annoncer « terminé » avant de savoir si c'est stocké.
+    // Elle attend d'abord la chaîne incrémentale : pendingPersist couvre
+    // donc aussi les lots intermédiaires, ce que clear()/download()/
+    // restoreLines() attendent déjà (pas de résurrection après effacement).
+    const persisting = this.incrementalPersist
+      .catch(() => undefined)
+      .then(() => this.persist(rows, this.store.header));
+    this.pendingPersist = persisting;
+    void persisting.then(({ note }) => {
+      if (this.pendingPersist === persisting) this.pendingPersist = null;
+      this.state = { ...this.state, message: `${baseMessage}${note}.` };
+      this.deps.log('history.finish', this.state.message ?? reason);
+      const finish = this.finishResolve;
+      this.finishResolve = null;
+      finish?.(reason);
+      this.deps.emit();
+    });
   }
 }

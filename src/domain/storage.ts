@@ -1,12 +1,39 @@
 /**
- * Stockage IndexedDB : relevés importés et archives sources originales.
- * L'historique BLE reste géré par la session (localStorage) ; les imports
- * et archives, potentiellement volumineux, vivent ici.
+ * Stockage IndexedDB : historique BLE, relevés importés et archives
+ * sources originales.
+ *
+ * Historique BLE (audit externe, point 4) : il vivait en localStorage
+ * (clé `vmi3-history-v1`, ~461 octets/relevé, quota ~5 Mio, jamais
+ * purgé) ; il vit désormais dans le store `history` (une ligne par
+ * relevé, clé de déduplication en keyPath), l'en-tête CSV dans `kv`.
+ * La migration depuis localStorage est sans perte : fusion dédupliquée
+ * en transaction atomique, relecture de vérification, et suppression de
+ * l'ancienne clé seulement après vérification complète. Tout échec
+ * conserve la source intacte, est signalé à l'UI et réessayé au
+ * lancement suivant. Voir loadBleHistory.
+ *
+ * Version 2 de la base : l'upgrade ajoute le store `history` sans
+ * toucher `kv`/`archives` (imports et archives préservés). Attention
+ * retour arrière : une ancienne version de l'app (base v1) ne sait pas
+ * ouvrir une base v2 — imports/archives/historique y paraîtront vides
+ * (sans être détruits) jusqu'à réinstallation de la nouvelle version.
  */
-import { isValidRecord, type VmiRecord } from './records';
+import {
+  defaultLegacyStorage, historyRetentionLevel, mergeHistoryRows,
+  normalizeHistoryRow, readLegacyHistory, removeLegacyHistory,
+  HISTORY_MAX_ROWS,
+  type HistoryRetentionLevel, type HistoryRow, type HistoryStore,
+  type StorageLike,
+} from './history';
+import { dedupeRecords, isValidRecord, type VmiRecord } from './records';
 
 const DB_NAME = 'vmi3';
-const DB_VERSION = 1;
+const DB_VERSION = 2;
+const HISTORY_STORE = 'history';
+const HISTORY_META_KEY = 'history-meta-v1';
+const IMPORTED_KEY = 'imported-records-v1';
+/** Ouverture bornée : une base bloquée (autre onglet) ne doit pas pendre l'UI. */
+const OPEN_TIMEOUT_MS = 15_000;
 
 export interface SourceArchive {
   sha256: string;
@@ -17,83 +44,400 @@ export interface SourceArchive {
   base64: string;
 }
 
+interface HistoryMeta {
+  header: string | null;
+  updatedAt: number;
+}
+
 function openDb(): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
-    const request = indexedDB.open(DB_NAME, DB_VERSION);
+    let settled = false;
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      reject(new Error('IndexedDB bloquée (autre onglet ?) : ouverture abandonnée après 15 s'));
+    }, OPEN_TIMEOUT_MS);
+    let request: IDBOpenDBRequest;
+    try {
+      request = indexedDB.open(DB_NAME, DB_VERSION);
+    } catch (error) {
+      clearTimeout(timer);
+      reject(error instanceof Error ? error : new Error('IndexedDB indisponible'));
+      return;
+    }
     request.onupgradeneeded = () => {
       const db = request.result;
       if (!db.objectStoreNames.contains('kv')) db.createObjectStore('kv');
       if (!db.objectStoreNames.contains('archives')) {
         db.createObjectStore('archives', { keyPath: 'sha256' });
       }
+      if (!db.objectStoreNames.contains(HISTORY_STORE)) {
+        db.createObjectStore(HISTORY_STORE, { keyPath: 'key' });
+      }
     };
-    request.onsuccess = () => resolve(request.result);
-    request.onerror = () => reject(request.error ?? new Error('IndexedDB indisponible'));
+    request.onsuccess = () => {
+      const db = request.result;
+      if (settled) { db.close(); return; }
+      settled = true;
+      clearTimeout(timer);
+      // Ne jamais bloquer un futur upgrade depuis un autre onglet.
+      db.onversionchange = () => db.close();
+      resolve(db);
+    };
+    request.onerror = () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      reject(request.error ?? new Error('IndexedDB indisponible'));
+    };
   });
 }
 
-async function tx<T>(
-  store: string, mode: IDBTransactionMode, run: (s: IDBObjectStore) => IDBRequest<T>,
+function requestToPromise<T>(request: IDBRequest<T>): Promise<T> {
+  return new Promise((resolve, reject) => {
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error ?? new Error('Erreur IndexedDB'));
+  });
+}
+
+/**
+ * Transaction IndexedDB complète : on attend le commit (oncomplete),
+ * pas seulement le succès des requêtes — une écriture n'est durable
+ * qu'au commit. Le callback peut enchaîner des requêtes en awaitant
+ * leurs promesses (motif standard, cf. bibliothèque `idb`) : la
+ * transaction reste active tant que des requêtes sont en cours, et
+ * tout échec l'annule en bloc (aucune écriture partielle).
+ */
+async function transact<T>(
+  stores: string[],
+  mode: IDBTransactionMode,
+  run: (tx: IDBTransaction) => Promise<T>,
 ): Promise<T> {
   const db = await openDb();
   try {
-    return await new Promise<T>((resolve, reject) => {
-      const request = run(db.transaction(store, mode).objectStore(store));
-      request.onsuccess = () => resolve(request.result);
-      request.onerror = () => reject(request.error ?? new Error('Erreur IndexedDB'));
+    const tx = db.transaction(stores, mode);
+    const committed = new Promise<void>((resolve, reject) => {
+      tx.oncomplete = () => resolve();
+      tx.onabort = () => reject(tx.error ?? new Error('Transaction IndexedDB annulée'));
+      tx.onerror = () => reject(tx.error ?? new Error('Erreur IndexedDB'));
     });
+    // Évite un rejet non géré si `run` échoue avant l'attente du commit.
+    committed.catch(() => undefined);
+    let result: T;
+    try {
+      result = await run(tx);
+    } catch (error) {
+      // Annuler explicitement : sans abort, des requêtes déjà émises
+      // pourraient committer malgré l'échec du callback.
+      try { tx.abort(); } catch { /* déjà annulée par l'erreur de requête */ }
+      await committed.catch(() => undefined);
+      throw error;
+    }
+    await committed;
+    return result;
   } finally {
     db.close();
   }
 }
 
-const IMPORTED_KEY = 'imported-records-v1';
+function errorText(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+// --- Historique BLE ---
+
+export interface HistoryLoadResult {
+  /** Historique utilisable (IndexedDB ∪ ancien localStorage si présent). */
+  store: HistoryStore;
+  /** Échec de stockage à afficher ; null si tout est en ordre. */
+  storageError: string | null;
+  /** Lignes héritées migrées et vérifiées pendant ce chargement. */
+  migratedRows: number;
+  /** L'ancienne clé localStorage subsiste (migration incomplète). */
+  legacyKept: boolean;
+}
+
+export interface HistorySaveResult {
+  ok: boolean;
+  /** Total de lignes dans IndexedDB après écriture (null si échec). */
+  total: number | null;
+  retention: HistoryRetentionLevel;
+  storageError: string | null;
+}
+
+/**
+ * Charge l'historique BLE et migre l'ancien format si nécessaire.
+ *
+ * Séquence sans perte, idempotente :
+ * 1. relire IndexedDB et l'ancien localStorage (jamais modifié ici) ;
+ * 2. si l'ancien format contient des lignes (ou un en-tête) absents
+ *    d'IndexedDB — premier lancement, ou crash entre commit et
+ *    suppression de la clé, ou copie de secours — les fusionner par
+ *    upsert dédupliqué en une transaction atomique ;
+ * 3. relire IndexedDB et vérifier que chaque clé source y est présente
+ *    (compte migré == compte source unique, en-tête compris) ;
+ * 4. seulement alors, supprimer l'ancienne clé.
+ * Échec à une étape, entrées héritées inexploitables ou JSON corrompu :
+ * la source reste intacte, l'erreur est retournée pour affichage, et le
+ * prochain lancement réessaie. Les lignes valides restent utilisables
+ * en mémoire dans tous les cas (union des deux sources).
+ */
+export async function loadBleHistory(
+  legacyStorage: StorageLike | null | undefined = undefined,
+): Promise<HistoryLoadResult> {
+  const legacy = readLegacyHistory(
+    legacyStorage === undefined ? defaultLegacyStorage() : legacyStorage);
+  let idbStore: HistoryStore;
+  try {
+    idbStore = await readHistoryFromIdb();
+  } catch (error) {
+    // IndexedDB illisible : ne rien écraser, servir l'ancien format en
+    // mémoire et le dire. La migration réessaiera au prochain lancement.
+    return {
+      store: legacy.store,
+      storageError: `Historique IndexedDB illisible (${errorText(error)}) : `
+        + (legacy.present
+          ? 'ancien stockage local utilisé en attendant, rien n’a été supprimé.'
+          : 'aucun historique local récupérable pour le moment, rien n’a été supprimé.'),
+      migratedRows: 0,
+      legacyKept: legacy.present,
+    };
+  }
+
+  if (!legacy.present) {
+    return { store: idbStore, storageError: null, migratedRows: 0, legacyKept: false };
+  }
+  if (legacy.corrupt) {
+    return {
+      store: idbStore,
+      storageError: 'Ancien historique local illisible (données corrompues) : '
+        + 'conservé tel quel pour récupération manuelle, migration impossible. '
+        + 'Exporte une sauvegarde, puis efface l’historique local si tu acceptes de le perdre.',
+      migratedRows: 0,
+      legacyKept: true,
+    };
+  }
+
+  const sourceRows = legacy.store.rows;
+  const headerToMigrate = idbStore.header === null ? legacy.store.header : null;
+  let migratedRows = 0;
+  try {
+    if (sourceRows.length > 0 || headerToMigrate !== null) {
+      const saved = await saveBleHistoryRows(sourceRows, headerToMigrate);
+      if (!saved.ok) throw new Error(saved.storageError ?? 'écriture refusée');
+      migratedRows = sourceRows.length;
+    }
+    // Vérification par relecture : chaque clé source doit être présente.
+    const verified = await readHistoryFromIdb();
+    const verifiedKeys = new Set(verified.rows.map((r) => r.key));
+    const missing = sourceRows.filter((r) => !verifiedKeys.has(r.key));
+    if (missing.length > 0) {
+      throw new Error(`vérification incomplète : ${missing.length} ligne(s) absente(s) après écriture`);
+    }
+    if (legacy.store.header !== null && verified.header === null) {
+      throw new Error('vérification incomplète : en-tête absent après écriture');
+    }
+    if (legacy.invalidEntries > 0) {
+      // Lignes valides migrées, mais des entrées inexploitables subsistent
+      // dans la source : la conserver intacte plutôt que les perdre.
+      return {
+        store: verified,
+        storageError: `Migration partielle : ${sourceRows.length} ligne(s) migrée(s), `
+          + `mais ${legacy.invalidEntries} entrée(s) de l’ancien stockage sont inexploitables. `
+          + 'Ancien stockage conservé intact ; exporte une sauvegarde avant tout effacement.',
+        migratedRows,
+        legacyKept: true,
+      };
+    }
+    const removed = removeLegacyHistory(
+      legacyStorage === undefined ? defaultLegacyStorage() : legacyStorage);
+    if (!removed) {
+      return {
+        store: verified,
+        storageError: 'Historique migré et vérifié dans IndexedDB, mais l’ancien '
+          + 'stockage local n’a pas pu être supprimé : la migration se refera '
+          + 'sans doublon au prochain lancement.',
+        migratedRows,
+        legacyKept: true,
+      };
+    }
+    return { store: verified, storageError: null, migratedRows, legacyKept: false };
+  } catch (error) {
+    // Échec partiel : source intacte, union utilisable en mémoire, réessai
+    // au prochain lancement (la fusion dédupliquée ne duplique rien).
+    const union: HistoryStore = {
+      header: idbStore.header ?? legacy.store.header,
+      rows: [...idbStore.rows],
+    };
+    mergeHistoryRows(union, sourceRows);
+    return {
+      store: union,
+      storageError: `Migration de l’historique vers IndexedDB échouée (${errorText(error)}) : `
+        + 'ancien stockage conservé intact, nouvel essai au prochain lancement. '
+        + 'Tes lignes restent affichées ; exporte une sauvegarde par prudence.',
+      migratedRows: 0,
+      legacyKept: true,
+    };
+  }
+}
+
+async function readHistoryFromIdb(): Promise<HistoryStore> {
+  return transact([HISTORY_STORE, 'kv'], 'readonly', async (tx) => {
+    const [rawRows, rawMeta] = await Promise.all([
+      requestToPromise(tx.objectStore(HISTORY_STORE).getAll()),
+      requestToPromise(tx.objectStore('kv').get(HISTORY_META_KEY)),
+    ]);
+    const store: HistoryStore = {
+      header: rawMeta && typeof rawMeta === 'object'
+        && typeof (rawMeta as HistoryMeta).header === 'string'
+        ? (rawMeta as HistoryMeta).header
+        : null,
+      rows: [],
+    };
+    const rows = (Array.isArray(rawRows) ? rawRows : [])
+      .map(normalizeHistoryRow)
+      .filter((r): r is HistoryRow => r !== null);
+    mergeHistoryRows(store, rows);
+    return store;
+  });
+}
+
+/**
+ * Enregistre des lignes (fin de transfert, restauration, migration) par
+ * upsert dédupliqué en une transaction atomique : une ligne complète
+ * remplace sa version partielle, jamais l'inverse ; les lignes déjà en
+ * base et absentes de `rows` sont conservées (aucune suppression ici).
+ * Le plafond de rétention est souple : au-delà, on enregistre quand
+ * même et on signale le niveau — jamais de purge silencieuse.
+ */
+export async function saveBleHistoryRows(
+  rows: HistoryRow[],
+  header: string | null,
+  options: { maxRows?: number } = {},
+): Promise<HistorySaveResult> {
+  const maxRows = options.maxRows ?? HISTORY_MAX_ROWS;
+  try {
+    const total = await transact([HISTORY_STORE, 'kv'], 'readwrite', async (tx) => {
+      const store = tx.objectStore(HISTORY_STORE);
+      const existingCount = await requestToPromise(store.count());
+      // Dédupliquer l'entrée elle-même (complète préférée à partielle).
+      const incoming: HistoryStore = { header: null, rows: [] };
+      mergeHistoryRows(incoming, rows);
+      const existing = await Promise.all(incoming.rows.map(async (row) => ({
+        row,
+        current: normalizeHistoryRow(await requestToPromise(store.get(row.key))),
+      })));
+      let added = 0;
+      for (const { row, current } of existing) {
+        if (!current) { store.put(row); added++; }
+        else if (current.partial && !row.partial) store.put(row);
+      }
+      if (header !== null) {
+        const meta: HistoryMeta = { header, updatedAt: Date.now() };
+        tx.objectStore('kv').put(meta, HISTORY_META_KEY);
+      }
+      return existingCount + added;
+    });
+    return {
+      ok: true,
+      total,
+      retention: historyRetentionLevel(total, maxRows),
+      storageError: null,
+    };
+  } catch (error) {
+    return {
+      ok: false,
+      total: null,
+      retention: 'ok',
+      storageError: `Enregistrement de l’historique dans IndexedDB échoué (${errorText(error)}).`,
+    };
+  }
+}
+
+/**
+ * Efface l'historique BLE d'IndexedDB (lignes + en-tête) en une
+ * transaction. L'appelant supprime ensuite l'ancienne clé localStorage
+ * et ne vide l'affichage qu'en cas de succès : un échec laisse les
+ * lignes visibles et signalées, jamais un effacement fantôme.
+ */
+export async function clearBleHistory(): Promise<{ ok: boolean; storageError: string | null }> {
+  try {
+    await transact([HISTORY_STORE, 'kv'], 'readwrite', async (tx) => {
+      tx.objectStore(HISTORY_STORE).clear();
+      const meta: HistoryMeta = { header: null, updatedAt: Date.now() };
+      tx.objectStore('kv').put(meta, HISTORY_META_KEY);
+    });
+    return { ok: true, storageError: null };
+  } catch (error) {
+    return {
+      ok: false,
+      storageError: `Effacement de l’historique dans IndexedDB échoué (${errorText(error)}) : lignes conservées.`,
+    };
+  }
+}
+
+// --- Relevés importés et archives sources ---
 
 export async function loadImportedRecords(): Promise<VmiRecord[]> {
   try {
-    const value = await tx<unknown>('kv', 'readonly', (s) => s.get(IMPORTED_KEY));
-    return Array.isArray(value) ? value.filter(isValidRecord) : [];
+    const value = await transact(['kv'], 'readonly', (tx) => (
+      requestToPromise(tx.objectStore('kv').get(IMPORTED_KEY))));
+    // Déduplication à la relecture : nettoie aussi les doublons exacts
+    // déjà stockés par un double import/restauration antérieur.
+    return Array.isArray(value) ? dedupeRecords(value.filter(isValidRecord)).records : [];
   } catch { return []; }
 }
 
 export async function saveImportedRecords(records: VmiRecord[]): Promise<boolean> {
   try {
-    await tx('kv', 'readwrite', (s) => s.put(records, IMPORTED_KEY));
+    // Point de passage unique import + restauration : dédupliquer ici
+    // empêche le stockage de grossir à chaque réimport du même fichier
+    // ou restauration de la même sauvegarde (doublons exacts seulement,
+    // voir dedupeRecords).
+    const deduped = dedupeRecords(records).records;
+    await transact(['kv'], 'readwrite', async (tx) => {
+      tx.objectStore('kv').put(deduped, IMPORTED_KEY);
+    });
     return true;
   } catch { return false; }
 }
 
 export async function saveArchive(archive: SourceArchive): Promise<boolean> {
   try {
-    await tx('archives', 'readwrite', (s) => s.put(archive));
+    await transact(['archives'], 'readwrite', async (tx) => {
+      tx.objectStore('archives').put(archive);
+    });
     return true;
   } catch { return false; }
 }
 
 export async function listArchives(): Promise<Omit<SourceArchive, 'base64'>[]> {
   try {
-    const db = await openDb();
-    try {
-      const metas = await new Promise<Omit<SourceArchive, 'base64'>[]>((resolve, reject) => {
-        const out: Omit<SourceArchive, 'base64'>[] = [];
-        const request = db.transaction('archives', 'readonly').objectStore('archives').openCursor();
-        request.onsuccess = () => {
-          const cursor = request.result;
-          if (!cursor) { resolve(out); return; }
-          const { base64: _base64, ...rest } = cursor.value as SourceArchive;
-          out.push(rest);
-          cursor.continue();
-        };
-        request.onerror = () => reject(request.error ?? new Error('Erreur IndexedDB'));
-      });
-      return metas.sort((a, b) => b.importedAt - a.importedAt);
-    } finally { db.close(); }
+    // Curseur plutôt que getAll : ne pas charger tous les contenus
+    // base64 en mémoire pour ne garder que les métadonnées.
+    return await transact(['archives'], 'readonly', (tx) => new Promise((resolve, reject) => {
+      const metas: Omit<SourceArchive, 'base64'>[] = [];
+      const request = tx.objectStore('archives').openCursor();
+      request.onsuccess = () => {
+        const cursor = request.result;
+        if (!cursor) {
+          resolve(metas.sort((a, b) => b.importedAt - a.importedAt));
+          return;
+        }
+        const { base64: _base64, ...rest } = cursor.value as SourceArchive;
+        metas.push(rest);
+        cursor.continue();
+      };
+      request.onerror = () => reject(request.error ?? new Error('Erreur IndexedDB'));
+    }));
   } catch { return []; }
 }
 
 export async function getArchive(sha256: string): Promise<SourceArchive | null> {
   try {
-    return await tx<SourceArchive | undefined>('archives', 'readonly', (s) => s.get(sha256)) ?? null;
+    const value = await transact(['archives'], 'readonly', (tx) => (
+      requestToPromise(tx.objectStore('archives').get(sha256))));
+    return (value as SourceArchive | undefined) ?? null;
   } catch { return null; }
 }
 

@@ -3,7 +3,8 @@
  * l'ancien écran d'ouverture (onglet Direct) affichait, complétées par
  * les colonnes d'état de l'historique.
  *
- * Sources : trame d'état live si connecté, sinon dernier relevé
+ * Sources : trame d'état live si connecté ; déconnecté, la plus récente
+ * entre la trame de la dernière session ('session') et le dernier relevé
  * historique porteur de valeurs d'état. Les deux sources ne portent pas
  * exactement les mêmes champs (le live connaît boost/surventilation/
  * préchauffage, l'historique connaît mode/consignes brutes/filtre %/
@@ -19,7 +20,7 @@
 import type { VmiRecord } from './records';
 
 export interface SettingsSnapshot {
-  source: 'live' | 'history';
+  source: 'live' | 'session' | 'history';
   at: number;
   /** Débit théorique (live) ou champ Debit historique, m³/h. */
   airflowM3h: number | null;
@@ -80,9 +81,11 @@ export interface LiveSettingsInput {
   state: LiveStateInput | undefined;
 }
 
-function fromLive(at: number, state: LiveStateInput): SettingsSnapshot {
+function fromLive(
+  at: number, state: LiveStateInput, source: 'live' | 'session',
+): SettingsSnapshot {
   return {
-    ...EMPTY, source: 'live', at,
+    ...EMPTY, source, at,
     airflowM3h: state.airflowM3h,
     airChangesPerHour: state.airChangesPerHour,
     speedCode: state.rawSpeed,
@@ -128,16 +131,22 @@ function fromRecord(record: VmiRecord): SettingsSnapshot | null {
   };
 }
 
-/** Live prioritaire si connecté ; sinon dernier relevé d'état historique. */
+/** Live prioritaire si connecté ; déconnecté, la plus récente entre la
+ * dernière session et le dernier relevé d'état historique. */
 export function latestSettings(
   records: readonly VmiRecord[], live: LiveSettingsInput,
 ): SettingsSnapshot | null {
   if (live.connected && live.state && live.at !== undefined) {
-    return fromLive(live.at, live.state);
+    return fromLive(live.at, live.state, 'live');
   }
+  let history: SettingsSnapshot | null = null;
   for (let i = records.length - 1; i >= 0; i--) {
-    const snapshot = fromRecord(records[i]!);
-    if (snapshot) return snapshot;
+    history = fromRecord(records[i]!);
+    if (history) break;
   }
-  return null;
+  if (live.state && live.at !== undefined
+    && (history === null || live.at > history.at)) {
+    return fromLive(live.at, live.state, 'session');
+  }
+  return history;
 }

@@ -155,9 +155,16 @@ export interface ParsedDate {
   ambiguous: boolean;
 }
 
-/** Date texte VMI. `dayFirst` : CSV/BLE = jour d'abord ; tableur = mois
- * d'abord (hypothèse Vmi2 sur l'export VMI+, signalée à l'import). */
-export function parseVmiDate(value: unknown, dayFirst = true): ParsedDate | null {
+/**
+ * Date texte VMI : toujours jour d'abord (JJ/MM/AAAA), quelle que soit
+ * la source (BLE, CSV, XLSX). L'ancien mode « mois d'abord » pour les
+ * tableurs (hypothèse Vmi2) lisait le 5 décembre comme un 12 mai et
+ * rejetait le 13 décembre : il a été supprimé, pas seulement désactivé,
+ * pour que le bug ne puisse pas revenir par un paramètre. Les cellules
+ * date XLSX arrivent ici déjà converties depuis leur sériel Excel
+ * (voir import.ts), indépendamment du format d'affichage FR/US.
+ */
+export function parseVmiDate(value: unknown): ParsedDate | null {
   const text = String(value ?? '').trim();
   const match = text.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})(?:[ T](\d{1,2}):(\d{2})(?::(\d{2}))?)?$/);
   if (!match) {
@@ -168,10 +175,8 @@ export function parseVmiDate(value: unknown, dayFirst = true): ParsedDate | null
       Number(iso[4]), Number(iso[5]), Number(iso[6] ?? 0));
     return candidates.length ? { t: candidates[0]!, ambiguous: candidates.length > 1 } : null;
   }
-  const first = Number(match[1]);
-  const second = Number(match[2]);
-  const day = dayFirst ? first : second;
-  const month = dayFirst ? second : first;
+  const day = Number(match[1]);
+  const month = Number(match[2]);
   const candidates = localDateTimeCandidates(
     Number(match[3]), month, day,
     Number(match[4] ?? 0), Number(match[5] ?? 0), Number(match[6] ?? 0));
@@ -182,10 +187,9 @@ export function recordFromCells(
   cells: readonly unknown[],
   mapping: ColumnMapping,
   source: 'ble' | 'import',
-  dayFirst = true,
 ): VmiRecord | null {
   const rawDate = String(cells[mapping.date] ?? '').trim();
-  const parsed = parseVmiDate(cells[mapping.date], dayFirst);
+  const parsed = parseVmiDate(cells[mapping.date]);
   if (!parsed) return null;
   const num = (key: keyof ColumnMapping): number | null => parseNumber(cells[mapping[key]]);
   const record: VmiRecord = {
@@ -209,7 +213,7 @@ export function recordFromCells(
 }
 
 export function recordFromLine(line: string, source: 'ble' | 'import' = 'ble'): VmiRecord | null {
-  return recordFromCells(line.split(';'), { ...FALLBACK_COLUMN }, source, true);
+  return recordFromCells(line.split(';'), { ...FALLBACK_COLUMN }, source);
 }
 
 const PLAUSIBLE_MIN = Date.UTC(2020, 0, 1);
@@ -271,6 +275,40 @@ export function isValidRecord(value: unknown): value is VmiRecord {
 
 export function isEligible(record: VmiRecord, now = Date.now()): boolean {
   return record.t >= PLAUSIBLE_MIN && record.t <= now + 2 * 86_400_000;
+}
+
+/**
+ * Clé d'identité d'un relevé pour la déduplication exacte : horodatage
+ * + toutes les valeurs numériques. `rawDate`, `reconstructed` et
+ * `source` sont exclus à dessein : le même relevé importé en CSV puis
+ * en XLSX, ou restauré depuis une sauvegarde, est le même relevé.
+ * Deux relevés de même horodatage mais de valeurs différentes ont des
+ * clés différentes : ils sont conservés tous les deux et c'est
+ * `mergeRecords` qui tranche (fusion complémentaire ou exclusion du
+ * groupe contradictoire), jamais la déduplication.
+ */
+export function recordKey(record: VmiRecord): string {
+  return JSON.stringify([record.t, ...NUMERIC_RECORD_FIELDS.map((f) => record[f])]);
+}
+
+export interface DedupeResult {
+  records: VmiRecord[];
+  /** Doublons exacts écartés (premier exemplaire conservé, ordre gardé). */
+  duplicates: number;
+}
+
+/** Écarte les doublons exacts (double import, double restauration). */
+export function dedupeRecords(records: readonly VmiRecord[]): DedupeResult {
+  const seen = new Set<string>();
+  const kept: VmiRecord[] = [];
+  let duplicates = 0;
+  for (const record of records) {
+    const key = recordKey(record);
+    if (seen.has(key)) { duplicates++; continue; }
+    seen.add(key);
+    kept.push(record);
+  }
+  return { records: kept, duplicates };
 }
 
 export interface MergeResult {
