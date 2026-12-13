@@ -3,6 +3,7 @@ name: Construire l'APK Android
 on:
   push:
     branches: [main]
+    paths-ignore: ['docs/**', '**/*.md']
   workflow_dispatch:
 
 permissions:
