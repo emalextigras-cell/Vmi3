@@ -981,6 +981,28 @@ export class VmiBleSession {
     }
   }
 
+  /** Efface l'historique BLE local (confirmation côté UI). */
+  clearHistory(): void {
+    this.historyStore = { header: null, rows: [] };
+    saveHistory(this.historyStore, this.storage);
+    this.log('history', 'historique local effacé par l’utilisateur');
+    this.emit();
+  }
+
+  /** Restaure des lignes d'historique depuis une sauvegarde (fusion dédupliquée). */
+  restoreHistoryLines(lines: string[], header: string | null): number {
+    const rows = lines
+      .map((line) => parseHistoryRow(line))
+      .filter((r): r is NonNullable<typeof r> => r !== null)
+      .map((r) => ({ ...r, partial: false }));
+    if (header && !this.historyStore.header) this.historyStore.header = header;
+    const added = mergeHistoryRows(this.historyStore, rows);
+    saveHistory(this.historyStore, this.storage);
+    this.log('history', `restauration sauvegarde : ${added} ligne(s) ajoutée(s)`);
+    this.emit();
+    return added;
+  }
+
   /** Annulation manuelle : la VMI peut continuer d'émettre, on ignore. */
   cancelHistory(): void {
     if (!this.historyAssembler) return;

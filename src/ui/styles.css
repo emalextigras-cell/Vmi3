@@ -23,3 +23,19 @@ button:disabled { opacity: 0.55; cursor: default; }
 .card-value { font-size: 1.25rem; font-weight: 600; margin-top: 4px; }
 .journal { font-size: 0.85rem; padding-left: 20px; }
 .journal li { margin: 3px 0; overflow-wrap: anywhere; }
+.tabs { display: flex; gap: 6px; margin: 16px 0 4px; overflow-x: auto; }
+.tab { flex: 1; padding: 10px 6px; border-radius: 10px; white-space: nowrap; }
+.tab.active { background: var(--accent); color: #fff; font-weight: 600; }
+.chip { padding: 8px 12px; border-radius: 999px; font-size: 0.9rem; }
+.chip.active { background: var(--accent); color: #fff; font-weight: 600; }
+.chart { margin: 20px 0; }
+.chart figcaption { font-weight: 600; margin-bottom: 6px; }
+.chart-legend { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 6px; }
+.swatch { display: inline-block; width: 10px; height: 10px; border-radius: 3px; }
+.chart-svg { width: 100%; height: auto; background: var(--card); border-radius: 12px; }
+.grid-line { stroke: var(--muted); stroke-opacity: 0.25; }
+.axis-label { fill: var(--muted); font-size: 11px; }
+.table-wrap { overflow-x: auto; }
+table { border-collapse: collapse; width: 100%; font-size: 0.9rem; }
+th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--muted); border-color: color-mix(in srgb, var(--muted) 30%, transparent); }
+progress { height: 14px; }
