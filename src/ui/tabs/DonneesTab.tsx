@@ -135,6 +135,8 @@ export function DonneesTab({
             isolé(s) · {quality.implausible} valeur(s) implausible(s) exclue(s) par champ.
           </p>
           {coverage.length > 0 && (
+            <details className="fold">
+              <summary>Couverture par champ</summary>
             <div className="table-wrap">
               <table>
                 <thead><tr><th>Champ</th><th>Couverture</th></tr></thead>
@@ -148,6 +150,7 @@ export function DonneesTab({
                 </tbody>
               </table>
             </div>
+            </details>
           )}
           <p className="muted small">
             Couverture : part des relevés où le champ est présent et non
@@ -158,11 +161,6 @@ export function DonneesTab({
       )}
 
       <h3>Importer un export VMI+</h3>
-      <p className="muted small">
-        CSV ou XLSX. Le fichier original est archivé tel quel (SHA-256)
-        avant parsing ; les doublons contradictoires sont exclus, jamais
-        tranchés arbitrairement.
-      </p>
       <input ref={fileRef} type="file" accept=".csv,.xlsx" hidden
         onChange={(e) => {
           const file = e.target.files?.[0];
@@ -174,6 +172,11 @@ export function DonneesTab({
           {importing ? 'Import en cours…' : 'Importer CSV / XLSX'}
         </button>
       </div>
+      <p className="muted small">
+        CSV ou XLSX. Le fichier original est archivé tel quel (SHA-256)
+        avant parsing ; les doublons contradictoires sont exclus, jamais
+        tranchés arbitrairement.
+      </p>
       {importReport && (
         <p aria-live="polite">
           {importReport.fileName} : {importReport.imported} relevé(s) importé(s)
@@ -226,12 +229,6 @@ export function DonneesTab({
       </div>
 
       <h3>Sauvegarde</h3>
-      <p className="muted small">
-        La VMI ne garde que ~800 relevés : sauvegarde régulièrement.
-        Contient relevés importés, historique BLE et fichiers originaux
-        importés (plafond 25 Mio d'originaux, sinon le fichier de
-        sauvegarde le signale). Restauration compatible Vmi3 v4 et Vmi2 v1-v3.
-      </p>
       <input ref={backupRef} type="file" accept=".json" hidden
         onChange={(e) => {
           const file = e.target.files?.[0];
@@ -256,6 +253,12 @@ export function DonneesTab({
           Restaurer une sauvegarde
         </button>
       </div>
+      <p className="muted small">
+        La VMI ne garde que ~800 relevés : sauvegarde régulièrement.
+        Contient relevés importés, historique BLE et fichiers originaux
+        importés (plafond 25 Mio d'originaux, sinon le fichier de
+        sauvegarde le signale). Restauration compatible Vmi3 v4 et Vmi2 v1-v3.
+      </p>
       {dataMessage && <p aria-live="polite">{dataMessage}</p>}
 
       <h3>Conservation de l’historique BLE</h3>
@@ -280,7 +283,7 @@ export function DonneesTab({
 
       <h3>Effacement</h3>
       <div className="actions">
-        <button type="button" disabled={storedRows.length === 0 && !history.storageError} onClick={() => {
+        <button type="button" className="danger" disabled={storedRows.length === 0 && !history.storageError} onClick={() => {
           // Exactitude (audit) : l'historique BLE n'a PAS d'archive source,
           // contrairement aux imports — ne pas rassurer à tort. La copie
           // locale est la seule ; seuls les ~800 derniers relevés encore
@@ -302,7 +305,7 @@ export function DonneesTab({
         }}>
           Effacer l’historique BLE local
         </button>
-        <button type="button" disabled={imported.length === 0} onClick={() => {
+        <button type="button" className="danger" disabled={imported.length === 0} onClick={() => {
           if (window.confirm(
             `Effacer les ${imported.length} relevé(s) importés ? `
             + 'Les fichiers originaux archivés sont conservés : tu pourras les '

@@ -7,6 +7,7 @@
   --bg: #eef4f8; --card: #ffffff; --card-2: #e3eef5;
   --text: #0d212e; --muted: #46606f;
   --ok: #147a3d; --warn: #8a5a00; --err: #b42318;
+  --series-1: #0b6fa4; --series-2: #b96a00; --series-3: #147a3d; --series-4: #6d4fc2;
   --radius: 24px; --shadow: 0 2px 10px rgb(13 33 46 / 0.08);
 }
 @media (prefers-color-scheme: dark) {
@@ -15,12 +16,14 @@
     --bg: #0b141b; --card: #16242f; --card-2: #1d303e;
     --text: #eef6fb; --muted: #a9c2d1;
     --ok: #4cc97a; --warn: #f2c14e; --err: #ff8a7a;
+    --series-1: #4db8e8; --series-2: #f0b35c; --series-3: #4cc97a; --series-4: #b79ced;
     --shadow: 0 2px 12px rgb(0 0 0 / 0.35);
   }
 }
 * { box-sizing: border-box; }
 body { margin: 0; font-family: system-ui, sans-serif; background: var(--bg); color: var(--text); }
-.app { max-width: 640px; margin: 0 auto; padding: 16px 16px 48px; }
+.app { max-width: 640px; margin: 0 auto;
+  padding: calc(16px + env(safe-area-inset-top, 0px)) 16px calc(48px + env(safe-area-inset-bottom, 0px)); }
 h1 { margin: 8px 0 0; font-size: 2.2rem; letter-spacing: -0.02em; }
 h2 { margin: 24px 0 12px; font-size: 1.3rem; }
 h3 { margin: 28px 0 10px; font-size: 1.08rem; }
@@ -101,3 +104,20 @@ progress { height: 14px; }
 .conditions-side .hero-value { margin-top: 8px; }
 .conditions-line { display: flex; align-items: center; gap: 6px; font-weight: 600; margin: 10px 0 0; }
 .conditions-delta { font-size: 1.25rem; font-weight: 700; margin: 12px 0 4px; }
+
+/* Rangement UX 13/12 : détails repliés, actions secondaires/danger,
+   bande des heures d'assèchement (jamais la couleur seule). */
+details.fold { margin: 12px 0; }
+details.fold > summary { min-height: 44px; display: flex; align-items: center;
+  cursor: pointer; font-weight: 650; padding: 8px 4px; }
+button.secondary { border-color: transparent; background: var(--card-2); }
+button.danger { border-color: var(--err); color: var(--err); }
+.period-line { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin: 8px 0; }
+.guide-actions { display: grid; gap: 10px; margin: 16px 0; }
+.guide-actions button { text-align: left; }
+.drying-strip .strip-item { width: 88px; }
+.drying-favorable { outline: 2px solid var(--ok); }
+.drying-humidifying { outline: 2px solid var(--warn); }
+.drying-level { font-size: 0.78rem; font-weight: 700; margin-top: 4px; }
+.drying-favorable .drying-level { color: var(--ok); }
+.drying-humidifying .drying-level { color: var(--warn); }

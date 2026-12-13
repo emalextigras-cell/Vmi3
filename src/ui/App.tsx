@@ -9,7 +9,7 @@ import {
 } from '../domain/records';
 import { prepareRows } from '../domain/quality';
 import {
-  analyzePeriods, dailyMedians, estimateFanEnergy, hourlyProfile,
+  analyzePeriods, dailyMedians, dryingHours, estimateFanEnergy, hourlyProfile,
   rapidChanges, summarizeByMode, weeklyDiagnostic,
 } from '../domain/analysis';
 import { psychroPair } from '../domain/psychrometry';
@@ -149,6 +149,7 @@ export function App(): React.JSX.Element {
   const daily = useMemo(() => (tab === 'historique' || tab === 'accueil' ? dailyMedians(periodRows.rows) : []), [periodRows, tab]);
   const hourly = useMemo(() => (tab === 'analyses' || tab === 'accueil' ? hourlyProfile(periodRows.rows) : []), [periodRows, tab]);
   const rapids = useMemo(() => (tab === 'analyses' ? rapidChanges(periodRows.rows) : []), [periodRows, tab]);
+  const drying = useMemo(() => (tab === 'analyses' ? dryingHours(periodRows.rows) : undefined), [periodRows, tab]);
   const assistant = useMemo(() => buildAssistantSummary({
     period: periodAnalysis, quality: periodRows.quality, weekly,
     records: allRecords.eligible,
@@ -311,11 +312,12 @@ export function App(): React.JSX.Element {
       {tab === 'accueil' && (
         <AccueilTab summary={assistant} hourly={hourly} daily={daily}
           conditions={conditions} settings={settings}
-          counters={[
-          { label: 'Relevés exploitables', value: String(allRecords.eligible.length) },
-          { label: 'Période analysée', value: periodLabel(selection) },
-          { label: 'Confiance', value: assistant.confidence },
-        ]} />
+          periodText={`${periodLabel(selection)} · ${allRecords.eligible.length} relevé(s) exploitable(s)`}
+          hasData={allRecords.eligible.length > 0}
+          onOpenAnalyses={() => setTab('analyses')}
+          onGoDirect={() => setTab('direct')}
+          onGoHistorique={() => setTab('historique')}
+          onGoDonnees={() => setTab('donnees')} />
       )}
       {tab === 'direct' && (
         <DirectTab session={session} snap={snap} connected={connected} busy={busy}
@@ -332,7 +334,7 @@ export function App(): React.JSX.Element {
           selection={selection} onSelectionChange={setSelection}
           availableRange={availableRange} periodRows={periodRows}
           periodAnalysis={periodAnalysis} rapids={rapids} hourly={hourly}
-          modes={modes} energy={energy} weekly={weekly} />
+          modes={modes} energy={energy} weekly={weekly} drying={drying} />
       )}
       {tab === 'donnees' && (
         <DonneesTab session={session} history={history} storedRows={storedRows}

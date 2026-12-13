@@ -65,20 +65,33 @@ export function ConditionsBlock({ conditions }: {
 export function SettingsSection({ settings }: {
   settings: SettingsSnapshot;
 }): React.JSX.Element | null {
-  const cards: { label: string; value: string }[] = [];
+  // Rangement UX (décision Alexis) : débit et filtre visibles, le reste
+  // replié en « Détails » — section toujours séparée des conditions.
+  const essential: { label: string; value: string }[] = [];
+  const details: { label: string; value: string }[] = [];
+  const cards = details;
   const num = (label: string, value: number | null, unit: string, digits = 0): void => {
     if (value !== null) cards.push({ label, value: `${fmt(value, digits)} ${unit}`.trim() });
   };
   const bool = (label: string, value: boolean | null, on: string, off: string): void => {
     if (value !== null) cards.push({ label, value: value ? on : off });
   };
-  num('Débit théorique', settings.airflowM3h, 'm³/h');
+  if (settings.airflowM3h !== null) {
+    essential.push({ label: 'Débit théorique', value: `${fmt(settings.airflowM3h, 0)} m³/h` });
+  }
+  if (settings.filterDays !== null) {
+    essential.push({ label: 'Filtre (compteur)', value: `${fmt(settings.filterDays, 0)} j` });
+  } else if (settings.filterIndexPct !== null) {
+    essential.push({
+      label: 'Indice encrassement filtre (brut, sans verdict)',
+      value: `${fmt(settings.filterIndexPct, 0)} %`,
+    });
+  }
   num('Renouvellement', settings.airChangesPerHour, 'vol/h', 2);
   num('Code mode brut (pas la vitesse manuelle)', settings.modeCode, '');
   num('Code vitesse brut', settings.speedCode, '');
   num('Volume logement', settings.volumeM3, 'm³');
-  num('Filtre (compteur, jours)', settings.filterDays, 'j');
-  num('Indice encrassement filtre (brut, sans verdict)', settings.filterIndexPct, '%');
+  if (settings.filterDays !== null) num('Indice encrassement filtre (brut, sans verdict)', settings.filterIndexPct, '%');
   num('Jours de fonctionnement', settings.operatingDays, 'j');
   bool('Boost', settings.boost, 'Oui', 'Non');
   bool('Surventilation', settings.surventilation, 'Active', 'Inactive');
@@ -106,15 +119,27 @@ export function SettingsSection({ settings }: {
   num('Pression moteur', settings.motorPressure, '', 1);
   num('Régime moteur', settings.rpm, 'rpm');
   num('PWM moteur', settings.pwmPerMille, '/1000');
-  if (cards.length === 0) return null;
+  if (essential.length === 0 && details.length === 0) return null;
   return (
     <section aria-labelledby="reglages-title">
       <h3 id="reglages-title">Réglages / état VMI</h3>
-      <div className="grid">
-        {cards.map((card) => (
-          <Card key={card.label} label={card.label} value={card.value} />
-        ))}
-      </div>
+      {essential.length > 0 && (
+        <div className="grid">
+          {essential.map((card) => (
+            <Card key={card.label} label={card.label} value={card.value} />
+          ))}
+        </div>
+      )}
+      {details.length > 0 && (
+        <details className="fold">
+          <summary>Détails : tout l’état VMI ({details.length} valeurs)</summary>
+          <div className="grid">
+            {details.map((card) => (
+              <Card key={card.label} label={card.label} value={card.value} />
+            ))}
+          </div>
+        </details>
+      )}
       <p className="muted small">
         {sourceLabel(settings.source, 'Trame d’état en direct',
           'Dernier relevé historique porteur de l’état (non connecté)')}
