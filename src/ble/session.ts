@@ -57,6 +57,10 @@ export const DEFAULT_TIMEOUTS = {
   clockAckMs: 3_000,
   /** Inactivité historique avant fin de transfert (Vmi2 : 20 s). */
   historyInactivityMs: 20_000,
+  /** Sans nouvelle ligne utile : fin même si des fragments invalides arrivent. */
+  historyNoLineMs: 90_000,
+  /** Borne absolue d'un transfert (arrière-plan Android compris). */
+  historyMaxMs: 12 * 60_000,
   /** Attente des réponses 0x50/0x04 pendant la séquence historique. */
   historyResponseMs: 5_000,
 };
@@ -219,6 +223,8 @@ export class VmiBleSession {
   private historyRows: HistoryRow[] = [];
   private historyBaseline = new Set<string>();
   private historyInactivityTimer: ReturnType<typeof setTimeout> | null = null;
+  private historyNoLineTimer: ReturnType<typeof setTimeout> | null = null;
+  private historyMaxTimer: ReturnType<typeof setTimeout> | null = null;
   private historyFinish: ((reason: string) => void) | null = null;
   /** Écran maintenu allumé dès la connexion, libéré fin de transfert/déconnexion. */
   private readonly wakeLock: ScreenWakeLock;
@@ -929,6 +935,7 @@ export class VmiBleSession {
         return;
       }
       this.history.receivedRows++;
+      this.armHistoryNoLine();
       if (this.historyBaseline.has(parsed.key)) {
         // Borne connue d'un transfert certifié : arrêt anticipé (Vmi2).
         this.log('history', `borne déjà connue atteinte (${parsed.date}) : arrêt anticipé`);
@@ -974,6 +981,8 @@ export class VmiBleSession {
       void started;
       if (!this.historyAssembler) return;
       this.armHistoryInactivity();
+      this.armHistoryNoLine();
+      this.armHistoryMax();
       const reason = await done;
       this.log('history', `transfert terminé : ${reason}`);
     } catch (e) {
@@ -1022,6 +1031,24 @@ export class VmiBleSession {
     }, this.timeouts.historyInactivityMs);
   }
 
+  private armHistoryNoLine(): void {
+    if (!this.historyAssembler) return;
+    if (this.historyNoLineTimer) clearTimeout(this.historyNoLineTimer);
+    this.historyNoLineTimer = setTimeout(() => {
+      this.log('history', `aucune nouvelle ligne utile depuis ${Math.round(this.timeouts.historyNoLineMs / 1000)} s`
+        + ` (${this.history.receivedRows}${this.history.announced !== null ? `/${this.history.announced}` : ''}) : fin du transfert, lignes conservées`);
+      this.finishHistory('aucune nouvelle ligne utile', false);
+    }, this.timeouts.historyNoLineMs);
+  }
+
+  private armHistoryMax(): void {
+    if (this.historyMaxTimer) clearTimeout(this.historyMaxTimer);
+    this.historyMaxTimer = setTimeout(() => {
+      this.log('history', `durée maximale de transfert atteinte (${Math.round(this.timeouts.historyMaxMs / 60_000)} min) : fin, lignes conservées`);
+      this.finishHistory('durée maximale atteinte', false);
+    }, this.timeouts.historyMaxMs);
+  }
+
   private onHistoryFragment(): void {
     const stats = this.historyAssembler?.stats;
     if (!stats) return;
@@ -1044,7 +1071,8 @@ export class VmiBleSession {
     this.history.gaps = stats.gaps;
     this.history.invalidFrames = stats.invalidFrames;
     this.log('history', `trame invalide (${reason}) : ligne condamnée, transfert marqué lacunaire`);
-    this.armHistoryInactivity();
+    // Pas de réarmement : un flot de trames invalides ne doit pas
+    // prolonger le transfert indéfiniment (cas réel 747/824, 120 lacunes).
     this.emit();
   }
 
@@ -1060,9 +1088,8 @@ export class VmiBleSession {
     }
     const stats = this.historyAssembler.stats;
     this.historyAssembler = null;
-    if (this.historyInactivityTimer) {
-      clearTimeout(this.historyInactivityTimer);
-      this.historyInactivityTimer = null;
+    for (const key of ['historyInactivityTimer', 'historyNoLineTimer', 'historyMaxTimer'] as const) {
+      if (this[key]) { clearTimeout(this[key]); this[key] = null; }
     }
     const rows = this.historyRows.map((r) => ({ ...r, partial: !certified }));
     this.historyRows = [];
@@ -1077,7 +1104,9 @@ export class VmiBleSession {
       invalidFrames: stats.invalidFrames,
       message: `Terminé (${reason}) : ${this.history.receivedRows} lignes reçues, `
         + `${added} nouvelles, ${this.historyStore.rows.length} au total en local`
-        + `${stats.gaps > 0 ? ` · ${stats.gaps} lacune(s)` : ''}`
+        + `${stats.gaps > 0 ? ` · ${stats.gaps} incident(s) de réception` : ''}`
+        + `${this.history.announced !== null && this.history.receivedRows < this.history.announced
+          ? ` · ~${this.history.announced - this.history.receivedRows} ligne(s) annoncée(s) non reçue(s)` : ''}`
         + `${saved ? '' : ' · stockage local indisponible'}.`,
     };
     this.log('history.finish', this.history.message ?? reason);
