@@ -154,7 +154,7 @@ export function aiDiagnostic(
 
 /** Rapport texte/Markdown lisible, avec méthode et limites. */
 export function textReport(
-  rows: PreparedRow[], quality: QualityReport, period: PeriodAnalysis,
+  _rows: PreparedRow[], quality: QualityReport, period: PeriodAnalysis,
   weeklyStatement: string,
 ): string {
   const hours = (ms: number): string => (ms / 3_600_000).toFixed(1).replace('.', ',');

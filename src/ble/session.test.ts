@@ -102,7 +102,7 @@ function makeWorld(opts: {
   lockAvailable?: boolean; withLocks?: boolean; serviceNotFoundTimes?: number;
   extras?: ExtraSpec[];
   stopHang?: boolean; telemetryHangFromCall?: number; gattHangTimes?: number;
-  clockAck?: boolean; historyInactivityMs?: number; historyResponder?: (frame: Uint8Array, emit: (b: Uint8Array) => void) => void;
+  clockAck?: boolean; historyInactivityMs?: number; historyNoLineMs?: number; historyMaxMs?: number; historyResponder?: (frame: Uint8Array, emit: (b: Uint8Array) => void) => void;
   wakeLock?: WakeLockLike | null; visibility?: VisibilityLike | null;
 } = {}) {
   const order: string[] = [];
@@ -205,6 +205,7 @@ function makeWorld(opts: {
       extraNotificationsMs: 30,
       postDisconnectCooldownMs: 20, stopNotificationsMs: 20, gattConnectMs: 30,
       clockAckMs: 30, historyInactivityMs: opts.historyInactivityMs ?? 60, historyResponseMs: 50,
+      historyNoLineMs: opts.historyNoLineMs ?? 60_000, historyMaxMs: opts.historyMaxMs ?? 60_000,
     },
     storage: memoryStorage,
     wakeLock: opts.wakeLock ?? null,
@@ -593,6 +594,82 @@ describe('mise à l’heure et historique', () => {
     expect(snap.history.status).toBe('cancelled');
     expect(snap.history.store.rows.length).toBeGreaterThan(0);
     expect(snap.history.store.rows[0]?.partial).toBe(true);
+    await session.disconnect();
+  });
+
+  it('régression 747/824 : un flot de trames invalides ne prolonge pas le transfert', async () => {
+    let invalidTimer: ReturnType<typeof setInterval> | null = null;
+    const { session } = makeWorld({
+      historyInactivityMs: 5_000,
+      historyNoLineMs: 150,
+      historyResponder: (frame, emit) => {
+        if (frame[5] === 0x2c) queueMicrotask(() => emit(notificationFrame(0x50, new Array(15).fill(0))));
+        if (frame[5] === 0x20) queueMicrotask(() => emit(notificationFrame(0x04, [0x02, 10, 0, 0, 0])));
+        if (frame[5] === 0x22) queueMicrotask(() => {
+          emit(historyFrame(0, 0, 'Date;Event;Vol\r'));
+          for (let chunk = 0; chunk < 50; chunk += 10) {
+            emit(historyFrame(1, chunk, chunk === 0
+              ? '\n02/01/2026 10:00:00;1;2;3;4;5;6;7;8;9;10;43;' : ';'));
+          }
+          // Trames corrompues en continu : elles réarmaient l'inactivité.
+          invalidTimer = setInterval(() => emit(new Uint8Array([1, 2, 3])), 20);
+        });
+      },
+    });
+    await session.connect();
+    await sleep(20);
+    await session.downloadHistory();
+    if (invalidTimer) clearInterval(invalidTimer);
+    const snap = session.snapshot();
+    expect(snap.history.status).toBe('done');
+    expect(snap.history.receivedRows).toBe(1);
+    expect(snap.history.store.rows).toHaveLength(1);
+    expect(snap.history.message).toContain('incident(s) de réception');
+    expect(snap.history.message).toContain('non reçue(s)');
+    expect(snap.diagnostic.some((d) => d.message.includes('aucune nouvelle ligne utile'))).toBe(true);
+    await session.disconnect();
+  });
+
+  it('arrêt à la date déjà connue : 3 lignes connues consécutives, même partielles', async () => {
+    const line = (date: string, counter: number) =>
+      `${date};1;2;3;4;5;6;7;8;9;10;${counter};`;
+    const known = [
+      line('03/01/2026 10:00:00', 44),
+      line('02/01/2026 10:00:00', 43),
+      line('01/01/2026 10:00:00', 42),
+    ];
+    const { session } = makeWorld({
+      historyInactivityMs: 5_000,
+      historyResponder: (frame, emit) => {
+        if (frame[5] === 0x2c) queueMicrotask(() => emit(notificationFrame(0x50, new Array(15).fill(0))));
+        if (frame[5] === 0x20) queueMicrotask(() => emit(notificationFrame(0x04, [0x02, 10, 0, 0, 0])));
+        if (frame[5] === 0x22) queueMicrotask(() => {
+          emit(historyFrame(0, 0, 'Date;Event;Vol\r'));
+          const rows = [
+            line('04/01/2026 10:00:00', 45), // nouvelle
+            ...known, // recouvrement
+            line('31/12/2025 10:00:00', 41), // ne doit pas être reçue
+          ];
+          rows.forEach((text, i) => {
+            for (let chunk = 0; chunk < 50; chunk += 10) {
+              emit(historyFrame(i + 1, chunk, chunk === 0 ? `\n${text}` : ';'));
+            }
+          });
+        });
+      },
+    });
+    await session.connect();
+    await sleep(20);
+    // Historique local préexistant, marqué partiel comme après un
+    // transfert avec lacunes : la borne doit quand même s'armer.
+    session.restoreHistoryLines(known, 'Date;Event;Vol');
+    await session.downloadHistory();
+    const snap = session.snapshot();
+    expect(snap.history.status).toBe('done');
+    expect(snap.history.receivedRows).toBe(4); // 1 nouvelle + 3 connues, arrêt
+    expect(snap.history.newRows).toBe(1);
+    expect(snap.history.store.rows).toHaveLength(4);
+    expect(snap.diagnostic.some((d) => d.message.includes('arrêt à la date déjà connue'))).toBe(true);
     await session.disconnect();
   });
 
