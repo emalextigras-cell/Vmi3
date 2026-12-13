@@ -106,7 +106,15 @@ export function baselineKeys(store: HistoryStore): Set<string> {
 
 /** Export CSV : en-tête + lignes, séparateur ; et virgules décimales d'origine. */
 export function historyToCsv(store: HistoryStore): string {
-  const lines = store.header ? [store.header] : [];
+  // L'en-tête VMI compte plus de colonnes que les lignes (125 vs 122
+  // constatées le 13/12/2026) : aligner sur la largeur des données.
+  let header = store.header;
+  if (header && store.rows.length > 0) {
+    const width = store.rows[0]!.line.split(';').length;
+    const cols = header.split(';');
+    if (cols.length > width) header = cols.slice(0, width).join(';');
+  }
+  const lines = header ? [header] : [];
   for (const row of store.rows) lines.push(row.line);
   return lines.join('\r\n') + '\r\n';
 }

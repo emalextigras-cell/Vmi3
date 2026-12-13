@@ -1026,9 +1026,16 @@ export class VmiBleSession {
         + `${saved ? '' : ' · stockage local indisponible'}.`,
     };
     this.log('history.finish', this.history.message ?? reason);
-    // Fin, annulation ou erreur du transfert : l'écran peut s'éteindre.
-    // Un nouveau téléchargement le redemandera.
-    this.wakeLock.release();
+    // Reprise de session après transfert (constat 13/12/2026) : le watchdog
+    // ne doit pas compter le temps du transfert, l'écran reste maintenu tant
+    // que la session vit, et le polling repart immédiatement.
+    this.lastValidFrameAt = this.now();
+    if (this.status === 'connected' || this.status === 'degraded') {
+      this.wakeLock.acquire();
+      void this.poll(this.generation);
+    } else {
+      this.wakeLock.release();
+    }
     const finish = this.historyFinish;
     this.historyFinish = null;
     finish?.(reason);
@@ -1044,15 +1051,12 @@ export class VmiBleSession {
 
   private async disconnectInternal(gen: number, error: string | null): Promise<void> {
     this.setStatus('disconnecting');
-    if (error === null) {
-      // Déconnexion volontaire : désabonnement CCCD plafonné puis fermeture
-      // (itération 6, hypothèse CCCD persistant). Sur erreur/watchdog, la
-      // file peut être bloquée : fermeture directe.
-      this.log('disconnect', 'stopNotifications plafonné puis fermeture GATT');
-      await this.stopNotificationsCapped();
-    } else {
-      this.log('disconnect', 'fermeture directe (erreur, pas de stopNotifications)');
-    }
+    // Toute fermeture de session établie tente le désabonnement CCCD plafonné
+    // (hypothèse CCCD persistant : une session qui se ferme sans désabonner
+    // bloque l'activation suivante). Plafonné : si la file est bloquée, on
+    // ferme quand même après le délai.
+    this.log('disconnect', 'stopNotifications plafonné puis fermeture GATT');
+    await this.stopNotificationsCapped();
     const confirmed = await this.disconnectGatt();
     if (confirmed) this.lastDisconnectedAt = this.now();
     await this.teardown(gen, confirmed);
