@@ -160,7 +160,7 @@ function makeWorld(opts: {
       },
       disconnect() {
         this.connected = false;
-        queueMicrotask(() => disconnectListeners.forEach((l) => l()));
+        queueMicrotask(() => disconnectListeners.forEach((l) => { l(); }));
       },
       async getPrimaryService(uuid: string) {
         serviceCalls++;
@@ -712,7 +712,7 @@ describe('mise à l’heure et historique', () => {
         const listeners = new Set<() => void>();
         const sentinel = {
           released: false, releaseCalls: 0,
-          async release() { this.releaseCalls++; this.released = true; listeners.forEach((l) => l()); },
+          async release() { this.releaseCalls++; this.released = true; listeners.forEach((l) => { l(); }); },
           addEventListener(_t: 'release', l: () => void) { listeners.add(l); },
           removeEventListener(_t: 'release', l: () => void) { listeners.delete(l); },
         };

@@ -1,0 +1,78 @@
+{
+  "$schema": "https://biomejs.dev/schemas/2.6.11/schema.json",
+  // Lint Biome (audit 2026-12-13, §5) : règles recommandées, périmètre
+  // borné au code applicatif. Pas de reformatage du dépôt dans ce lot :
+  // le formateur est configuré au style existant (quotes simples,
+  // point-virgules, 2 espaces, lignes ~100) mais désactivé, car le code
+  // actuel est formaté main de façon compacte et l'activer créerait un
+  // diff massif sans valeur fonctionnelle. Idem pour l'organisation
+  // automatique des imports (assist). À activer dans un lot dédié.
+  "files": {
+    "includes": [
+      "src/**",
+      "vite.config.ts",
+      "capacitor.config.ts",
+      "public/sw.js"
+    ]
+  },
+  "formatter": {
+    "enabled": false,
+    "indentStyle": "space",
+    "indentWidth": 2,
+    "lineWidth": 100
+  },
+  "javascript": {
+    "formatter": {
+      "quoteStyle": "single",
+      "jsxQuoteStyle": "double",
+      "semicolons": "always",
+      "trailingCommas": "all",
+      "arrowParentheses": "always",
+      "bracketSpacing": true
+    }
+  },
+  "assist": {
+    "enabled": false
+  },
+  "linter": {
+    "enabled": true,
+    "rules": {
+      "preset": "recommended",
+      "style": {
+        // Désactivée : 62 occurrences volontaires. Le projet compile en
+        // strict + noUncheckedIndexedAccess ; les assertions `!` suivent
+        // des gardes de longueur/existence vérifiées (boucles bornées,
+        // groupes non vides) et documentent l'invariant au compilateur.
+        // Les retirer exigerait de toucher le cœur BLE (session.ts) pour
+        // un gain nul ; à réévaluer lors du découpage de session.ts.
+        "noNonNullAssertion": "off"
+      },
+      "complexity": {
+        // Désactivée : les seules occurrences sont les clés hexadécimales
+        // des types de trames VMI (0x01, 0x30, 0x50…) dans
+        // protocol/vmi.ts. L'hexadécimal est la notation du protocole ;
+        // passer en décimal (48, 80…) dégraderait la lisibilité.
+        "useSimpleNumberKeys": "off"
+      }
+    }
+  },
+  "overrides": [
+    {
+      // App.tsx hors périmètre du lot lint (découpage UI proposé par
+      // l'audit, §2/§6 : sémantique tablist/group, clés de journal).
+      // Ces deux règles restent actives partout ailleurs ; retirer cet
+      // override lors du découpage de App.tsx et corriger à ce moment.
+      "includes": ["src/ui/App.tsx"],
+      "linter": {
+        "rules": {
+          "a11y": {
+            "useSemanticElements": "off"
+          },
+          "suspicious": {
+            "noArrayIndexKey": "off"
+          }
+        }
+      }
+    }
+  ]
+}

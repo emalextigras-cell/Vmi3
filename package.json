@@ -7,6 +7,7 @@
     "react-dom": "^19.1.0"
   },
   "devDependencies": {
+    "@biomejs/biome": "^2.6.11",
     "@capacitor/cli": "^7.6.11",
     "@types/react": "^19.1.0",
     "@types/react-dom": "^19.1.0",
@@ -20,12 +21,13 @@
   "scripts": {
     "build": "tsc --noEmit && vite build",
     "dev": "vite",
+    "lint": "biome lint .",
     "preview": "vite preview",
     "test": "TZ=Europe/Paris vitest run",
     "typecheck": "tsc --noEmit"
   },
   "type": "module",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "engines": {
     "node": ">=20"
   }

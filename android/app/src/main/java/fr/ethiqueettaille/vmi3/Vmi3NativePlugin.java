@@ -1,0 +1,591 @@
+package fr.ethiqueettaille.vmi3;
+
+import android.Manifest;
+import android.app.Activity;
+import android.content.ActivityNotFoundException;
+import android.content.ClipData;
+import android.content.Context;
+import android.content.Intent;
+import android.content.pm.PackageInfo;
+import android.content.pm.PackageManager;
+import android.net.Uri;
+import android.os.Build;
+import android.os.Handler;
+import android.os.Looper;
+import android.provider.Settings;
+import android.util.Base64;
+import androidx.core.app.ActivityCompat;
+import androidx.core.content.ContextCompat;
+import androidx.core.content.FileProvider;
+import com.getcapacitor.JSObject;
+import com.getcapacitor.Plugin;
+import com.getcapacitor.PluginCall;
+import com.getcapacitor.PluginMethod;
+import com.getcapacitor.annotation.CapacitorPlugin;
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.net.HttpURLConnection;
+import java.net.URI;
+import java.net.URISyntaxException;
+import java.net.URL;
+import java.util.Arrays;
+import java.util.HashSet;
+import java.util.Locale;
+import java.util.Set;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicBoolean;
+
+/**
+ * Plugin Capacitor local de Vmi3 (Android uniquement).
+ *
+ * <p>API JavaScript (registerPlugin('Vmi3Native') ou Capacitor.Plugins.Vmi3Native) :</p>
+ * <ul>
+ *   <li>getAppInfo() -&gt; Promise&lt;{versionCode: number, versionName: string}&gt;</li>
+ *   <li>downloadAndInstall({url: string}) -&gt; Promise&lt;{launched: true}&gt; ;
+ *       événements 'updateProgress' {percent: number, bytesDownloaded: number,
+ *       totalBytes: number} (percent et totalBytes valent -1 si la taille est inconnue)</li>
+ *   <li>startHistoryService() -&gt; Promise&lt;{running: true, notificationPermission: boolean}&gt;</li>
+ *   <li>stopHistoryService() -&gt; Promise&lt;{running: false}&gt;</li>
+ *   <li>shareFile({fileName: string, base64: string, mimeType: string})
+ *       -&gt; Promise&lt;{shared: true, fileName: string}&gt;</li>
+ * </ul>
+ *
+ * <p>Aucune commande VMI n'est émise ici : ce plugin ne fait que de la mise à
+ * jour applicative, du maintien de processus pendant un transfert
+ * d'historique (le BLE reste côté WebView/plugin existant) et du partage
+ * d'exports.</p>
+ */
+@CapacitorPlugin(name = "Vmi3Native")
+public class Vmi3NativePlugin extends Plugin {
+
+    /** Taille maximale acceptée pour un APK de mise à jour (100 Mio). */
+    private static final long MAX_APK_BYTES = 100L * 1024L * 1024L;
+    /** Taille maximale acceptée pour un fichier partagé (32 Mio décodés). */
+    private static final long MAX_SHARE_BYTES = 32L * 1024L * 1024L;
+    private static final int MAX_REDIRECTS = 5;
+    private static final int NOTIFICATION_PERMISSION_REQUEST = 4711;
+
+    /**
+     * Seuls hôtes autorisés pour le téléchargement de mise à jour : les
+     * releases GitHub et leurs CDN de redirection. Toute autre URL (et tout
+     * http en clair) est refusée, y compris après redirection.
+     */
+    private static final Set<String> ALLOWED_UPDATE_HOSTS = new HashSet<>(
+        Arrays.asList("github.com", "objects.githubusercontent.com", "release-assets.githubusercontent.com")
+    );
+
+    private final ExecutorService downloadExecutor = Executors.newSingleThreadExecutor();
+    private final ExecutorService shareExecutor = Executors.newSingleThreadExecutor();
+    private final AtomicBoolean downloadInProgress = new AtomicBoolean(false);
+    private final Handler mainHandler = new Handler(Looper.getMainLooper());
+
+    // ------------------------------------------------------------------ info
+
+    @PluginMethod
+    public void getAppInfo(PluginCall call) {
+        try {
+            Context context = getContext();
+            PackageInfo info = context.getPackageManager().getPackageInfo(context.getPackageName(), 0);
+            long versionCode = Build.VERSION.SDK_INT >= Build.VERSION_CODES.P
+                ? info.getLongVersionCode()
+                : info.versionCode;
+            JSObject result = new JSObject();
+            result.put("versionCode", versionCode);
+            result.put("versionName", info.versionName != null ? info.versionName : "");
+            call.resolve(result);
+        } catch (PackageManager.NameNotFoundException e) {
+            call.reject("Impossible de lire la version de l'application.", "APP_INFO_FAILED", e);
+        }
+    }
+
+    // ------------------------------------------------- mise à jour (APK)
+
+    @PluginMethod
+    public void downloadAndInstall(PluginCall call) {
+        final String url = call.getString("url");
+        try {
+            validateUpdateUrl(url);
+        } catch (NativeException e) {
+            call.reject(e.getMessage(), e.code);
+            return;
+        }
+
+        // Échouer avant de télécharger si l'installation depuis cette app
+        // n'est pas autorisée : on ouvre directement le bon écran de réglages.
+        if (!canInstallPackages()) {
+            openUnknownSourcesSettings();
+            call.reject(
+                "Autorisez Vmi3 à installer des applications dans l'écran de réglages qui vient de s'ouvrir, puis relancez la mise à jour.",
+                "INSTALL_PERMISSION"
+            );
+            return;
+        }
+
+        if (!downloadInProgress.compareAndSet(false, true)) {
+            call.reject("Un téléchargement de mise à jour est déjà en cours.", "ALREADY_IN_PROGRESS");
+            return;
+        }
+
+        downloadExecutor.execute(() -> {
+            try {
+                File apk = downloadApk(url);
+                launchInstaller(apk);
+                JSObject result = new JSObject();
+                result.put("launched", true);
+                call.resolve(result);
+            } catch (NativeException e) {
+                call.reject(e.getMessage(), e.code);
+            } catch (Exception e) {
+                call.reject("Échec de la mise à jour : " + safeMessage(e), "DOWNLOAD_FAILED", e);
+            } finally {
+                downloadInProgress.set(false);
+            }
+        });
+    }
+
+    private boolean canInstallPackages() {
+        return Build.VERSION.SDK_INT < Build.VERSION_CODES.O
+            || getContext().getPackageManager().canRequestPackageInstalls();
+    }
+
+    private void openUnknownSourcesSettings() {
+        Context context = getContext();
+        Intent intent = new Intent(
+            Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+            Uri.parse("package:" + context.getPackageName())
+        );
+        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        try {
+            context.startActivity(intent);
+        } catch (ActivityNotFoundException e) {
+            Intent fallback = new Intent(Settings.ACTION_SETTINGS);
+            fallback.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            try {
+                context.startActivity(fallback);
+            } catch (ActivityNotFoundException ignored) {
+                // Le message de rejet explique déjà quoi autoriser.
+            }
+        }
+    }
+
+    /**
+     * Valide une URL de mise à jour : HTTPS uniquement, hôte GitHub autorisé,
+     * pas d'identifiants embarqués, port standard. Renvoie l'URL parsée.
+     */
+    private URL validateUpdateUrl(String raw) throws NativeException {
+        if (raw == null || raw.trim().isEmpty()) {
+            throw new NativeException("URL de mise à jour manquante.", "INVALID_URL");
+        }
+        final URI uri;
+        try {
+            uri = new URI(raw.trim());
+        } catch (URISyntaxException e) {
+            throw new NativeException("URL de mise à jour invalide.", "INVALID_URL");
+        }
+        return validateUpdateUri(uri);
+    }
+
+    private URL validateUpdateUri(URI uri) throws NativeException {
+        String scheme = uri.getScheme();
+        if (scheme == null || !"https".equalsIgnoreCase(scheme)) {
+            throw new NativeException(
+                "URL de mise à jour refusée : seul HTTPS est autorisé.",
+                "INVALID_URL"
+            );
+        }
+        if (uri.getUserInfo() != null) {
+            throw new NativeException("URL de mise à jour refusée : identifiants embarqués interdits.", "INVALID_URL");
+        }
+        int port = uri.getPort();
+        if (port != -1 && port != 443) {
+            throw new NativeException("URL de mise à jour refusée : port non standard.", "INVALID_URL");
+        }
+        String host = uri.getHost();
+        if (host == null || !ALLOWED_UPDATE_HOSTS.contains(host.toLowerCase(Locale.ROOT))) {
+            throw new NativeException(
+                "URL de mise à jour refusée : seuls les téléchargements GitHub sont autorisés.",
+                "HOST_NOT_ALLOWED"
+            );
+        }
+        try {
+            return uri.toURL();
+        } catch (Exception e) {
+            throw new NativeException("URL de mise à jour invalide.", "INVALID_URL");
+        }
+    }
+
+    private File downloadApk(String initialUrl) throws IOException, NativeException {
+        URL current = validateUpdateUrl(initialUrl);
+        for (int redirect = 0; redirect <= MAX_REDIRECTS; redirect++) {
+            HttpURLConnection connection = (HttpURLConnection) current.openConnection();
+            connection.setInstanceFollowRedirects(false);
+            connection.setConnectTimeout(15000);
+            connection.setReadTimeout(30000);
+            connection.setRequestProperty("User-Agent", "Vmi3-Android-Updater");
+            connection.setRequestProperty("Accept", "application/vnd.android.package-archive, application/octet-stream");
+            try {
+                int status = connection.getResponseCode();
+                if (status == HttpURLConnection.HTTP_MOVED_PERM
+                    || status == HttpURLConnection.HTTP_MOVED_TEMP
+                    || status == HttpURLConnection.HTTP_SEE_OTHER
+                    || status == 307
+                    || status == 308) {
+                    String location = connection.getHeaderField("Location");
+                    if (location == null || location.trim().isEmpty()) {
+                        throw new NativeException(
+                            "Redirection de téléchargement sans destination.",
+                            "DOWNLOAD_FAILED"
+                        );
+                    }
+                    // Chaque redirection est revalidée (HTTPS + hôte GitHub).
+                    final URI next;
+                    try {
+                        next = new URI(current.toString()).resolve(location.trim());
+                    } catch (URISyntaxException e) {
+                        throw new NativeException("Redirection de téléchargement invalide.", "INVALID_URL");
+                    }
+                    current = validateUpdateUri(next);
+                    continue;
+                }
+                if (status != HttpURLConnection.HTTP_OK) {
+                    throw new NativeException(
+                        "Le serveur de mise à jour a répondu HTTP " + status + ".",
+                        "DOWNLOAD_FAILED"
+                    );
+                }
+                long totalBytes = connection.getContentLength();
+                if (totalBytes > MAX_APK_BYTES) {
+                    throw new NativeException(
+                        "Mise à jour refusée : fichier trop volumineux (plus de 100 Mio).",
+                        "TOO_LARGE"
+                    );
+                }
+                try (InputStream input = connection.getInputStream()) {
+                    return writeApkToCache(input, totalBytes);
+                }
+            } finally {
+                connection.disconnect();
+            }
+        }
+        throw new NativeException("Trop de redirections pendant le téléchargement.", "DOWNLOAD_FAILED");
+    }
+
+    private File writeApkToCache(InputStream input, long totalBytes) throws IOException, NativeException {
+        File dir = new File(getContext().getCacheDir(), "updates");
+        if (!dir.exists() && !dir.mkdirs()) {
+            throw new IOException("Impossible de créer le dossier de cache des mises à jour.");
+        }
+        File part = new File(dir, "vmi3-update.apk.part");
+        File apk = new File(dir, "vmi3-update.apk");
+        if (part.exists() && !part.delete()) {
+            throw new IOException("Impossible de nettoyer l'ancien téléchargement partiel.");
+        }
+
+        long downloaded = 0;
+        int lastPercent = -2;
+        byte[] magic = new byte[4];
+        int magicLength = 0;
+        byte[] buffer = new byte[64 * 1024];
+        try (FileOutputStream output = new FileOutputStream(part)) {
+            int read;
+            while ((read = input.read(buffer)) != -1) {
+                if (magicLength < magic.length) {
+                    int toCopy = Math.min(magic.length - magicLength, read);
+                    System.arraycopy(buffer, 0, magic, magicLength, toCopy);
+                    magicLength += toCopy;
+                }
+                downloaded += read;
+                if (downloaded > MAX_APK_BYTES) {
+                    throw new NativeException(
+                        "Mise à jour refusée : fichier trop volumineux (plus de 100 Mio).",
+                        "TOO_LARGE"
+                    );
+                }
+                output.write(buffer, 0, read);
+                int percent = totalBytes > 0 ? (int) Math.min(100, downloaded * 100 / totalBytes) : -1;
+                if (percent != lastPercent) {
+                    lastPercent = percent;
+                    emitUpdateProgress(percent, downloaded, totalBytes);
+                }
+            }
+            output.flush();
+        } catch (IOException | NativeException e) {
+            // Ne jamais laisser un .part susceptible d'être confondu avec un APK.
+            if (part.exists() && !part.delete()) {
+                // Nettoyage best effort : le prochain téléchargement réessaiera.
+            }
+            throw e;
+        }
+
+        // Un APK est une archive ZIP : vérifier la signature PK\x03\x04.
+        if (magicLength < 4 || magic[0] != 0x50 || magic[1] != 0x4B || magic[2] != 0x03 || magic[3] != 0x04) {
+            if (part.exists() && !part.delete()) {
+                // Nettoyage best effort.
+            }
+            throw new NativeException(
+                "Le fichier téléchargé n'est pas un APK valide, installation annulée.",
+                "INVALID_APK"
+            );
+        }
+
+        if (apk.exists() && !apk.delete()) {
+            throw new IOException("Impossible de remplacer l'ancien APK en cache.");
+        }
+        if (!part.renameTo(apk)) {
+            throw new IOException("Impossible de finaliser l'APK téléchargé.");
+        }
+        emitUpdateProgress(100, downloaded, totalBytes > 0 ? totalBytes : downloaded);
+        return apk;
+    }
+
+    private void emitUpdateProgress(int percent, long bytesDownloaded, long totalBytes) {
+        mainHandler.post(() -> {
+            JSObject data = new JSObject();
+            data.put("percent", percent);
+            data.put("bytesDownloaded", bytesDownloaded);
+            data.put("totalBytes", totalBytes);
+            notifyListeners("updateProgress", data);
+        });
+    }
+
+    private void launchInstaller(File apk) throws NativeException {
+        // Revérifier : l'autorisation a pu être retirée pendant le téléchargement.
+        if (!canInstallPackages()) {
+            openUnknownSourcesSettings();
+            throw new NativeException(
+                "Autorisez Vmi3 à installer des applications dans l'écran de réglages qui vient de s'ouvrir, puis relancez la mise à jour.",
+                "INSTALL_PERMISSION"
+            );
+        }
+        Context context = getContext();
+        Uri uri = FileProvider.getUriForFile(context, context.getPackageName() + ".fileprovider", apk);
+        Intent intent = new Intent(Intent.ACTION_VIEW);
+        intent.setDataAndType(uri, "application/vnd.android.package-archive");
+        intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
+        // ClipData assure la propagation du droit de lecture à l'installeur.
+        intent.setClipData(ClipData.newRawUri("", uri));
+        try {
+            context.startActivity(intent);
+        } catch (ActivityNotFoundException e) {
+            throw new NativeException(
+                "Aucun installeur de paquets disponible sur cet appareil.",
+                "NO_INSTALLER"
+            );
+        }
+    }
+
+    // --------------------------------------- service de transfert historique
+
+    @PluginMethod
+    public void startHistoryService(PluginCall call) {
+        Context context = getContext();
+        boolean notificationPermission = Build.VERSION.SDK_INT < 33
+            || ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS)
+                == PackageManager.PERMISSION_GRANTED;
+        if (!notificationPermission) {
+            Activity activity = getActivity();
+            // Demande non bloquante, une seule fois : le service démarre dans
+            // tous les cas, seule la visibilité de la notification en dépend,
+            // et un refus ne doit pas faire réapparaître le dialogue à chaque
+            // transfert.
+            android.content.SharedPreferences prefs =
+                context.getSharedPreferences("vmi3_native", Context.MODE_PRIVATE);
+            if (activity != null && !prefs.getBoolean("notification_permission_requested", false)) {
+                prefs.edit().putBoolean("notification_permission_requested", true).apply();
+                ActivityCompat.requestPermissions(
+                    activity,
+                    new String[] { Manifest.permission.POST_NOTIFICATIONS },
+                    NOTIFICATION_PERMISSION_REQUEST
+                );
+            }
+        }
+        Intent intent = new Intent(context, HistoryForegroundService.class);
+        intent.setAction(HistoryForegroundService.ACTION_START);
+        try {
+            ContextCompat.startForegroundService(context, intent);
+        } catch (RuntimeException e) {
+            // Inclut ForegroundServiceStartNotAllowedException (API 31+) si
+            // l'app n'est pas au premier plan au moment de l'appel.
+            call.reject(
+                "Impossible de démarrer le service de transfert : lancez le transfert avec l'application au premier plan.",
+                "SERVICE_START_FAILED",
+                e
+            );
+            return;
+        }
+        JSObject result = new JSObject();
+        result.put("running", true);
+        result.put("notificationPermission", notificationPermission);
+        call.resolve(result);
+    }
+
+    @PluginMethod
+    public void stopHistoryService(PluginCall call) {
+        // Idempotent : arrêter un service non démarré est sans effet.
+        Intent intent = new Intent(getContext(), HistoryForegroundService.class);
+        getContext().stopService(intent);
+        JSObject result = new JSObject();
+        result.put("running", false);
+        call.resolve(result);
+    }
+
+    // ------------------------------------------------------- partage export
+
+    @PluginMethod
+    public void shareFile(PluginCall call) {
+        final String fileName = sanitizeFileName(call.getString("fileName"));
+        final String mimeType = sanitizeMimeType(call.getString("mimeType"));
+        String base64 = call.getString("base64");
+        if (base64 == null || base64.trim().isEmpty()) {
+            call.reject("Aucune donnée à partager.", "INVALID_DATA");
+            return;
+        }
+        base64 = stripDataUriPrefix(base64.trim());
+        // Borner avant décodage pour éviter une allocation démesurée.
+        long maxBase64Length = ((MAX_SHARE_BYTES + 2) / 3) * 4 + 4096;
+        if (base64.length() > maxBase64Length) {
+            call.reject("Fichier trop volumineux pour le partage (plus de 32 Mio).", "TOO_LARGE");
+            return;
+        }
+        final String payload = base64;
+        shareExecutor.execute(() -> {
+            try {
+                final byte[] bytes;
+                try {
+                    bytes = Base64.decode(payload, Base64.DEFAULT);
+                } catch (IllegalArgumentException e) {
+                    call.reject("Données de partage illisibles (base64 invalide).", "INVALID_DATA", e);
+                    return;
+                }
+                if (bytes.length == 0) {
+                    call.reject("Aucune donnée à partager.", "INVALID_DATA");
+                    return;
+                }
+                if (bytes.length > MAX_SHARE_BYTES) {
+                    call.reject("Fichier trop volumineux pour le partage (plus de 32 Mio).", "TOO_LARGE");
+                    return;
+                }
+                File dir = new File(getContext().getCacheDir(), "shared");
+                if (!dir.exists() && !dir.mkdirs()) {
+                    throw new IOException("Impossible de créer le dossier de cache de partage.");
+                }
+                // Le nom est sanitisé (basename sans séparateur) : aucun
+                // chemin fourni par le JS ne peut sortir de ce dossier.
+                File file = new File(dir, fileName);
+                try (FileOutputStream output = new FileOutputStream(file)) {
+                    output.write(bytes);
+                }
+                openShareSheet(file, fileName, mimeType, call);
+            } catch (IOException e) {
+                call.reject("Échec de la préparation du partage : " + safeMessage(e), "SHARE_FAILED", e);
+            }
+        });
+    }
+
+    private void openShareSheet(File file, String fileName, String mimeType, PluginCall call) {
+        Context context = getContext();
+        Uri uri = FileProvider.getUriForFile(context, context.getPackageName() + ".fileprovider", file);
+        Intent send = new Intent(Intent.ACTION_SEND);
+        send.setType(mimeType);
+        send.putExtra(Intent.EXTRA_STREAM, uri);
+        send.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        send.setClipData(ClipData.newRawUri("", uri));
+        final Intent chooser = Intent.createChooser(send, "Partager l'export");
+        chooser.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+
+        Runnable launch = () -> {
+            try {
+                Activity activity = getActivity();
+                if (activity != null && !activity.isFinishing()) {
+                    activity.startActivity(chooser);
+                } else {
+                    chooser.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                    context.startActivity(chooser);
+                }
+                JSObject result = new JSObject();
+                result.put("shared", true);
+                result.put("fileName", fileName);
+                call.resolve(result);
+            } catch (ActivityNotFoundException e) {
+                call.reject("Aucune application disponible pour partager ce fichier.", "NO_SHARE_TARGET", e);
+            }
+        };
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            launch.run();
+        } else {
+            mainHandler.post(launch);
+        }
+    }
+
+    private String stripDataUriPrefix(String value) {
+        if (value.startsWith("data:")) {
+            int comma = value.indexOf(',');
+            if (comma >= 0 && value.substring(0, comma).contains(";base64")) {
+                return value.substring(comma + 1);
+            }
+        }
+        return value;
+    }
+
+    private String sanitizeFileName(String raw) {
+        if (raw == null || raw.trim().isEmpty()) {
+            return "export";
+        }
+        String name = raw.trim();
+        int separator = Math.max(name.lastIndexOf('/'), name.lastIndexOf('\\'));
+        if (separator >= 0) {
+            name = name.substring(separator + 1);
+        }
+        name = name.replaceAll("[^A-Za-z0-9._-]", "_");
+        while (name.startsWith(".")) {
+            name = name.substring(1);
+        }
+        while (name.endsWith(".")) {
+            name = name.substring(0, name.length() - 1);
+        }
+        if (name.isEmpty()) {
+            return "export";
+        }
+        if (name.length() > 128) {
+            int dot = name.lastIndexOf('.');
+            String extension = dot > 0 && name.length() - dot <= 11 ? name.substring(dot) : "";
+            name = name.substring(0, 128 - extension.length()) + extension;
+        }
+        return name;
+    }
+
+    private String sanitizeMimeType(String raw) {
+        if (raw == null) {
+            return "application/octet-stream";
+        }
+        String mime = raw.trim().toLowerCase(Locale.ROOT);
+        int semicolon = mime.indexOf(';');
+        if (semicolon >= 0) {
+            mime = mime.substring(0, semicolon).trim();
+        }
+        if (mime.matches("[a-z0-9!#$&^_.+-]+/[a-z0-9!#$&^_.+-]+")) {
+            return mime;
+        }
+        return "application/octet-stream";
+    }
+
+    private String safeMessage(Exception e) {
+        String message = e.getMessage();
+        return message != null && !message.trim().isEmpty() ? message : e.getClass().getSimpleName();
+    }
+
+    /** Erreur métier avec code stable exposé au JavaScript. */
+    private static class NativeException extends Exception {
+        private static final long serialVersionUID = 1L;
+
+        final String code;
+
+        NativeException(String message, String code) {
+            super(message);
+            this.code = code;
+        }
+    }
+}

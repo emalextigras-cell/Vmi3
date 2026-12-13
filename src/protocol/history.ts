@@ -31,7 +31,7 @@ export type HistoryFrameDecode =
 /** Décode une trame 0x30 — délègue au décodeur unique (protocol/vmi). */
 export function decodeHistoryFrame(bytes: Uint8Array): HistoryFrameDecode {
   const decoded = decodeNotification(bytes);
-  if (!decoded || decoded.kind !== 'history') return { valid: false, reason: 'header' };
+  if (decoded?.kind !== 'history') return { valid: false, reason: 'header' };
   if (!decoded.valid) return { valid: false, reason: decoded.reason };
   return {
     valid: true,

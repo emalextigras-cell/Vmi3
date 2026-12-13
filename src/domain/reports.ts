@@ -36,7 +36,7 @@ export function analyticCsv(rows: PreparedRow[]): string {
     fr(r.rpm, 0), fr(r.pwm, 0), fr(r.event, 0), fr(r.filterIndexPct, 0),
     r.source, r.rawDate, r.reconstructed ? 'oui' : 'non',
   ].join(';'));
-  return '﻿' + [header, ...lines].join('\r\n') + '\r\n';
+  return `\uFEFF${[header, ...lines].join('\r\n')}\r\n`;
 }
 
 export interface BackupV4 {
