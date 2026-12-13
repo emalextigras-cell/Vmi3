@@ -7,6 +7,7 @@ import type {
   AssistantFindingLevel, AssistantState, AssistantSummary,
 } from '../../domain/assistant';
 import type { DailyMedian, HourlyProfile } from '../../domain/analysis';
+import type { ConditionsSnapshot } from '../../domain/conditions';
 import { Card, DayPills, fmt, HourStrip, Icon } from '../common';
 
 const STATE_LABEL: Record<AssistantState, string> = {
@@ -22,12 +23,12 @@ const LEVEL_LABEL: Record<AssistantFindingLevel, string> = {
 };
 
 export function AccueilTab({
-  summary, counters, latest, hourly, daily,
+  summary, counters, conditions, hourly, daily,
 }: {
   summary: AssistantSummary;
   /** Compteurs optionnels déjà formatés (relevés, dernier relevé, …). */
   counters?: readonly { label: string; value: string }[];
-  latest?: { temp: number | null; rh: number | null; at: number } | null;
+  conditions?: ConditionsSnapshot | null;
   hourly?: HourlyProfile[];
   daily?: DailyMedian[];
 }): React.JSX.Element {
@@ -40,24 +41,44 @@ export function AccueilTab({
           {STATE_LABEL[summary.state]} · confiance {summary.confidence}
           {' '}(selon la couverture et la qualité des données)
         </p>
-        {latest && (latest.temp !== null || latest.rh !== null) && (
+        {conditions && (
           <>
-            <div className="hero-values">
-              {latest.temp !== null && (
-                <div>
-                  <div className="hero-value">{fmt(latest.temp)}<small> °C</small></div>
-                  <div className="hero-label"><Icon name="thermo" /> Salon</div>
-                </div>
-              )}
-              {latest.rh !== null && (
-                <div>
-                  <div className="hero-value">{fmt(latest.rh, 0)}<small> %</small></div>
-                  <div className="hero-label"><Icon name="drop" /> Humidité salon</div>
-                </div>
-              )}
+            <div className="conditions-grid">
+              <div className="conditions-side">
+                <div className="hero-label"><Icon name="home" /> Intérieur (salon supposé)</div>
+                <div className="hero-value">{fmt(conditions.indoor.temp)}<small> °C</small></div>
+                <p className="conditions-line">
+                  <Icon name="drop" /> HR {fmt(conditions.indoor.rh, 0)} %
+                  {' · '}HA {fmt(conditions.indoor.ha, 2)} g/m³
+                </p>
+              </div>
+              <div className="conditions-side">
+                <div className="hero-label"><Icon name="wind" /> Extérieur / air entrant (sonde supposée)</div>
+                <div className="hero-value">{fmt(conditions.incoming.temp)}<small> °C</small></div>
+                <p className="conditions-line">
+                  <Icon name="drop" /> HR {fmt(conditions.incoming.rh, 0)} %
+                  {' · '}HA {fmt(conditions.incoming.ha, 2)} g/m³
+                </p>
+              </div>
+              <div className="conditions-side">
+                <div className="hero-label">Différence intérieur − entrant</div>
+                <p className="conditions-delta">
+                  ΔT {fmt(conditions.deltaTemp)} °C
+                  {' · '}ΔHR {fmt(conditions.deltaRh, 0)} pts
+                  {' · '}ΔHA {fmt(conditions.deltaHa, 2)} g/m³
+                </p>
+                <p className="muted small">
+                  ΔHA positif = air entrant plus sec que l’air intérieur.
+                </p>
+              </div>
             </div>
             <p className="muted small">
-              Dernier relevé : {new Date(latest.at).toLocaleString('fr-FR')}
+              {conditions.source === 'live'
+                ? 'Valeurs en direct'
+                : 'Dernier relevé historique valide (non connecté)'}
+              {' : '}{new Date(conditions.at).toLocaleString('fr-FR')}.
+              Humidité absolue calculée (Magnus) ; étiquettes de sondes
+              supposées, non prouvées par le constructeur.
             </p>
           </>
         )}
