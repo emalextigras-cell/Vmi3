@@ -115,7 +115,17 @@ interface AttemptStrategy {
  * Stratégies variées par tentative (cas réel 2026-12-12 19:05 : répéter la
  * même séquence a échoué 2 fois, puis cache GATT incohérent NotFoundError).
  */
-function strategyFor(attempt: number): AttemptStrategy {
+function strategyFor(attempt: number, native = false): AttemptStrategy {
+  // En natif (app Android), pas de file GATT Chrome à contourner :
+  // découverte complète directe dès la première tentative, activation
+  // standard comme VMI+, aucune stabilisation. Cas réel 2026-12-13 :
+  // sans découverte complète, le cache GATT Android répondait service
+  // introuvable et seule la tentative 3 (15 s + 12 s d'attentes) passait.
+  if (native) {
+    if (attempt <= 1) return { name: 'natif découverte complète (télémétrie d’abord)', commandFirst: false, skipNotifications: false, fullDiscovery: true, preNotificationDelay: false, settleAfterConnect: false };
+    if (attempt === 2) return { name: 'natif découverte complète (commande d’abord)', commandFirst: true, skipNotifications: false, fullDiscovery: true, preNotificationDelay: false, settleAfterConnect: false };
+    return { name: 'natif découverte complète (télémétrie d’abord, dernier essai)', commandFirst: false, skipNotifications: false, fullDiscovery: true, preNotificationDelay: false, settleAfterConnect: false };
+  }
   if (attempt <= 1) return { name: 'sans activation des notifications + sonde polling', commandFirst: false, skipNotifications: true, fullDiscovery: false, preNotificationDelay: false, settleAfterConnect: false };
   if (attempt === 2) return { name: 'standard (télémétrie d’abord)', commandFirst: false, skipNotifications: false, fullDiscovery: false, preNotificationDelay: false, settleAfterConnect: false };
   return { name: 'commande d’abord + stabilisation longue + découverte complète', commandFirst: true, skipNotifications: false, fullDiscovery: true, preNotificationDelay: true, settleAfterConnect: true };
@@ -350,7 +360,7 @@ export class VmiBleSession {
 
       const attempts = Math.max(1, this.timeouts.connectAttempts);
       for (let attempt = 1; attempt <= attempts; attempt++) {
-        const strategy = strategyFor(attempt);
+        const strategy = strategyFor(attempt, this.bluetooth?.native === true);
         this.statusDetail = `Tentative ${attempt}/${attempts} — ${strategy.name}`;
         this.log('connect.attempt', `tentative ${attempt}/${attempts} — stratégie : ${strategy.name}`);
         this.degradedReasons = [];
@@ -381,7 +391,9 @@ export class VmiBleSession {
               + 'ferme VMI+ et les autres onglets VMI, puis réessaie.');
             return;
           }
-          const delay = attempt >= 2 ? this.timeouts.retryLongDelayMs : this.timeouts.retryDelayMs;
+          // En natif, pas d'attente longue de stabilisation Chrome : réessai court.
+          const delay = this.bluetooth?.native === true || attempt < 2
+            ? this.timeouts.retryDelayMs : this.timeouts.retryLongDelayMs;
           this.statusDetail = `Échec tentative ${attempt}/${attempts} — attente de stabilisation `
             + `${Math.round(delay / 1000)} s avant la tentative ${attempt + 1} (autre stratégie)…`;
           this.setStatus('retrying');
@@ -967,6 +979,28 @@ export class VmiBleSession {
     } catch (e) {
       this.finishHistory(`erreur : ${errorMessage(e)}`, false);
     }
+  }
+
+  /** Efface l'historique BLE local (confirmation côté UI). */
+  clearHistory(): void {
+    this.historyStore = { header: null, rows: [] };
+    saveHistory(this.historyStore, this.storage);
+    this.log('history', 'historique local effacé par l’utilisateur');
+    this.emit();
+  }
+
+  /** Restaure des lignes d'historique depuis une sauvegarde (fusion dédupliquée). */
+  restoreHistoryLines(lines: string[], header: string | null): number {
+    const rows = lines
+      .map((line) => parseHistoryRow(line))
+      .filter((r): r is NonNullable<typeof r> => r !== null)
+      .map((r) => ({ ...r, partial: false }));
+    if (header && !this.historyStore.header) this.historyStore.header = header;
+    const added = mergeHistoryRows(this.historyStore, rows);
+    saveHistory(this.historyStore, this.storage);
+    this.log('history', `restauration sauvegarde : ${added} ligne(s) ajoutée(s)`);
+    this.emit();
+    return added;
   }
 
   /** Annulation manuelle : la VMI peut continuer d'émettre, on ignore. */
