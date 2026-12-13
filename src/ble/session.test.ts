@@ -378,7 +378,7 @@ describe('VmiBleSession', () => {
     expect(order).toEqual(['extra-cmd', 'extra-tel', 'telemetry', 'command']);
     for (const x of extras) expect(x.char.startCalls).toBe(1);
     const inventory = snap.diagnostic.filter((d) => d.step === 'characteristics.inventory');
-    expect(inventory).toHaveLength(4);
+    expect(inventory).toHaveLength(8); // 2 tentatives : sonde sans activation, puis standard
     expect(inventory.some((d) => d.message.includes('0003cbb1-0000-1000-8000-00805f9b0131')
       && d.message.includes('notify') && d.message.includes('canal données'))).toBe(true);
     expect(inventory.some((d) => d.message.includes('0003caa3-0000-1000-8000-00805f9b0131')
@@ -469,7 +469,7 @@ describe('VmiBleSession', () => {
     await sleep(20);
     const snap = session.snapshot();
     expect(snap.status).toBe('connected');
-    expect(gattConnectCalls()).toBe(3); // tentative 2 sans activation : sonde sans réponse
+    expect(gattConnectCalls()).toBe(2);
     expect(snap.data.state?.volume).toBe(100);
     expect(isLockHeld()).toBe(true);
     expect(snap.diagnostic.some((d) => d.step === 'connect.attempt'
