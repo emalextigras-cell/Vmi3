@@ -143,8 +143,8 @@ export function App(): React.JSX.Element {
       : weeklyDiagnostic([])), [allRecords, tab]);
   const modes = useMemo(() => (tab === 'analyses' ? summarizeByMode(periodRows.rows) : []), [periodRows, tab]);
   const energy = useMemo(() => estimateFanEnergy(tab === 'analyses' ? periodRows.rows : []), [periodRows, tab]);
-  const daily = useMemo(() => (tab === 'historique' ? dailyMedians(periodRows.rows) : []), [periodRows, tab]);
-  const hourly = useMemo(() => (tab === 'analyses' ? hourlyProfile(periodRows.rows) : []), [periodRows, tab]);
+  const daily = useMemo(() => (tab === 'historique' || tab === 'accueil' ? dailyMedians(periodRows.rows) : []), [periodRows, tab]);
+  const hourly = useMemo(() => (tab === 'analyses' || tab === 'accueil' ? hourlyProfile(periodRows.rows) : []), [periodRows, tab]);
   const rapids = useMemo(() => (tab === 'analyses' ? rapidChanges(periodRows.rows) : []), [periodRows, tab]);
   const assistant = useMemo(() => buildAssistantSummary({
     period: periodAnalysis, quality: periodRows.quality, weekly,
@@ -273,7 +273,15 @@ export function App(): React.JSX.Element {
 
       {!dataLoaded && <p className="muted" aria-live="polite">Chargement des données locales…</p>}
       {tab === 'accueil' && (
-        <AccueilTab summary={assistant} counters={[
+        <AccueilTab summary={assistant} hourly={hourly} daily={daily}
+          latest={(() => {
+            const last = [...periodRows.rows].reverse()
+              .find((r) => !r.placeholder && (r.record.salonTemp !== null || r.record.salonHumidity !== null));
+            return last ? {
+              temp: last.record.salonTemp, rh: last.record.salonHumidity, at: last.record.t,
+            } : null;
+          })()}
+          counters={[
           { label: 'Relevés exploitables', value: String(allRecords.eligible.length) },
           { label: 'Période analysée', value: periodLabel(selection) },
           { label: 'Confiance', value: assistant.confidence },

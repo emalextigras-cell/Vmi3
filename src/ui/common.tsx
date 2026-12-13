@@ -36,3 +36,58 @@ export function Card({ label, value }: { label: string; value: string }): React.
     </div>
   );
 }
+
+/** Icônes SVG sobres dessinées maison (aucun asset externe). */
+export type IconName = 'home' | 'drop' | 'thermo' | 'wind' | 'check' | 'alert' | 'info';
+const ICON_PATHS: Record<IconName, string> = {
+  home: 'M3 11 12 3l9 8M5 10v10h5v-6h4v6h5V10',
+  drop: 'M12 3c3 4.5 6 8 6 11a6 6 0 1 1-12 0c0-3 3-6.5 6-11Z',
+  thermo: 'M10 4a2 2 0 0 1 4 0v9.3a4.5 4.5 0 1 1-4 0Z',
+  wind: 'M3 8h10a3 3 0 1 0-3-3M2 12h14a3 3 0 1 1-3 3M3 16h7',
+  check: 'M4 12.5 9.5 18 20 6.5',
+  alert: 'M12 4 2.5 20h19Z M12 10v4 M12 17.2v.3',
+  info: 'M12 11v6 M12 7.5v.3',
+};
+export function Icon({ name }: { name: IconName }): React.JSX.Element {
+  return (
+    <svg className="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+      strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d={ICON_PATHS[name]} />
+      {name === 'info' && <circle cx="12" cy="12" r="9.5" />}
+    </svg>
+  );
+}
+
+export interface StripItem { key: string; top: string; main: string; sub: string; icon?: IconName }
+/** Bande défilante horizontale façon prévisions par heure. */
+export function HourStrip({ label, items }: { label: string; items: StripItem[] }): React.JSX.Element {
+  return (
+    <ul className="strip" aria-label={label}>
+      {items.map((item) => (
+        <li key={item.key} className="strip-item">
+          <div className="strip-hour">{item.top}</div>
+          {item.icon && <Icon name={item.icon} />}
+          <div className="strip-main">{item.main}</div>
+          <div className="strip-sub">{item.sub}</div>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+export interface DayPill { key: string; name: string; date: string; main: string; sub: string }
+/** Pastilles par jour façon prévisions quotidiennes. */
+export function DayPills({ label, days }: { label: string; days: DayPill[] }): React.JSX.Element {
+  return (
+    <ul className="day-pills" aria-label={label}>
+      {days.map((day) => (
+        <li key={day.key} className="day-pill">
+          <div className="day-name">{day.name}</div>
+          <div className="day-date">{day.date}</div>
+          <div className="day-main">{day.main}</div>
+          <div className="day-sub">{day.sub}</div>
+        </li>
+      ))}
+    </ul>
+  );
+}
