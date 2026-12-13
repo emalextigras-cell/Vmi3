@@ -117,11 +117,14 @@ interface AttemptStrategy {
  */
 function strategyFor(attempt: number, native = false): AttemptStrategy {
   // En natif (app Android), pas de file GATT Chrome à contourner :
-  // activation standard dès la première tentative, comme VMI+.
+  // découverte complète directe dès la première tentative, activation
+  // standard comme VMI+, aucune stabilisation. Cas réel 2026-12-13 :
+  // sans découverte complète, le cache GATT Android répondait service
+  // introuvable et seule la tentative 3 (15 s + 12 s d'attentes) passait.
   if (native) {
-    if (attempt <= 1) return { name: 'standard natif (télémétrie d’abord)', commandFirst: false, skipNotifications: false, fullDiscovery: false, preNotificationDelay: false, settleAfterConnect: false };
-    if (attempt === 2) return { name: 'commande d’abord + stabilisation', commandFirst: true, skipNotifications: false, fullDiscovery: false, preNotificationDelay: true, settleAfterConnect: false };
-    return { name: 'commande d’abord + stabilisation longue + découverte complète', commandFirst: true, skipNotifications: false, fullDiscovery: true, preNotificationDelay: true, settleAfterConnect: true };
+    if (attempt <= 1) return { name: 'natif découverte complète (télémétrie d’abord)', commandFirst: false, skipNotifications: false, fullDiscovery: true, preNotificationDelay: false, settleAfterConnect: false };
+    if (attempt === 2) return { name: 'natif découverte complète (commande d’abord)', commandFirst: true, skipNotifications: false, fullDiscovery: true, preNotificationDelay: false, settleAfterConnect: false };
+    return { name: 'natif découverte complète (télémétrie d’abord, dernier essai)', commandFirst: false, skipNotifications: false, fullDiscovery: true, preNotificationDelay: false, settleAfterConnect: false };
   }
   if (attempt <= 1) return { name: 'sans activation des notifications + sonde polling', commandFirst: false, skipNotifications: true, fullDiscovery: false, preNotificationDelay: false, settleAfterConnect: false };
   if (attempt === 2) return { name: 'standard (télémétrie d’abord)', commandFirst: false, skipNotifications: false, fullDiscovery: false, preNotificationDelay: false, settleAfterConnect: false };
@@ -388,7 +391,9 @@ export class VmiBleSession {
               + 'ferme VMI+ et les autres onglets VMI, puis réessaie.');
             return;
           }
-          const delay = attempt >= 2 ? this.timeouts.retryLongDelayMs : this.timeouts.retryDelayMs;
+          // En natif, pas d'attente longue de stabilisation Chrome : réessai court.
+          const delay = this.bluetooth?.native === true || attempt < 2
+            ? this.timeouts.retryDelayMs : this.timeouts.retryLongDelayMs;
           this.statusDetail = `Échec tentative ${attempt}/${attempts} — attente de stabilisation `
             + `${Math.round(delay / 1000)} s avant la tentative ${attempt + 1} (autre stratégie)…`;
           this.setStatus('retrying');

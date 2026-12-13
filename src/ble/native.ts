@@ -154,7 +154,17 @@ class NativeServer implements BleServer {
 
   private async loadServices(): Promise<NativeService[]> {
     if (!this.services) {
-      const raw = await BleClient.getServices(this.deviceId);
+      // getServices() ne fait que lire le cache GATT d'Android, qui peut
+      // être vide juste après connect() (cas réel 2026-12-13 : service
+      // commande « introuvable » aux tentatives 1-2, découverte OK après
+      // 15 s de stabilisation). discoverServices() rafraîchit le cache et
+      // attend la fin de la découverte avant de lire les services.
+      await BleClient.discoverServices(this.deviceId);
+      let raw = await BleClient.getServices(this.deviceId);
+      if (raw.length === 0) {
+        await BleClient.discoverServices(this.deviceId);
+        raw = await BleClient.getServices(this.deviceId);
+      }
       this.services = raw.map((s) => new NativeService(
         this.deviceId,
         s.uuid,
