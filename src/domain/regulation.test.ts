@@ -2,8 +2,9 @@ import { describe, expect, it } from 'vitest';
 import type { VmiRecord } from './records';
 import { prepareRows } from './quality';
 import {
-  applyAnalysisFloor, dailyProgramme, evaluateTrial, parseAnalysisFloor,
-  parseOpenMeteo, parseThresholds, regulationSummary, startTrial,
+  applyAnalysisFloor, dailyProgramme, detectModeWindows,
+  mergeProposedWindows, parseAnalysisFloor, parseOpenMeteo,
+  parseProposedWindows, parseThresholds, regulationSummary,
   DEFAULT_THRESHOLDS, type Forecast,
 } from './regulation';
 
@@ -132,17 +133,91 @@ describe('programme journalier modes 1/2/3 et garde-fous', () => {
   });
 });
 
-describe('suivi d’essai avant/après', () => {
-  it('référence avant, médianes pendant, alerte d’arrêt salon froid', () => {
-    const before = Array.from({ length: 6 }, (_, i) =>
-      record({ t: base - (6 - i) * H, salonHumidity: 55 }));
-    const trial = startTrial(prepareRows(before).rows, 2, 4, base);
-    expect(trial.baseline.salonRh).toBe(55);
-    expect(trial.plannedEnd - trial.startedAt).toBe(4 * H);
-    const during = [...before, record({ t: base + H, salonHumidity: 48, salonTemp: 16 })];
-    const evaluation = evaluateTrial(prepareRows(during).rows, trial, DEFAULT_THRESHOLDS, base + H);
-    expect(evaluation.during.salonRh).toBe(48);
-    expect(evaluation.stopAlert).toContain('arrêter l’essai');
-    expect(evaluation.finished).toBe(false);
+describe('fenêtres mode 2/3 détectées automatiquement', () => {
+  it('détecte début, fin, durée et conditions avant/pendant/après sans marquage', () => {
+    const records = [
+      record({ t: base - 2 * H, mode: 1, salonHumidity: 55 }),
+      record({ t: base - H, mode: 1, salonHumidity: 55 }),
+      record({ t: base, mode: 2, airflow: 151, salonHumidity: 52 }),
+      record({ t: base + H, mode: 2, airflow: 151, salonHumidity: 50 }),
+      record({ t: base + 2 * H, mode: 2, airflow: 151, salonHumidity: 48 }),
+      record({ t: base + 3 * H, mode: 1, salonHumidity: 47 }),
+      record({ t: base + 4 * H, mode: 1, salonHumidity: 46 }),
+    ];
+    const windows = detectModeWindows(prepareRows(records).rows);
+    expect(windows).toHaveLength(1);
+    const w = windows[0]!;
+    expect(w.mode).toBe(2);
+    expect(w.start).toBe(base);
+    expect(w.end).toBe(base + 2 * H);
+    expect(w.durationMs).toBe(2 * H);
+    expect(w.readings).toBe(3);
+    expect(w.ongoing).toBe(false);
+    expect(w.before.salonRh).toBe(55);
+    expect(w.during.salonRh).toBe(50);
+    expect(w.after.salonRh).toBe(46.5);
+    expect(w.proposed).toBe(false);
+  });
+
+  it('sépare les fenêtres par trou > 3 h ou changement de mode, plus récentes d’abord', () => {
+    const records = [
+      record({ t: base, mode: 2, airflow: 151 }),
+      record({ t: base + 5 * H, mode: 2, airflow: 151 }),
+      record({ t: base + 6 * H, mode: 3, airflow: 193 }),
+      record({ t: base + 7 * H, mode: 1 }),
+    ];
+    const windows = detectModeWindows(prepareRows(records).rows);
+    expect(windows.map((w) => w.mode)).toEqual([3, 2, 2]);
+    expect(windows[2]!.readings).toBe(1);
+    expect(windows[2]!.durationMs).toBe(0);
+  });
+
+  it('fenêtre encore ouverte au dernier relevé : ongoing, après vide', () => {
+    const records = [
+      record({ t: base, mode: 1 }),
+      record({ t: base + H, mode: 3, airflow: 193 }),
+    ];
+    const windows = detectModeWindows(prepareRows(records).rows);
+    expect(windows[0]!.ongoing).toBe(true);
+    expect(windows[0]!.after.readings).toBe(0);
+    expect(windows[0]!.after.salonRh).toBeNull();
+  });
+
+  it('étiquette seulement une fenêtre proposée avant son début', () => {
+    const records = [
+      record({ t: base, mode: 2, airflow: 151 }),
+      record({ t: base + H, mode: 2, airflow: 151 }),
+      record({ t: base + 2 * H, mode: 1 }),
+    ];
+    const rows = prepareRows(records).rows;
+    const proposedBefore = [{
+      start: base, end: base + 4 * H, mode: 2 as const, recordedAt: base - H,
+    }];
+    expect(detectModeWindows(rows, proposedBefore)[0]!.proposed).toBe(true);
+    const proposedAfter = [{ ...proposedBefore[0]!, recordedAt: base + H }];
+    expect(detectModeWindows(rows, proposedAfter)[0]!.proposed).toBe(false);
+    const otherMode = [{ ...proposedBefore[0]!, mode: 3 as const }];
+    expect(detectModeWindows(rows, otherMode)[0]!.proposed).toBe(false);
+  });
+
+  it('historise les propositions du programme, fusionne et purge', () => {
+    const programme = dailyProgramme(
+      prepareRows(Array.from({ length: 8 }, (_, i) =>
+        record({ t: base - (7 - i) * H }))).rows,
+      forecast(12, 40), DEFAULT_THRESHOLDS, base);
+    const merged = mergeProposedWindows([], programme.windows, base);
+    expect(merged.length).toBeGreaterThan(0);
+    expect(merged.every((w) => w.mode === 2 || w.mode === 3)).toBe(true);
+    // Même programme reproposé plus tard : pas de doublon, première date gardée.
+    const again = mergeProposedWindows(merged, programme.windows, base + H);
+    expect(again).toEqual(merged);
+    // Proposition trop ancienne purgée.
+    const stale = mergeProposedWindows(
+      [{ start: base - 100 * 24 * H, end: base - 99 * 24 * H, mode: 2, recordedAt: base - 100 * 24 * H }],
+      [], base);
+    expect(stale).toEqual([]);
+    expect(parseProposedWindows(JSON.stringify(merged))).toEqual(merged);
+    expect(parseProposedWindows('pas du json')).toEqual([]);
+    expect(parseProposedWindows(JSON.stringify([{ start: 1 }]))).toEqual([]);
   });
 });

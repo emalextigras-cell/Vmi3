@@ -1,10 +1,10 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import type { PreparedRow } from '../../domain/quality';
 import {
-  dailyProgramme, evaluateTrial, loadThresholds, loadTrial, saveThresholds,
-  saveTrial, startTrial, WEATHER_PLACE,
-  type AnalysisFloor, type Forecast, type ModeTrial,
-  type RegulationSummary, type TrialThresholds,
+  dailyProgramme, detectModeWindows, loadProposedWindows, loadThresholds,
+  mergeProposedWindows, saveProposedWindows, saveThresholds, WEATHER_PLACE,
+  type AnalysisFloor, type Forecast, type ModeWindowConditions,
+  type ProposedModeWindow, type RegulationSummary, type TrialThresholds,
 } from '../../domain/regulation';
 import { fmt } from '../common';
 
@@ -13,6 +13,18 @@ const dayTime = (t: number): string => new Date(t).toLocaleString('fr-FR', {
 });
 const hourOnly = (t: number): string =>
   `${new Date(t).getHours()} h${new Date(t).getMinutes() ? ` ${String(new Date(t).getMinutes()).padStart(2, '0')}` : ''}`;
+
+const durationLabel = (ms: number, readings: number): string => {
+  if (readings <= 1 || ms <= 0) return 'durée non mesurable';
+  const hours = Math.floor(ms / 3_600_000);
+  const minutes = Math.round((ms % 3_600_000) / 60_000);
+  if (hours >= 48) return `${fmt(ms / 86_400_000, 1)} j observés`;
+  return minutes ? `${hours} h ${String(minutes).padStart(2, '0')} observées`
+    : `${hours} h observées`;
+};
+const conditionsLabel = (c: ModeWindowConditions): string =>
+  c.readings === 0 ? 'aucun relevé'
+    : `HR ${fmt(c.salonRh, 0)} %, salon ${fmt(c.salonTemp, 1)} °C, ΔHA ${fmt(c.deltaHa, 1)} g/m³ (${c.readings} relevé(s))`;
 
 /**
  * Surveillance de l'algorithme VMI + programme journalier d'essais de
@@ -33,13 +45,24 @@ export function RegulationSection({
   forecastTried: boolean;
 }): React.JSX.Element {
   const [thresholds, setThresholds] = useState<TrialThresholds>(() => loadThresholds());
-  const [trial, setTrial] = useState<ModeTrial | null>(() => loadTrial());
+  const [proposed, setProposed] = useState<ProposedModeWindow[]>(
+    () => loadProposedWindows());
   const programme = useMemo(
     () => dailyProgramme(recentRows, forecast, thresholds),
     [recentRows, forecast, thresholds]);
-  const evaluation = useMemo(
-    () => (trial ? evaluateTrial(recentRows, trial, thresholds) : null),
-    [recentRows, trial, thresholds]);
+  // Historise les fenêtres mode 2/3 proposées pour pouvoir étiqueter
+  // après coup celles qui auront réellement eu lieu.
+  useEffect(() => {
+    setProposed((current) => {
+      const merged = mergeProposedWindows(current, programme.windows);
+      if (JSON.stringify(merged) === JSON.stringify(current)) return current;
+      saveProposedWindows(merged);
+      return merged;
+    });
+  }, [programme]);
+  const detectedWindows = useMemo(
+    () => detectModeWindows(recentRows, proposed).slice(0, 8),
+    [recentRows, proposed]);
 
   const updateThreshold = (key: keyof TrialThresholds, value: string): void => {
     const parsed = Number(value.replace(',', '.'));
@@ -188,50 +211,49 @@ export function RegulationSection({
         </p>
       </details>
 
-      <h3>Suivi d’essai avant / après</h3>
-      {trial && evaluation ? (
-        <>
-          <p>
-            Essai mode {trial.mode} marqué le {dayTime(trial.startedAt)},
-            fin prévue {dayTime(trial.plannedEnd)}
-            {evaluation.finished ? ' (terminé : pense à revenir au mode habituel si ce n’est pas fait)' : ''}.
-            Avant : HR salon {fmt(trial.baseline.salonRh, 0)} %, salon{' '}
-            {fmt(trial.baseline.salonTemp, 1)} °C, ΔHA{' '}
-            {fmt(trial.baseline.deltaHa, 1)} g/m³. Pendant/après
-            ({evaluation.during.readings} relevé(s)) : HR{' '}
-            {fmt(evaluation.during.salonRh, 0)} %, salon{' '}
-            {fmt(evaluation.during.salonTemp, 1)} °C, ΔHA{' '}
-            {fmt(evaluation.during.deltaHa, 1)} g/m³. Comparaison
-            descriptive : météo et occupation non neutralisées.
-          </p>
-          {evaluation.stopAlert && (
-            <p className="warning" aria-live="polite">Arrêt conseillé : {evaluation.stopAlert}</p>
-          )}
-          <div className="actions">
-            <button type="button" onClick={() => { setTrial(null); saveTrial(null); }}>
-              Clore le suivi d’essai
-            </button>
-          </div>
-        </>
+      <h3>Fenêtres mode 2/3 détectées automatiquement</h3>
+      <p className="muted small">
+        Rien à marquer : l’historique téléchargé contient déjà le mode de
+        chaque relevé, donc les passages en mode 2 ou 3 sont repérés tout
+        seuls et comparés avant / pendant / après (médianes sur 6 h
+        autour). Tu changes les modes à la main quand tu veux, on juge
+        après sur les relevés. Bornes approximatives entre relevés
+        horaires ; comparaison descriptive, météo, occupation et chauffes
+        du poêle non neutralisées.
+      </p>
+      {detectedWindows.length > 0 ? (
+        <div className="table-wrap">
+          <table>
+            <thead>
+              <tr><th>Fenêtre</th><th>Avant (6 h)</th><th>Pendant</th><th>Après (6 h)</th></tr>
+            </thead>
+            <tbody>
+              {detectedWindows.map((window) => (
+                <tr key={`${window.mode}-${window.start}`}>
+                  <td>
+                    <strong>Mode {window.mode}</strong>{' '}
+                    {dayTime(window.start)} → {dayTime(window.end)}
+                    {window.ongoing ? ' (dernier relevé encore dans ce mode, fin non observée)' : ''}
+                    <br />{durationLabel(window.durationMs, window.readings)},{' '}
+                    {window.readings} relevé(s)
+                    {window.proposed
+                      ? <><br /><strong>Fenêtre proposée par le programme</strong></>
+                      : null}
+                  </td>
+                  <td>{conditionsLabel(window.before)}</td>
+                  <td>{conditionsLabel(window.during)}</td>
+                  <td>{conditionsLabel(window.after)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
       ) : (
-        <>
-          <p className="muted small">
-            Quand tu lances un essai du programme, marque-le ici : la
-            référence d’avant (6 h) est gardée, puis comparée aux relevés
-            pendant et après. Le marquage ne change aucun réglage.
-          </p>
-          <div className="actions">
-            {[1, 2, 3].map((mode) => (
-              <button key={mode} type="button" onClick={() => {
-                const next = startTrial(recentRows, mode as 1 | 2 | 3, 4);
-                setTrial(next);
-                saveTrial(next);
-              }}>
-                Marquer un essai mode {mode} (4 h)
-              </button>
-            ))}
-          </div>
-        </>
+        <p className="muted">
+          Aucun passage en mode 2 ou 3 dans l’historique analysé pour
+          l’instant. Quand il y en aura un, il apparaîtra ici tout seul
+          après téléchargement de l’historique.
+        </p>
       )}
     </>
   );

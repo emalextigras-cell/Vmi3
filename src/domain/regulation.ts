@@ -494,86 +494,170 @@ export function dailyProgramme(
   return { windows, source, blockers, salonTempC, salonRhPct };
 }
 
-// --- Suivi d'essai avant/après ---------------------------------------------
+// --- Fenêtres mode 2/3 détectées automatiquement --------------------------
 
-export interface ModeTrial {
-  startedAt: number;
-  /** Fin prévue (ms), essai borné. */
-  plannedEnd: number;
-  mode: 1 | 2 | 3;
-  baseline: { salonRh: number | null; salonTemp: number | null; deltaHa: number | null };
+/**
+ * Le marquage manuel d'essai a été retiré (retour Alexis 14/12/2026) :
+ * l'historique téléchargé contient déjà le mode de chaque relevé, donc
+ * les fenêtres mode 2/3 se détectent toutes seules, avant/pendant/après
+ * compris. Aucune donnée n'est perdue : les relevés restent la source.
+ */
+
+export interface ModeWindowConditions {
+  readings: number;
+  salonRh: number | null;
+  salonTemp: number | null;
+  deltaHa: number | null;
 }
 
-const TRIAL_KEY = 'vmi3-mode-trial';
+export interface DetectedModeWindow {
+  mode: 2 | 3;
+  /** Premier et dernier relevé observés dans ce mode (ms). Le changement
+   * réel a eu lieu entre relevés horaires : bornes approximatives. */
+  start: number;
+  end: number;
+  /** Durée observée entre premier et dernier relevé (ms). */
+  durationMs: number;
+  readings: number;
+  /** Le dernier relevé connu est encore dans ce mode : fin non observée. */
+  ongoing: boolean;
+  /** Médianes sur les 6 h avant / pendant / 6 h après (descriptif). */
+  before: ModeWindowConditions;
+  during: ModeWindowConditions;
+  after: ModeWindowConditions;
+  /** Correspond à une fenêtre mode 2/3 proposée par le programme et
+   * enregistrée avant le début observé de la fenêtre. */
+  proposed: boolean;
+}
 
-export function loadTrial(): ModeTrial | null {
+/** Fenêtre mode 2/3 proposée par le programme, historisée pour pouvoir
+ * étiqueter après coup les fenêtres détectées qui y correspondent. */
+export interface ProposedModeWindow {
+  start: number;
+  end: number;
+  mode: 2 | 3;
+  /** Quand le programme l'a proposée pour la première fois (ms). */
+  recordedAt: number;
+}
+
+const PROPOSED_KEY = 'vmi3-proposed-mode-windows';
+const PROPOSED_RETENTION_MS = 90 * 24 * 3_600_000;
+const MAX_WINDOW_GAP_MS = 3 * 3_600_000;
+const COMPARE_MS = 6 * 3_600_000;
+
+export function parseProposedWindows(raw: string | null): ProposedModeWindow[] {
+  if (!raw) return [];
   try {
-    const raw = typeof localStorage !== 'undefined' ? localStorage.getItem(TRIAL_KEY) : null;
-    if (!raw) return null;
-    const v = JSON.parse(raw) as ModeTrial;
-    return typeof v.startedAt === 'number' && typeof v.plannedEnd === 'number'
-      && (v.mode === 1 || v.mode === 2 || v.mode === 3) ? v : null;
-  } catch { return null; }
+    const v = JSON.parse(raw) as unknown;
+    if (!Array.isArray(v)) return [];
+    return v.filter((w): w is ProposedModeWindow => {
+      if (!w || typeof w !== 'object') return false;
+      const o = w as Record<string, unknown>;
+      return typeof o.start === 'number' && Number.isFinite(o.start)
+        && typeof o.end === 'number' && Number.isFinite(o.end) && o.end > o.start
+        && (o.mode === 2 || o.mode === 3)
+        && typeof o.recordedAt === 'number' && Number.isFinite(o.recordedAt);
+    }).sort((a, b) => a.start - b.start);
+  } catch { return []; }
 }
 
-export function saveTrial(trial: ModeTrial | null): void {
+export function loadProposedWindows(): ProposedModeWindow[] {
   try {
-    if (trial) localStorage.setItem(TRIAL_KEY, JSON.stringify(trial));
-    else localStorage.removeItem(TRIAL_KEY);
-  } catch { /* affichage seul */ }
+    return parseProposedWindows(
+      typeof localStorage !== 'undefined' ? localStorage.getItem(PROPOSED_KEY) : null);
+  } catch { return []; }
 }
 
-/** Démarre le suivi (marquage seulement : Alexis change le mode à la main). */
-export function startTrial(
-  rows: PreparedRow[], mode: 1 | 2 | 3, durationHours: number, now = Date.now(),
-): ModeTrial {
-  const before = rows.filter((r) => r.record.t >= now - 6 * 3_600_000 && r.record.t <= now);
-  const basis = before.length >= 2 ? before : [...rows].sort((a, b) => a.record.t - b.record.t).slice(-6);
-  return {
-    startedAt: now,
-    plannedEnd: now + Math.min(Math.max(durationHours, 1), 8) * 3_600_000,
-    mode,
-    baseline: {
-      salonRh: medianOfNullable(basis.map((r) => usableValue(r, 'salonHumidity'))),
-      salonTemp: medianOfNullable(basis.map((r) => usableValue(r, 'salonTemp'))),
-      deltaHa: medianOfNullable(basis.map((r) => r.psychro.deltaHa)),
-    },
-  };
+export function saveProposedWindows(windows: ProposedModeWindow[]): void {
+  try { localStorage.setItem(PROPOSED_KEY, JSON.stringify(windows)); } catch { /* affichage */ }
 }
 
-export interface TrialEvaluation {
-  during: { salonRh: number | null; salonTemp: number | null; deltaHa: number | null; readings: number };
-  /** Alerte d'arrêt : seuil salon dépassé au dernier relevé. */
-  stopAlert: string | null;
-  finished: boolean;
-}
-
-/** Compare pendant/après à la référence d'avant ; alerte d'arrêt si le
- * salon passe sous le seuil froid ou l'HR au-dessus du seuil haut. */
-export function evaluateTrial(
-  rows: PreparedRow[], trial: ModeTrial,
-  thresholds: TrialThresholds = DEFAULT_THRESHOLDS, now = Date.now(),
-): TrialEvaluation {
-  const duringRows = rows.filter((r) => r.record.t >= trial.startedAt);
-  const latest = [...rows].sort((a, b) => a.record.t - b.record.t).at(-1);
-  let stopAlert: string | null = null;
-  if (latest) {
-    const temp = usableValue(latest, 'salonTemp');
-    const rh = usableValue(latest, 'salonHumidity');
-    if (temp !== null && temp < thresholds.minSalonTempC) {
-      stopAlert = `salon à ${fmtFr(temp, 1)} °C, sous le seuil de ${fmtFr(thresholds.minSalonTempC)} °C : arrêter l’essai et revenir au mode habituel.`;
-    } else if (rh !== null && rh > thresholds.maxSalonRhPct) {
-      stopAlert = `HR salon à ${fmtFr(rh)} %, au-dessus du seuil de ${fmtFr(thresholds.maxSalonRhPct)} % : arrêter l’essai et revenir au mode habituel.`;
+/**
+ * Historise les fenêtres mode 2/3 du programme courant : fusion avec les
+ * propositions déjà connues (chevauchement même mode = même fenêtre,
+ * première proposition gardée), purge au-delà de 90 jours. Sans cela,
+ * impossible d'étiqueter honnêtement après coup une fenêtre détectée :
+ * le programme du moment ne dit rien des jours passés.
+ */
+export function mergeProposedWindows(
+  existing: ProposedModeWindow[], programme: ProgrammeWindow[], recordedAt = Date.now(),
+): ProposedModeWindow[] {
+  const fresh: ProposedModeWindow[] = programme
+    .filter((w): w is ProgrammeWindow & { mode: 2 | 3 } => w.mode === 2 || w.mode === 3)
+    .map((w) => ({ start: w.start, end: w.end, mode: w.mode, recordedAt }));
+  const all = [...existing, ...fresh]
+    .filter((w) => w.end >= recordedAt - PROPOSED_RETENTION_MS)
+    .sort((a, b) => a.start - b.start || a.recordedAt - b.recordedAt);
+  const merged: ProposedModeWindow[] = [];
+  for (const w of all) {
+    const last = merged[merged.length - 1];
+    if (last && last.mode === w.mode && w.start <= last.end) {
+      last.end = Math.max(last.end, w.end);
+      last.recordedAt = Math.min(last.recordedAt, w.recordedAt);
+    } else {
+      merged.push({ ...w });
     }
   }
+  return merged;
+}
+
+function windowConditions(rows: PreparedRow[]): ModeWindowConditions {
   return {
-    during: {
-      salonRh: medianOfNullable(duringRows.map((r) => usableValue(r, 'salonHumidity'))),
-      salonTemp: medianOfNullable(duringRows.map((r) => usableValue(r, 'salonTemp'))),
-      deltaHa: medianOfNullable(duringRows.map((r) => r.psychro.deltaHa)),
-      readings: duringRows.length,
-    },
-    stopAlert,
-    finished: now >= trial.plannedEnd,
+    readings: rows.length,
+    salonRh: medianOfNullable(rows.map((r) => usableValue(r, 'salonHumidity'))),
+    salonTemp: medianOfNullable(rows.map((r) => usableValue(r, 'salonTemp'))),
+    deltaHa: medianOfNullable(rows.map((r) => r.psychro.deltaHa)),
   };
+}
+
+/**
+ * Détecte les fenêtres mode 2 et 3 dans l'historique : suites de relevés
+ * consécutifs dans le même mode (trou > 3 h ou autre mode = nouvelle
+ * fenêtre). Avant/après : médianes des 6 h autour, sans empiéter sur une
+ * autre fenêtre mode 2/3. Comparaison descriptive : météo, occupation
+ * et chauffes du poêle non neutralisées, aucune causalité revendiquée.
+ * Résultat trié du plus récent au plus ancien.
+ */
+export function detectModeWindows(
+  rows: PreparedRow[], proposed: ProposedModeWindow[] = [],
+): DetectedModeWindow[] {
+  const sorted = [...rows].sort((a, b) => a.record.t - b.record.t);
+  interface Run { mode: 2 | 3; from: number; to: number }
+  const runs: Run[] = [];
+  for (let i = 0; i < sorted.length; i++) {
+    const mode = sorted[i]!.record.mode;
+    if (mode !== 2 && mode !== 3) continue;
+    const last = runs[runs.length - 1];
+    if (last && last.mode === mode && last.to === i - 1
+      && sorted[i]!.record.t - sorted[i - 1]!.record.t <= MAX_WINDOW_GAP_MS) {
+      last.to = i;
+    } else {
+      runs.push({ mode, from: i, to: i });
+    }
+  }
+  const windows = runs.map((run, index) => {
+    const duringRows = sorted.slice(run.from, run.to + 1);
+    const start = duringRows[0]!.record.t;
+    const end = duringRows[duringRows.length - 1]!.record.t;
+    const prevEnd = index > 0 ? runs[index - 1]!.to : -1;
+    const nextStart = index < runs.length - 1 ? runs[index + 1]!.from : sorted.length;
+    const beforeRows = sorted.slice(prevEnd + 1, run.from)
+      .filter((r) => r.record.t >= start - COMPARE_MS);
+    const afterRows = sorted.slice(run.to + 1, nextStart)
+      .filter((r) => r.record.t <= end + COMPARE_MS);
+    return {
+      mode: run.mode,
+      start,
+      end,
+      durationMs: end - start,
+      readings: duringRows.length,
+      ongoing: run.to === sorted.length - 1,
+      before: windowConditions(beforeRows),
+      during: windowConditions(duringRows),
+      after: windowConditions(afterRows),
+      proposed: proposed.some((w) => w.mode === run.mode
+        && w.recordedAt <= start && w.start < end + 3_600_000 && w.end > start),
+    };
+  });
+  return windows.reverse();
 }
