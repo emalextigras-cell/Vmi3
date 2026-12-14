@@ -38,9 +38,29 @@ describe('plancher d’analyse réversible', () => {
     expect(floored.excludedCount).toBe(1);
     expect(floored.kept).toHaveLength(2);
     expect(records).toHaveLength(3);
-    const off = applyAnalysisFloor(records, { enabled: false, date: '2026-10-11' });
+    const off = applyAnalysisFloor(records, {
+      enabled: false, date: '2026-10-11', excludeFactorySeason: false,
+    });
     expect(off.excludedCount).toBe(0);
     expect(off.kept).toHaveLength(3);
+  });
+
+  it('Saison 0 essais d’usine exclue par défaut, comptée, réversible', () => {
+    const records = [
+      record({ t: base, seasonCode: 0, incomingTemp: 24 }),
+      record({ t: base + H, seasonCode: 1 }),
+    ];
+    const floored = applyAnalysisFloor(records, parseAnalysisFloor(null));
+    expect(floored.factorySeasonExcludedCount).toBe(1);
+    expect(floored.kept).toHaveLength(1);
+    const back = applyAnalysisFloor(records, {
+      enabled: true, date: '2026-10-11', excludeFactorySeason: false,
+    });
+    expect(back.factorySeasonExcludedCount).toBe(0);
+    expect(back.kept).toHaveLength(2);
+    // Ancien réglage stocké sans le champ : défaut activé.
+    expect(parseAnalysisFloor('{"enabled":true,"date":"2026-10-11"}')
+      .excludeFactorySeason).toBe(true);
   });
 });
 
@@ -183,9 +203,11 @@ describe('comparaison par saison, puis par mode', () => {
           incomingTemp: 13, salonHumidity: 65,
         })),
       record({ t: base + 200 * H, seasonCode: null }),
+      record({ t: base + 201 * H, seasonCode: 0, incomingTemp: 24 }),
     ];
     const comparison = summarizeBySeasonMode(prepareRows(records).rows);
     expect(comparison.unknownSeasonCount).toBe(1);
+    expect(comparison.factorySeasonCount).toBe(1);
     expect(comparison.seasons.map((s) => s.season)).toEqual([1, 2]);
     expect(comparison.seasons[0]!.modes.map((m) => m.mode)).toEqual([1]);
     expect(comparison.seasons[0]!.absentModes).toEqual([2, 3]);

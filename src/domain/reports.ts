@@ -333,8 +333,8 @@ export function aiDiagnostic(
     conventions: {
       deltaHa: 'HA salon − HA air entrant (g/m³), positif = air entrant plus sec',
       psychrometry: 'Magnus 17,62/243,12 ; HA = 216,7·e/(T+273,15)',
-      mode: 'code mode brut, pas la vitesse manuelle',
-      probes: 'P0 sortie résistances supposée, P1 entrée d’air supposée, salon assistant supposé',
+      mode: 'code mode brut (0 arrêt, 1 Eco, 2 Standard, 3 Comfort selon documentation publique EnOcean, non confirmé sur firmware 6.4.2), pas la vitesse manuelle',
+      probes: 'P0 sortie résistances et P1 entrée d’air documentées selon documentation publique EnOcean, non confirmé sur firmware 6.4.2 ; salon assistant supposé',
       threshold: 'ΔHA ±1 g/m³ = heuristique de l’ordre de l’incertitude des sondes',
     },
     coverage: {
@@ -408,8 +408,9 @@ export function textReport(
     '- Seuil ΔHA ±1 g/m³ : heuristique de l’ordre de l’incertitude des sondes, '
       + 'verdicts en « potentiel », jamais causaux.',
     '- Interpolation entre relevés bornée à 2 h ; les trous ne sont pas extrapolés.',
-    '- Sondes P0/P1/salon : étiquettes supposées (sortie résistances, entrée '
-      + 'd’air, assistant), non prouvées par le constructeur.',
+    '- Sondes P0/P1 documentées selon documentation publique EnOcean '
+      + '(sortie résistances, entrée d’air), non confirmé sur firmware '
+      + '6.4.2 ; salon assistant supposé.',
     '- Énergie ventilateur éventuelle : estimation sur points constructeur, '
       + 'préchauffage exclu, jamais une consommation totale.',
     '',

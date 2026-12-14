@@ -71,10 +71,10 @@ export function buildDataOverview(input: DataOverviewInput = {}): DataOverview {
 export const COVERAGE_FIELD_LABELS: Record<string, string> = {
   salonTemp: 'Température salon',
   salonHumidity: 'Humidité salon',
-  incomingTemp: 'Température entrée d’air supposée',
-  incomingHumidity: 'Humidité entrée d’air supposée',
-  probeTemp: 'Température sortie résistances supposée',
-  probeHumidity: 'Humidité sortie résistances supposée',
+  incomingTemp: 'Température entrée d’air P1 documentée',
+  incomingHumidity: 'Humidité entrée d’air P1 documentée',
+  probeTemp: 'Température sortie résistances P0 documentée',
+  probeHumidity: 'Humidité sortie résistances P0 documentée',
   airflow: 'Débit',
   rpm: 'Régime moteur',
 };

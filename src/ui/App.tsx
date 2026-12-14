@@ -390,6 +390,7 @@ export function App(): React.JSX.Element {
           energy={energy} weekly={weekly} drying={drying} motor={motor}
           regulation={regulation} recentRows={recentRows}
           analysisFloor={analysisFloor} floorExcluded={floored.excludedCount}
+          factorySeasonExcluded={floored.factorySeasonExcludedCount}
           onAnalysisFloorChange={(floor) => { setAnalysisFloor(floor); saveAnalysisFloor(floor); }}
           forecast={forecast} forecastTried={forecastTried} />
       )}

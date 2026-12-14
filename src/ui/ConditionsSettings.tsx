@@ -7,6 +7,10 @@
  */
 import type { ConditionsSnapshot } from '../domain/conditions';
 import type { SettingsSnapshot } from '../domain/settings';
+import {
+  consDpLabel, consHydroRLabel, consResLabel, failureLabel, modeLabel,
+  seasonLabel, SOURCE_NOTE, systemStateLabel,
+} from '../domain/labels';
 import { Card, fmt, Icon } from './common';
 
 function sourceLabel(
@@ -32,7 +36,7 @@ export function ConditionsBlock({ conditions }: {
           </p>
         </div>
         <div className="conditions-side">
-          <div className="hero-label"><Icon name="wind" /> Extérieur / air entrant (sonde supposée)</div>
+          <div className="hero-label"><Icon name="wind" /> Extérieur / air entrant (P1 documentée)</div>
           <div className="hero-value">{fmt(conditions.incoming.temp)}<small> °C</small></div>
           <p className="conditions-line">
             <Icon name="drop" /> HR {fmt(conditions.incoming.rh, 0)} %
@@ -55,8 +59,9 @@ export function ConditionsBlock({ conditions }: {
         {sourceLabel(conditions.source, 'Valeurs en direct',
           'Dernier relevé historique valide (non connecté)')}
         {' : '}{new Date(conditions.at).toLocaleString('fr-FR')}.
-        Humidité absolue calculée (Magnus) ; étiquettes de sondes
-        supposées, non prouvées par le constructeur.
+        Humidité absolue calculée (Magnus) ; sondes P0/P1 documentées
+        selon documentation publique EnOcean, non confirmé sur
+        firmware 6.4.2 ; salon supposé.
       </p>
     </>
   );
@@ -73,6 +78,9 @@ export function SettingsSection({ settings }: {
   const num = (label: string, value: number | null, unit: string, digits = 0): void => {
     if (value !== null) cards.push({ label, value: `${fmt(value, digits)} ${unit}`.trim() });
   };
+  const text = (label: string, value: string | null): void => {
+    if (value !== null) cards.push({ label, value });
+  };
   const bool = (label: string, value: boolean | null, on: string, off: string): void => {
     if (value !== null) cards.push({ label, value: value ? on : off });
   };
@@ -88,7 +96,7 @@ export function SettingsSection({ settings }: {
     });
   }
   num('Renouvellement', settings.airChangesPerHour, 'vol/h', 2);
-  num('Code mode brut (pas la vitesse manuelle)', settings.modeCode, '');
+  text('Mode (pas la vitesse manuelle)', settings.modeCode !== null ? modeLabel(settings.modeCode) : null);
   num('Code vitesse brut', settings.speedCode, '');
   num('Volume logement', settings.volumeM3, 'm³');
   if (settings.filterDays !== null) num('Indice encrassement filtre (brut, sans verdict)', settings.filterIndexPct, '%');
@@ -111,15 +119,15 @@ export function SettingsSection({ settings }: {
         ? `Oui (consigne ${settings.preheatSetpointC ?? '—'} °C)` : 'Non',
     });
   }
-  num('Cons Res (brut, signification non documentée)', settings.consRes, '');
-  num('Cons HydroR (brut, signification non documentée)', settings.consHydroR, '');
-  num('Code Saison (brut, signification non documentée)', settings.seasonCode, '');
-  num('Code État système (brut, signification non documentée)', settings.systemStateCode, '');
-  num('Code Panne (brut, signification non documentée)', settings.failureCode, '');
+  text('Cons Res', settings.consRes !== null ? consResLabel(settings.consRes) : null);
+  text('Cons HydroR', settings.consHydroR !== null ? consHydroRLabel(settings.consHydroR) : null);
+  text('Saison', settings.seasonCode !== null ? seasonLabel(settings.seasonCode) : null);
+  text('État système', settings.systemStateCode !== null ? systemStateLabel(settings.systemStateCode) : null);
+  text('Panne', settings.failureCode !== null ? failureLabel(settings.failureCode) : null);
   num('Pression moteur', settings.motorPressure, '', 1);
   num('Régime moteur', settings.rpm, 'rpm');
   num('PWM moteur', settings.pwmPerMille, '/1000');
-  num('Cons Dp (brut, consigne de pression supposée)', settings.consDp, '');
+  text('Cons Dp', settings.consDp !== null ? consDpLabel(settings.consDp) : null);
   num('Préchauffage, taux de fonctionnement', settings.preheatDutyPct, '%');
   num('TRMN (moyenne longue supposée, formule non établie)', settings.trmnC, '°C', 1);
   if (settings.assistantAbsent) cards.push({ label: 'Assistant salon', value: 'Absent au dernier relevé (att=255)' });
@@ -150,10 +158,10 @@ export function SettingsSection({ settings }: {
         {sourceLabel(settings.source, 'Trame d’état en direct',
           'Dernier relevé historique porteur de l’état (non connecté)')}
         {' : '}{new Date(settings.at).toLocaleString('fr-FR')}.
-        Codes et consignes rapportés bruts : le code mode n’est pas la
-        vitesse manuelle, l’indice d’encrassement est sans verdict, et
-        les champs « signification non documentée » ne sont pas interprétés.
-        Aucun réglage n’est modifié par l’application.
+        Le code mode n’est pas la vitesse manuelle, l’indice
+        d’encrassement est sans verdict. {SOURCE_NOTE} Event et TRMN
+        restent bruts, non renommés. Aucun réglage n’est modifié par
+        l’application.
       </p>
     </section>
   );

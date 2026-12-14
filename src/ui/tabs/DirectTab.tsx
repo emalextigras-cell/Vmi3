@@ -134,8 +134,8 @@ export function DirectTab({
           <Card label="Point de rosée salon" value={`${fmt(livePsychro.dewIn)} °C`} />
         </>}
         {probes && <>
-          <Card label="Sonde 1 (localisation 0)" value={probeValue(probes.first)} />
-          <Card label="Sonde 2 (localisation 1, entrée d’air supposée)"
+          <Card label="Sonde 1 (localisation 0, sortie résistances P0 documentée)" value={probeValue(probes.first)} />
+          <Card label="Sonde 2 (localisation 1, entrée d’air P1 documentée)"
             value={probeValue(probes.second)} />
           <Card label="ΔHA salon − entrant" value={`${fmt(livePsychro.deltaHa, 2)} g/m³`} />
         </>}
@@ -158,8 +158,9 @@ export function DirectTab({
       )}
       <p className="muted small">
         Méthode : humidité absolue et rosée calculées (Magnus) depuis des
-        entrées entières — précision affichée indicative. Étiquettes de
-        sondes supposées, non prouvées par le constructeur. Températures et
+        entrées entières — précision affichée indicative. Sondes P0/P1
+        documentées selon documentation publique EnOcean, non confirmé
+        sur firmware 6.4.2. Températures et
         humidités filtrées anti-saut (saut de plus de 10 °C / 30 points écarté
         sauf confirmation par la trame suivante ; valeur brute signalée
         ci-dessus le cas échéant).
