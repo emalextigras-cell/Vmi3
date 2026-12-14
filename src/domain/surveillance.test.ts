@@ -11,7 +11,7 @@ function record(t: number, patch: Partial<VmiRecord> = {}): VmiRecord {
     consHydroR: 0, consTmax: 25, seasonCode: 1, systemStateCode: 4,
     failureCode: 0, speedCode: 3, airflow: 121, rpm: 1360, pwm: 345,
     volume: 337, durationDays: 200, filterIndexPct: 90, motorPressure: 11.2,
-    filterDays: 186, consDp: 112, preheatDutyPct: 0, bypassPosition: 0,
+    filterDays: 186, consDp: 112, preheatDutyPct: 0, bypassPosition: 0, trmnC: null, probeManufacturerHa: null, incomingManufacturerHa: null, assistantAttenuation: null, assistantAbsent: false, softwareVersion: null,
     outdoorTemp: 5, probeTemp: 6, probeHumidity: 90,
     incomingTemp: 5, incomingHumidity: 95,
     salonTemp: 20.5, salonHumidity: 48, source: 'ble', ...patch,

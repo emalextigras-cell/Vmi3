@@ -1,5 +1,6 @@
 import type { RoomNotification, StateNotification } from '../protocol/vmi';
 import type { HistoryStore } from '../domain/history';
+import type { ClockJournalEntry } from '../domain/clock-journal';
 import type { RejectedLiveValue, ResolvedProbe } from '../domain/live';
 
 /** Sous-ensemble Web Bluetooth utilisé — injectable pour les tests. */
@@ -109,6 +110,8 @@ export interface HistorySnapshot {
   storageState: 'loading' | 'ready' | 'error';
   /** Échec de stockage à afficher (migration, sauvegarde, effacement). */
   storageError: string | null;
+  /** Journal persistant du décalage d'horloge historique (voir clock-journal). */
+  clockJournal: ClockJournalEntry[];
 }
 
 export interface SessionSnapshot {

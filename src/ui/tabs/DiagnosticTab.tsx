@@ -50,6 +50,29 @@ export function DiagnosticTab({
         {snap.wakeLockSupported ? '' : ' (non supporté ici)'}.
         Relevés exploitables : {eligibleCount}.
       </p>
+      {snap.history.clockJournal.length > 0 && (
+        <details className="fold">
+          <summary>
+            Journal du décalage d’horloge historique ({snap.history.clockJournal.length} transfert(s))
+          </summary>
+          <p className="muted small">
+            À chaque téléchargement : heure réelle de réception de la première
+            ligne et sa date brute. L’écart d’heure du jour est une borne
+            d’avance, pas une correction : aucune heure n’est modifiée.
+          </p>
+          <ol className="journal">
+            {[...snap.history.clockJournal].reverse().map((entry) => (
+              <li key={`${entry.receivedAt}-${entry.rawDate}`}>
+                Reçu le {new Date(entry.receivedAt).toLocaleString('fr-FR')} ·
+                date brute {entry.rawDate} · écart d’heure du jour{' '}
+                {entry.timeOfDayAdvanceMinutes >= 0 ? '+' : ''}
+                {entry.timeOfDayAdvanceMinutes} min
+                {entry.durationDays !== null ? ` · compteur ${entry.durationDays} j` : ''}
+              </li>
+            ))}
+          </ol>
+        </details>
+      )}
       <ol className="journal">
         {snap.diagnostic.slice(-40).map((entry) => (
           <li key={`${entry.at}-${entry.step}-${entry.message}`}>

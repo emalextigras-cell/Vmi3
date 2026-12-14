@@ -54,6 +54,9 @@ export function analyticCsv(rows: PreparedRow[]): string {
     'filtre_compteur_jours', 'prechauffage_taux_pct', 'evenement', 'indice_encrassement_pct',
     'source', 'date_brute_vmi_plus', 'date_reconstruite',
     'qualite_placeholder_suspect', 'champs_exclus_qualite',
+    'trmn_C_brut_moyenne_longue_supposee', 'sonde_p0_hum_abs_constructeur_non_utilisee',
+    'entrant_hum_abs_constructeur_non_utilisee', 'assistant_attenuation_brute_supposee',
+    'assistant_absent_att255', 'version_logicielle_vmi',
   ].join(';');
   const lines = rows.map((row) => {
     const { record: r, psychro: p } = row;
@@ -71,6 +74,9 @@ export function analyticCsv(rows: PreparedRow[]): string {
       r.source, r.rawDate, r.reconstructed ? 'oui' : 'non',
       row.placeholder ? 'oui' : 'non',
       row.excludedFields.map((f) => EXCLUDED_FIELD_LABELS[f] ?? f).join('|'),
+      fr(r.trmnC, 1), fr(r.probeManufacturerHa), fr(r.incomingManufacturerHa),
+      fr(r.assistantAttenuation, 0), r.assistantAbsent ? 'oui' : 'non',
+      r.softwareVersion ?? '',
     ].join(';');
   });
   return `\uFEFF${[header, ...lines].join('\r\n')}\r\n`;
@@ -236,7 +242,7 @@ export function parseBackup(json: string): RestoredBackup {
         speedCode: num('speed') ?? num('speedCode'), airflow: num('debit') ?? num('airflow'),
         rpm: num('rpm'), pwm: num('pwm'), volume: num('volume') ?? num('volumeRaw'),
         durationDays: num('d') ?? num('durationDays'),
-        filterIndexPct: num('filterIndexPct'), motorPressure: num('motorPressure'), filterDays: null, consDp: null, preheatDutyPct: null, bypassPosition: null,
+        filterIndexPct: num('filterIndexPct'), motorPressure: num('motorPressure'), filterDays: null, consDp: null, preheatDutyPct: null, bypassPosition: null, trmnC: null, probeManufacturerHa: null, incomingManufacturerHa: null, assistantAttenuation: null, assistantAbsent: false, softwareVersion: null,
         outdoorTemp: num('tExt') ?? num('outdoorTemp'),
         probeTemp: num('t1') ?? num('probeTemp'), probeHumidity: num('h1') ?? num('probeHumidity'),
         incomingTemp: num('te') ?? num('incomingTemp'),
@@ -258,9 +264,15 @@ export function parseBackup(json: string): RestoredBackup {
 /** Diagnostic IA JSON assaini : aucun payload brut, aucune source originale. */
 export function aiDiagnostic(
   rows: PreparedRow[], quality: QualityReport, period: PeriodAnalysis,
+  now = Date.now(),
 ): string {
   const first = rows[0]?.record;
   const last = rows[rows.length - 1]?.record;
+  // Un horodatage reconstruit futur (heure d'horloge fausse décalée,
+  // cas 14/12/2026 : couverture « jusqu'à 12:59 » générée à 12:58) ne
+  // doit pas être présenté comme une borne présente : borne affichée
+  // plafonnée à maintenant, horodatage brut conservé à côté.
+  const futureCapped = last !== undefined && last.t > now;
   const doc = {
     schema: 'vmi3-ai-diagnostic',
     version: 1,
@@ -280,7 +292,9 @@ export function aiDiagnostic(
       implausible: quality.implausible,
       fieldCoverage: quality.coverage,
       from: first ? isoLocal(first.t) : null,
-      to: last ? isoLocal(last.t) : null,
+      to: last ? isoLocal(Math.min(last.t, now)) : null,
+      toRawTimestamp: futureCapped && last ? isoLocal(last.t) : null,
+      futureTimestampCapped: futureCapped,
       reconstructedDates: rows.filter((r) => r.record.reconstructed).length,
     },
     period: {
@@ -299,9 +313,14 @@ export function aiDiagnostic(
 
 /** Rapport texte/Markdown lisible, avec méthode et limites. */
 export function textReport(
-  _rows: PreparedRow[], quality: QualityReport, period: PeriodAnalysis,
-  weeklyStatement: string,
+  rows: PreparedRow[], quality: QualityReport, period: PeriodAnalysis,
+  weeklyStatement: string, now = Date.now(),
 ): string {
+  const last = rows[rows.length - 1]?.record;
+  const futureNote = last && last.t > now
+    ? ` Dernier horodatage reconstruit dans le futur (${isoLocal(last.t)}) : `
+      + 'couverture bornée à maintenant, heure reconstruite approximative.'
+    : '';
   const hours = (ms: number): string => (ms / 3_600_000).toFixed(1).replace('.', ',');
   const num = (v: number | null, unit: string, digits = 1): string =>
     v === null ? '—' : `${v.toFixed(digits).replace('.', ',')} ${unit}`;
@@ -322,6 +341,7 @@ export function textReport(
       + `lacunes non extrapolées : ${hours(period.gapMs)} h`,
     `- ${period.verdict}`,
     `- Hebdomadaire : ${weeklyStatement}`,
+    ...(futureNote ? [`- Couverture :${futureNote}`] : []),
     '',
     '## Qualité des données',
     '',

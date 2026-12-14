@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { prepareRows } from './quality';
 import type { VmiRecord } from './records';
 import {
-  analyticCsv, BACKUP_SOURCE_ARCHIVES_MAX_BYTES, makeBackup, parseBackup,
+  aiDiagnostic, analyticCsv, BACKUP_SOURCE_ARCHIVES_MAX_BYTES, makeBackup, parseBackup, textReport,
   type BackupSourceArchive,
 } from './reports';
 
@@ -12,7 +12,7 @@ function record(partial: Partial<VmiRecord>): VmiRecord {
     reconstructed: false, event: 0, mode: 1, consRes: 4, consHydroR: 0,
     consTmax: 25, seasonCode: 1, systemStateCode: 4, failureCode: 0,
     speedCode: 3, airflow: 121, rpm: 1592, pwm: 397, volume: 337,
-    durationDays: 219, filterIndexPct: 90, motorPressure: 11.3, filterDays: null, consDp: null, preheatDutyPct: null, bypassPosition: null,
+    durationDays: 219, filterIndexPct: 90, motorPressure: 11.3, filterDays: null, consDp: null, preheatDutyPct: null, bypassPosition: null, trmnC: null, probeManufacturerHa: null, incomingManufacturerHa: null, assistantAttenuation: null, assistantAbsent: false, softwareVersion: null,
     outdoorTemp: 9.2, probeTemp: 9.3, probeHumidity: 100,
     incomingTemp: 9.2, incomingHumidity: 100, salonTemp: 18.4,
     salonHumidity: 53, source: 'import', ...partial,
@@ -153,5 +153,28 @@ describe('sauvegarde/restauration : doublons exacts', () => {
     // Doublon exact écarté ; même horodatage valeur différente conservé.
     expect(restored.importedRecords).toHaveLength(2);
     expect(restored.historyLines).toEqual(['a']);
+  });
+});
+
+
+describe('couverture rapport/diagnostic IA : horodatage futur borné', () => {
+  it('dernier relevé reconstruit à 12:59 généré à 12:58 : borne plafonnée, brut conservé', () => {
+    const now = new Date(2026, 11, 14, 12, 58).getTime();
+    const future = record({
+      t: new Date(2026, 11, 14, 12, 59, 41).getTime(), reconstructed: true,
+      rawDate: '12/06/2018 12:59:41',
+    });
+    const { rows, quality } = prepareRows([future]);
+    const period = {
+      medianDeltaHa: null, medianSalonRh: null, medianSalonTemp: null,
+      dryingMs: 0, humidifyingMs: 0, neutralMs: 0, gapMs: 0,
+      coverage: 'faible', days: 1, verdict: 'test',
+    } as never;
+    const doc = JSON.parse(aiDiagnostic(rows, quality, period, now));
+    expect(doc.coverage.to).toBe('2026-12-14 12:58:00');
+    expect(doc.coverage.toRawTimestamp).toBe('2026-12-14 12:59:41');
+    expect(doc.coverage.futureTimestampCapped).toBe(true);
+    expect(textReport(rows, quality, period, 'stable', now))
+      .toContain('couverture bornée à maintenant');
   });
 });
