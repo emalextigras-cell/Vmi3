@@ -103,6 +103,7 @@ function makeWorld(opts: {
   extras?: ExtraSpec[];
   stopHang?: boolean; telemetryHangFromCall?: number; gattHangTimes?: number;
   clockAck?: boolean; historyInactivityMs?: number; historyNoLineMs?: number; historyMaxMs?: number; historyResponder?: (frame: Uint8Array, emit: (b: Uint8Array) => void) => void;
+  pollIntervalMs?: number; watchdogMs?: number; historyDrainSilenceMs?: number;
   wakeLock?: WakeLockLike | null; visibility?: VisibilityLike | null;
 } = {}) {
   const order: string[] = [];
@@ -201,13 +202,15 @@ function makeWorld(opts: {
     locks: opts.withLocks === false ? null : locks,
     timeouts: {
       telemetryNotificationsMs: 30, commandNotificationsMs: 30, responseMs: 50,
-      pollIntervalMs: 10_000, watchdogMs: 60_000, disconnectMs: 200,
+      pollIntervalMs: opts.pollIntervalMs ?? 10_000,
+      watchdogMs: opts.watchdogMs ?? 60_000, disconnectMs: 200,
       retryDelayMs: 10, retryLongDelayMs: 10, preNotificationDelayMs: 1, settleAfterConnectMs: 1,
       extraNotificationsMs: 30,
       postDisconnectCooldownMs: 20, stopNotificationsMs: 20, gattConnectMs: 30,
       clockAckMs: 30, historyInactivityMs: opts.historyInactivityMs ?? 60, historyResponseMs: 50,
       historyNoLineMs: opts.historyNoLineMs ?? 60_000, historyMaxMs: opts.historyMaxMs ?? 60_000,
-      historyDrainSilenceMs: 30, historyDrainMaxMs: 500, historyFirstLineMs: 60_000,
+      historyDrainSilenceMs: opts.historyDrainSilenceMs ?? 30,
+      historyDrainMaxMs: 500, historyFirstLineMs: 60_000,
     },
     storage: memoryStorage,
     wakeLock: opts.wakeLock ?? null,
@@ -601,6 +604,52 @@ describe('mise à l’heure et historique', () => {
     await session.disconnect();
   });
 
+  it('flood résiduel après annulation : polling suspendu, watchdog ne coupe pas, reprise au silence', async () => {
+    // Cas réel 14/12/2026 : fin anticipée, la VMI continue son flood,
+    // les polls registre 3 restent sans réponse et le watchdog coupait
+    // la liaison alors que des fragments arrivaient encore.
+    const { session, command, telemetry } = makeWorld({
+      pollIntervalMs: 30, watchdogMs: 300, historyInactivityMs: 5_000,
+      historyDrainSilenceMs: 90,
+      historyResponder: (frame, emit) => {
+        if (frame[5] === 0x2c) queueMicrotask(() => emit(notificationFrame(0x50, new Array(15).fill(0))));
+        if (frame[5] === 0x20) queueMicrotask(() => emit(notificationFrame(0x04, [0x02, 100, 0, 0, 0])));
+        if (frame[5] === 0x22) queueMicrotask(() => {
+          emit(historyFrame(0, 0, 'Date;Event;Vol\r'));
+          for (let chunk = 0; chunk < 50; chunk += 10) {
+            emit(historyFrame(1, chunk, chunk === 0
+              ? '\n02/01/2026 10:00:00;1;2;3;4;5;6;7;8;9;10;43;' : ';'));
+          }
+        });
+      },
+    });
+    await session.connect();
+    await sleep(20);
+    const downloading = session.downloadHistory();
+    await sleep(100);
+    session.cancelHistory();
+    await downloading;
+    const pollWritesAtCancel = command.writes.filter((f) => f[5] === 3).length;
+    // La VMI vide encore son tampon : fragments résiduels en continu,
+    // polling suspendu malgré les ticks, session toujours connectée.
+    const residual = setInterval(() => {
+      telemetry.emit(historyFrame(50, 0, '\n01/01/2026 10:00:00;1;'));
+    }, 15);
+    await sleep(220);
+    clearInterval(residual);
+    const during = session.snapshot();
+    expect(during.status).toBe('connected');
+    expect(during.statusDetail).toContain('Flood historique résiduel');
+    expect(command.writes.filter((f) => f[5] === 3).length).toBe(pollWritesAtCancel);
+    expect(during.diagnostic.some((d) => d.step === 'watchdog')).toBe(false);
+    // Silence obtenu : le polling reprend et la session reste vivante.
+    await sleep(260);
+    expect(session.snapshot().status).toBe('connected');
+    expect(command.writes.filter((f) => f[5] === 3).length)
+      .toBeGreaterThan(pollWritesAtCancel);
+    await session.disconnect();
+  });
+
   it('régression 747/824 : un flot de trames invalides ne prolonge pas le transfert', async () => {
     let invalidTimer: ReturnType<typeof setInterval> | null = null;
     const { session } = makeWorld({
@@ -629,7 +678,8 @@ describe('mise à l’heure et historique', () => {
     expect(snap.history.receivedRows).toBe(1);
     expect(snap.history.store.rows).toHaveLength(1);
     expect(snap.history.message).toContain('incident(s) de réception');
-    expect(snap.history.message).toContain('non reçue(s)');
+    expect(snap.history.message).toContain('tampon VMI annoncé : 10 emplacements');
+    expect(snap.history.message).not.toContain('non reçue(s)');
     expect(snap.diagnostic.some((d) => d.message.includes('aucune nouvelle ligne utile'))).toBe(true);
     await session.disconnect();
   });

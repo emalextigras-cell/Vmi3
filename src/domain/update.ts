@@ -126,7 +126,11 @@ export interface UpdateFetchResponse {
 /** Signature minimale de fetch, injectable pour les tests. */
 export type UpdateFetch = (
   url: string,
-  init?: { headers?: Record<string, string>; signal?: AbortSignal },
+  init?: {
+    headers?: Record<string, string>;
+    signal?: AbortSignal;
+    cache?: 'no-store';
+  },
 ) => Promise<UpdateFetchResponse>;
 
 export interface CheckForUpdateOptions {
@@ -277,6 +281,9 @@ export async function checkForUpdate(
   let response: UpdateFetchResponse;
   try {
     response = await fetchFn(options.url ?? LATEST_RELEASE_URL, {
+      // Jamais de réponse cachée : une Release publiée après l'ouverture
+      // de l'app doit être vue à la vérification suivante.
+      cache: 'no-store',
       headers: {
         Accept: 'application/vnd.github+json',
         'X-GitHub-Api-Version': '2022-11-28',
@@ -313,4 +320,35 @@ export async function checkForUpdate(
     currentVersionCode,
     latest: { ...latest, assetName: latest.assetName, downloadUrl: latest.downloadUrl },
   };
+}
+
+/**
+ * Message utilisateur explicite pour un résultat de vérification :
+ * jamais un « vérification impossible » générique sans cause, et le
+ * build installé est toujours nommé quand il est connu.
+ */
+export function updateCheckMessage(result: UpdateCheckResult): string {
+  if (result.status === 'available') {
+    return `Mise à jour ${result.latest.versionCode} disponible `
+      + `(installée : ${result.currentVersionCode}).`;
+  }
+  if (result.status === 'up-to-date') {
+    return `Application à jour : build installé ${result.currentVersionCode}, `
+      + `dernière version publiée ${result.latest.versionCode}.`;
+  }
+  const causes: Record<UpdateUnknownReason, string> = {
+    'invalid-current-version':
+      'build installé illisible, vérification impossible',
+    'no-release': 'aucune version publiée trouvée sur GitHub',
+    'http-error': `GitHub a répondu une erreur HTTP ${result.httpStatus ?? '?'}`,
+    'network-error': 'réseau injoignable (hors-ligne ou DNS)',
+    'invalid-response': 'réponse GitHub illisible',
+    'unreadable-version': 'version publiée illisible dans la Release GitHub',
+    'version-mismatch': 'Release GitHub incohérente (tag et fichier différents)',
+    'missing-asset': 'version publiée sans fichier APK téléchargeable',
+  };
+  const installed = result.currentVersionCode > 0
+    ? ` (build installé ${result.currentVersionCode})` : '';
+  return `Vérification de mise à jour impossible : ${causes[result.reason]}${installed}. `
+    + 'Réessaie avec le bouton ci-dessus.';
 }
