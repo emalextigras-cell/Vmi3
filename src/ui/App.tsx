@@ -29,6 +29,10 @@ import {
 } from '../domain/period';
 import { buildAssistantSummary } from '../domain/assistant';
 import { codeAlerts, motorTrend } from '../domain/surveillance';
+import {
+  applyAnalysisFloor, fetchForecast, loadAnalysisFloor, regulationSummary,
+  saveAnalysisFloor, type AnalysisFloor, type Forecast,
+} from '../domain/regulation';
 import { buildDataOverview } from '../domain/overview';
 import { AccueilTab } from './tabs/AccueilTab';
 import { DirectTab } from './tabs/DirectTab';
@@ -70,6 +74,9 @@ export function App(): React.JSX.Element {
   const [dataMessage, setDataMessage] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
   const [importing, setImporting] = useState(false);
+  const [analysisFloor, setAnalysisFloor] = useState<AnalysisFloor>(() => loadAnalysisFloor());
+  const [forecast, setForecast] = useState<Forecast | null>(null);
+  const [forecastTried, setForecastTried] = useState(false);
   const [dataLoaded, setDataLoaded] = useState(false);
   const [appInfo, setAppInfo] = useState<{ versionCode: number; versionName: string } | null>(null);
   const [update, setUpdate] = useState<UpdateCheckResult | null>(null);
@@ -78,6 +85,12 @@ export function App(): React.JSX.Element {
   const backupRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => session.subscribe(setSnap), [session]);
+  // Météo Open-Meteo à l'ouverture (Saint-Saud-Lacoussière) : seules les
+  // coordonnées de la commune sortent du téléphone. Sans réseau, le
+  // programme journalier retombe sur l'historique seul, dit dans l'UI.
+  useEffect(() => {
+    void fetchForecast().then((result) => { setForecast(result); setForecastTried(true); });
+  }, []);
   useEffect(() => {
     void loadImportedRecords().then((records) => { setImported(records); setDataLoaded(true); });
     void listArchives().then(setArchives);
@@ -160,17 +173,22 @@ export function App(): React.JSX.Element {
     };
   }, [storedRows, imported]);
 
+  // Plancher d'analyse réversible : relevés mal datés avant la date
+  // choisie exclus des analyses (jamais du stockage ni des archives).
+  const floored = useMemo(
+    () => applyAnalysisFloor(allRecords.eligible, analysisFloor),
+    [allRecords, analysisFloor]);
   const periodRows = useMemo(
-    () => prepareRows(selectPeriodRecords(allRecords.eligible, selection)),
-    [allRecords, selection]);
+    () => prepareRows(selectPeriodRecords(floored.kept, selection)),
+    [floored, selection]);
   const availableRange = useMemo(
     () => recordsTimeRange(allRecords.eligible), [allRecords]);
 
   const periodAnalysis = useMemo(() => (tab === 'accueil' || tab === 'analyses' || tab === 'donnees' ? analyzePeriods(periodRows.rows) : analyzePeriods([])), [periodRows, tab]);
   const weekly = useMemo(
     () => (tab === 'accueil' || tab === 'analyses' || tab === 'donnees'
-      ? weeklyDiagnostic(prepareRows(allRecords.eligible).rows)
-      : weeklyDiagnostic([])), [allRecords, tab]);
+      ? weeklyDiagnostic(prepareRows(floored.kept).rows)
+      : weeklyDiagnostic([])), [floored, tab]);
   const modes = useMemo(() => (tab === 'analyses' ? summarizeByMode(periodRows.rows) : []), [periodRows, tab]);
   const energy = useMemo(() => estimateFanEnergy(tab === 'analyses' ? periodRows.rows : []), [periodRows, tab]);
   const daily = useMemo(() => (tab === 'historique' || tab === 'accueil' ? dailyMedians(periodRows.rows) : []), [periodRows, tab]);
@@ -179,6 +197,9 @@ export function App(): React.JSX.Element {
   const drying = useMemo(() => (tab === 'analyses' ? dryingHours(periodRows.rows) : undefined), [periodRows, tab]);
   const alerts = useMemo(() => codeAlerts(allRecords.eligible), [allRecords]);
   const motor = useMemo(() => (tab === 'analyses' ? motorTrend(periodRows.rows) : null), [periodRows, tab]);
+  const regulation = useMemo(() => (tab === 'analyses' ? regulationSummary(periodRows.rows) : null), [periodRows, tab]);
+  const recentRows = useMemo(
+    () => (tab === 'analyses' ? prepareRows(floored.kept).rows : []), [floored, tab]);
   const assistant = useMemo(() => buildAssistantSummary({
     period: periodAnalysis, quality: periodRows.quality, weekly,
     records: allRecords.eligible,
@@ -367,7 +388,11 @@ export function App(): React.JSX.Element {
           selection={selection} onSelectionChange={setSelection}
           availableRange={availableRange} periodRows={periodRows}
           periodAnalysis={periodAnalysis} rapids={rapids} hourly={hourly}
-          modes={modes} energy={energy} weekly={weekly} drying={drying} motor={motor} />
+          modes={modes} energy={energy} weekly={weekly} drying={drying} motor={motor}
+          regulation={regulation} recentRows={recentRows}
+          analysisFloor={analysisFloor} floorExcluded={floored.excludedCount}
+          onAnalysisFloorChange={(floor) => { setAnalysisFloor(floor); saveAnalysisFloor(floor); }}
+          forecast={forecast} forecastTried={forecastTried} />
       )}
       {tab === 'donnees' && (
         <DonneesTab session={session} history={history} storedRows={storedRows}
