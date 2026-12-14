@@ -16,16 +16,9 @@ export function HistoriqueTab({
   return (
     <section role="tabpanel" aria-label="Historique">
       <p className="muted small">
-        Le téléchargement complet prend plusieurs minutes : <strong>garde
-        l’application au premier plan, écran allumé</strong> — en arrière-plan,
-        Android bride le transfert et crée des lacunes. Ne déconnecte pas ;
-        le polling est suspendu pendant le transfert. Le compteur annoncé
-        (824) est la taille du tampon VMI, pas forcément le nombre de lignes
-        occupées : la fin peut arriver par inactivité, lignes conservées.
-        Après un transfert interrompu ou lacunaire, le téléchargement
-        suivant traverse les lignes déjà connues pour récupérer celles qui
-        manquent ; « Tout retélécharger » relit tout le tampon sans arrêt
-        anticipé, si tu soupçonnes encore des lignes manquantes.
+        <strong>Garde l’application au premier plan, écran allumé</strong>{' '}
+        pendant le transfert (plusieurs minutes) : en arrière-plan, Android
+        bride le transfert et crée des lacunes.
       </p>
       <div className="actions">
         <button type="button" className="primary"
@@ -36,10 +29,10 @@ export function HistoriqueTab({
         {history.status === 'downloading' && (
           <button type="button" onClick={() => session.cancelHistory()}>Terminer et conserver les lignes reçues</button>
         )}
-        <button type="button"
+        <button type="button" className="secondary"
           disabled={!connected || history.status === 'downloading'}
           onClick={() => void session.downloadHistory(true)}>
-          Tout retélécharger
+          Tout retélécharger (plusieurs minutes)
         </button>
         <button type="button" disabled={storedRows.length === 0}
           onClick={() => void download(
@@ -62,6 +55,19 @@ export function HistoriqueTab({
             ? `${storedRows.length} lignes BLE en local, de ${storedRows[storedRows.length - 1]?.date} à ${storedRows[0]?.date}.`
             : 'Aucun historique téléchargé pour le moment.')}
       </p>
+      <details className="fold">
+        <summary>Comment se passe le téléchargement</summary>
+        <p className="muted small">
+          Ne déconnecte pas ; le polling est suspendu pendant le transfert.
+          Le compteur annoncé (824) est la taille du tampon VMI, pas
+          forcément le nombre de lignes occupées : la fin peut arriver par
+          inactivité, lignes conservées. Après un transfert interrompu ou
+          lacunaire, le téléchargement suivant traverse les lignes déjà
+          connues pour récupérer celles qui manquent ; « Tout
+          retélécharger » relit tout le tampon sans arrêt anticipé, si tu
+          soupçonnes encore des lignes manquantes.
+        </p>
+      </details>
       <p className="muted small">
         Conservation : {storedRows.length} relevé(s) BLE dans IndexedDB, plafond{' '}
         {HISTORY_MAX_ROWS.toLocaleString('fr-FR')} (alerte dès{' '}
@@ -103,6 +109,8 @@ export function HistoriqueTab({
                 sub: d.salonRh === null ? 'HR —' : `HR ${fmt(d.salonRh, 0)} %`,
               };
             })} />
+          <details className="fold">
+            <summary>Tableau par journée</summary>
           <div className="table-wrap">
             <table>
               <thead>
@@ -119,6 +127,7 @@ export function HistoriqueTab({
               </tbody>
             </table>
           </div>
+          </details>
         </>
       )}
     </section>

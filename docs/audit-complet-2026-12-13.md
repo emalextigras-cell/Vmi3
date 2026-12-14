@@ -260,3 +260,31 @@ Reste proposé, non forcé : métadonnées d'archives en store dédié
 analyse), icônes PWA maskable PNG (binaires non poussables par
 snapshot), migrations majeures de dépendances (Capacitor 9, Vite 8…),
 essai physique MTU/corruption et du service de premier plan.
+
+
+## Mise à jour du rapport — 13/12/2026 au soir, état 0.6.0 (build 113)
+
+Le corps du rapport ci-dessus décrit l'état au moment de l'audit
+(0.3.0) ; il n'est pas réécrit. Depuis, en versions regroupées
+vérifiées : accueil décisionnel et refonte visuelle façon météo
+(0.4.0/0.5.0), données de base intérieur/extérieur et section
+Réglages restaurées dans l'Accueil, dernières valeurs connues dans
+Direct déconnecté, puis lot d'audits externes (0.6.0, 266 tests) :
+médianes excluant les placeholders, tendance hebdomadaire calendaire,
+historique BLE migré en IndexedDB avec rétention explicite, service
+de premier plan `connectedDevice`, arrêt anticipé seulement sur
+historique certifié + bouton « Tout retélécharger », persistance au
+fil de l'eau pendant transfert, températures négatives live en int8,
+dates XLSX sérielles corrigées, CSV analytique sans placeholders,
+déduplication import/restauration, sauvegarde incluant les archives
+sources, message d'effacement exact, précache service worker des
+assets, erreurs de partage Android affichées.
+
+Restant : coller les workflows corrigés (`ci.yml` lecture seule +
+lint, `apk.yml` avec `paths-ignore` documentation — contenus exacts
+dans `docs/permissions-ci-et-dependances.md` et
+`docs/workflow-apk-github-actions.md`), audit de vulnérabilités des
+dépendances impossible depuis l'environnement (403 registre, OSV en
+timeout ; signatures vérifiées), migrations majeures de dépendances,
+commandes manuelles toujours hors périmètre, analyse thermique
+différée à la demande d'Alexis.

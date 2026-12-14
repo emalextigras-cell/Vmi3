@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import type {
-  EnergyEstimate, HourlyProfile, ModeSummary, PeriodAnalysis,
+  DryingHours, EnergyEstimate, HourlyProfile, ModeSummary, PeriodAnalysis,
   RapidChange, WeeklyDiagnostic,
 } from '../../domain/analysis';
 import {
@@ -9,7 +9,7 @@ import {
 } from '../../domain/period';
 import { usableValue, type PreparedRow, type QualityReport } from '../../domain/quality';
 import { TimeChart, type ChartPoint } from '../Charts';
-import { Card, fmt, HourStrip } from '../common';
+import { Card, fmt } from '../common';
 
 
 /** Point de graphique nettoyé : placeholder/pic exclu = trou marqué, jamais la valeur brute. */
@@ -20,7 +20,7 @@ function chartPoint(r: PreparedRow, field: Parameters<typeof usableValue>[1]): C
 
 export function AnalysesTab({
   period, setPeriod, periodRows, periodAnalysis, rapids, hourly, modes, energy, weekly,
-  selection, onSelectionChange, availableRange,
+  selection, onSelectionChange, availableRange, drying,
 }: {
   period: PeriodId; setPeriod: (p: PeriodId) => void;
   periodRows: { rows: PreparedRow[]; quality: QualityReport };
@@ -36,6 +36,8 @@ export function AnalysesTab({
   onSelectionChange?: ((selection: PeriodSelection) => void) | undefined;
   /** Plage des données éligibles (ms) : bornes min/max des champs date. */
   availableRange?: { from: number; to: number } | null | undefined;
+  /** Heures favorables à l'assèchement (domaine) ; repli sans résumé. */
+  drying?: DryingHours | undefined;
 }): React.JSX.Element {
   const [localSelection, setLocalSelection] = useState<PeriodSelection | null>(null);
   const effective = selection ?? localSelection ?? presetPeriod(period);
@@ -145,60 +147,106 @@ export function AnalysesTab({
             <Card label="Couverture" value={`${periodAnalysis.coverage} (${periodAnalysis.pairs} paires, ${periodAnalysis.days} j)`} />
             <Card label="Changements rapides HA" value={String(rapids.length)} />
           </div>
-          <p className="muted small">
-            Méthode et limites : interpolation ΔHA bornée à 2 h, trous jamais
-            extrapolés ; seuil ±1 g/m³ de l’ordre de l’incertitude des sondes,
-            verdict en « potentiel », jamais causal.
-          </p>
-          <p className="muted small">
-            Graphiques : valeurs suspectes (placeholder 20 °C / 50 %, pics isolés)
-            exclues comme dans les analyses ; liaison en pointillés quand elles
-            séparent deux mesures, rupture seulement sur vrai trou de données.
-            {periodRows.rows.some((r) => r.record.reconstructed)
-              ? ` ${periodRows.rows.filter((r) => r.record.reconstructed).length} date(s) reconstruite(s) (horloge VMI fausse) placées par le compteur de fonctionnement.`
-              : ''}
-          </p>
+          <details className="fold">
+            <summary>Méthode et limites</summary>
+            <p className="muted small">
+              Interpolation ΔHA bornée à 2 h, trous jamais extrapolés ;
+              seuil ±1 g/m³ de l’ordre de l’incertitude des sondes, verdict
+              en « potentiel », jamais causal. Graphiques : valeurs suspectes
+              (placeholder 20 °C / 50 %, pics isolés) exclues comme dans les
+              analyses ; liaison en pointillés quand elles séparent deux
+              mesures, rupture seulement sur vrai trou de données. Touche
+              une légende de graphique pour masquer ou réafficher une série.
+              {periodRows.rows.some((r) => r.record.reconstructed)
+                ? ` ${periodRows.rows.filter((r) => r.record.reconstructed).length} date(s) reconstruite(s) (horloge VMI fausse) placées par le compteur de fonctionnement.`
+                : ''}
+            </p>
+          </details>
           <TimeChart title="Humidité relative" unit="%" yMin={0} yMax={100} series={[
-            { label: 'Salon', color: '#0b6fa4', points: periodRows.rows.map((r) => chartPoint(r, 'salonHumidity')) },
-            { label: 'Entrée d’air supposée', color: '#e8a13a', points: periodRows.rows.map((r) => chartPoint(r, 'incomingHumidity')) },
-            { label: 'Sortie résistances supposée', color: '#1da851', points: periodRows.rows.map((r) => chartPoint(r, 'probeHumidity')) },
+            { label: 'Salon', color: 'var(--series-1)', points: periodRows.rows.map((r) => chartPoint(r, 'salonHumidity')) },
+            { label: 'Entrée d’air supposée', color: 'var(--series-2)', points: periodRows.rows.map((r) => chartPoint(r, 'incomingHumidity')) },
+            { label: 'Sortie résistances supposée', color: 'var(--series-3)', points: periodRows.rows.map((r) => chartPoint(r, 'probeHumidity')) },
           ]} />
           <TimeChart title="Humidité absolue calculée" unit="g/m³" series={[
-            { label: 'Salon', color: '#0b6fa4', points: periodRows.rows.map((r) => ({ t: r.record.t, v: r.psychro.haIn, excluded: r.psychro.haIn === null })) },
-            { label: 'Entrant', color: '#e8a13a', points: periodRows.rows.map((r) => ({ t: r.record.t, v: r.psychro.haOut, excluded: r.psychro.haOut === null })) },
+            { label: 'Salon', color: 'var(--series-1)', points: periodRows.rows.map((r) => ({ t: r.record.t, v: r.psychro.haIn, excluded: r.psychro.haIn === null })) },
+            { label: 'Entrant', color: 'var(--series-2)', points: periodRows.rows.map((r) => ({ t: r.record.t, v: r.psychro.haOut, excluded: r.psychro.haOut === null })) },
           ]} />
           <TimeChart title="Températures" unit="°C" series={[
-            { label: 'Salon', color: '#0b6fa4', points: periodRows.rows.map((r) => chartPoint(r, 'salonTemp')) },
-            { label: 'Entrant', color: '#e8a13a', points: periodRows.rows.map((r) => chartPoint(r, 'incomingTemp')) },
-            { label: 'Extérieur', color: '#8a6fd6', points: periodRows.rows.map((r) => chartPoint(r, 'outdoorTemp')) },
+            { label: 'Salon', color: 'var(--series-1)', points: periodRows.rows.map((r) => chartPoint(r, 'salonTemp')) },
+            { label: 'Entrant', color: 'var(--series-2)', points: periodRows.rows.map((r) => chartPoint(r, 'incomingTemp')) },
+            { label: 'Extérieur', color: 'var(--series-4)', points: periodRows.rows.map((r) => chartPoint(r, 'outdoorTemp')) },
           ]} />
           <TimeChart title="Débit rapporté" unit="m³/h" series={[
-            { label: 'Débit', color: '#0b6fa4', points: periodRows.rows.map((r) => ({ t: r.record.t, v: r.record.airflow })) },
+            { label: 'Débit', color: 'var(--series-1)', points: periodRows.rows.map((r) => ({ t: r.record.t, v: r.record.airflow })) },
           ]} />
           <TimeChart title="Régime moteur" unit="tr/min" series={[
-            { label: 'Tachy', color: '#1da851', points: periodRows.rows.map((r) => ({ t: r.record.t, v: r.record.rpm })) },
+            { label: 'Tachy', color: 'var(--series-3)', points: periodRows.rows.map((r) => ({ t: r.record.t, v: r.record.rpm })) },
           ]} />
 
-          <h3>Profil horaire ΔHA (médianes)</h3>
-          <HourStrip label="Profil horaire, humidité salon et écart hygrométrique"
-            items={hourly.filter((h) => h.count > 0).map((h) => ({
-              key: String(h.hour), top: `${h.hour} h`, icon: 'drop' as const,
-              main: h.salonRh === null ? '—' : `${fmt(h.salonRh, 0)} %`,
-              sub: `ΔHA ${fmt(h.deltaHa, 1)}`,
-            }))} />
-          <div className="table-wrap">
-            <table>
-              <thead><tr><th>Heure</th><th>Relevés</th><th>ΔHA</th><th>HR salon</th></tr></thead>
-              <tbody>
-                {hourly.filter((h) => h.count > 0).map((h) => (
-                  <tr key={h.hour}>
-                    <td>{h.hour} h</td><td>{h.count}</td>
-                    <td>{fmt(h.deltaHa, 2)}</td><td>{fmt(h.salonRh, 0)} %</td>
-                  </tr>
+          <h3>Heures favorables à l’assèchement</h3>
+          {drying?.best && drying.worst ? (
+            <>
+              <p>
+                Assèchement le plus favorable entre{' '}
+                <strong>{drying.best.startHour} h et {drying.best.endHour} h</strong> :
+                écart moyen ΔHA {fmt(drying.best.meanDeltaHa, 1)} g/m³.
+                Le moins favorable entre{' '}
+                <strong>{drying.worst.startHour} h et {drying.worst.endHour} h</strong> :
+                ΔHA {fmt(drying.worst.meanDeltaHa, 1)} g/m³
+                {drying.worst.meanDeltaHa <= 1
+                  ? ' — ventiler fort à ces heures sèche peu, voire humidifie.'
+                  : '.'}
+              </p>
+              <ul className="strip drying-strip"
+                aria-label="Écart hygrométrique médian par heure">
+                {drying.hours.filter((h) => h.count > 0).map((h) => (
+                  <li key={h.hour}
+                    className={`strip-item drying-${h.level}`}>
+                    <div className="strip-hour">{h.hour} h</div>
+                    <div className="strip-main">
+                      {h.deltaHa === null ? '—' : fmt(h.deltaHa, 1)}
+                    </div>
+                    <div className="strip-sub">ΔHA g/m³</div>
+                    <div className="drying-level">
+                      {h.level === 'favorable' ? 'Favorable'
+                        : h.level === 'humidifying' ? 'Humidifiant'
+                          : h.level === 'neutral' ? 'Neutre' : 'Peu de données'}
+                    </div>
+                  </li>
                 ))}
-              </tbody>
-            </table>
-          </div>
+              </ul>
+              <p className="muted small">
+                Période : {periodLabel(effective)} · {drying.usableReadings}{' '}
+                relevé(s) valide(s) sur {drying.days} jour(s), placeholders et
+                pics exclus. Médiane ΔHA par heure, fenêtres de 4 h comparées ;
+                seuil ±1 g/m³ de l’ordre de l’incertitude des sondes.
+                Descriptif : météo et occupation non neutralisées, le rythme
+                peut changer selon la saison.
+              </p>
+            </>
+          ) : (
+            <p className="muted">
+              Pas assez de relevés valides par heure sur la période pour
+              dégager des heures favorables (minimum 3 relevés exploitables
+              par heure, sur des fenêtres de 4 h complètes).
+            </p>
+          )}
+          <details className="fold">
+            <summary>Tableau horaire détaillé</summary>
+            <div className="table-wrap">
+              <table>
+                <thead><tr><th>Heure</th><th>Relevés</th><th>ΔHA</th><th>HR salon</th></tr></thead>
+                <tbody>
+                  {hourly.filter((h) => h.count > 0).map((h) => (
+                    <tr key={h.hour}>
+                      <td>{h.hour} h</td><td>{h.count}</td>
+                      <td>{fmt(h.deltaHa, 2)}</td><td>{fmt(h.salonRh, 0)} %</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </details>
 
           <h3>Fonctionnement par mode brut</h3>
           <p className="muted small">

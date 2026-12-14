@@ -150,6 +150,84 @@ export function hourlyProfile(rows: PreparedRow[]): HourlyProfile[] {
   }));
 }
 
+export type DryingLevel = 'favorable' | 'neutral' | 'humidifying' | 'insufficient';
+
+export interface DryingHour {
+  hour: number;
+  /** Relevés avec ΔHA exploitable à cette heure (placeholders exclus). */
+  count: number;
+  deltaHa: number | null;
+  salonRh: number | null;
+  level: DryingLevel;
+}
+
+export interface DryingWindow {
+  /** Heure de début incluse, heure de fin exclue (modulo 24). */
+  startHour: number;
+  endHour: number;
+  /** Moyenne des médianes horaires ΔHA de la fenêtre (g/m³). */
+  meanDeltaHa: number;
+}
+
+export interface DryingHours {
+  hours: DryingHour[];
+  best: DryingWindow | null;
+  worst: DryingWindow | null;
+  usableReadings: number;
+  days: number;
+}
+
+/** Relevés exploitables minimum par heure pour la classer. */
+const DRYING_MIN_READINGS_PER_HOUR = 3;
+/** Longueur des fenêtres comparées : assez longue pour guider un boost,
+ * assez courte pour rester une « plage d'heures » actionnable. */
+const DRYING_WINDOW_HOURS = 4;
+
+/**
+ * Heures favorables à l'assèchement : médiane ΔHA par heure du jour sur
+ * relevés valides uniquement (ΔHA est calculé par prepareRows sur valeurs
+ * exploitables, placeholders/pics exclus), classée au seuil ±1 g/m³
+ * (heuristique ~ incertitude des sondes). Fenêtres glissantes de 4 h
+ * (circulaires) comparées sur la moyenne de leurs médianes horaires ;
+ * une fenêtre n'est retenue que si chacune de ses heures compte au
+ * moins DRYING_MIN_READINGS_PER_HOUR relevés exploitables. Descriptif,
+ * jamais causal : météo et occupation ne sont pas neutralisées.
+ */
+export function dryingHours(rows: PreparedRow[]): DryingHours {
+  const profile = hourlyProfile(rows);
+  const counts = new Array<number>(24).fill(0);
+  const days = new Set<string>();
+  let usableReadings = 0;
+  for (const row of rows) {
+    if (row.psychro.deltaHa === null) continue;
+    counts[new Date(row.record.t).getHours()]!++;
+    days.add(dayKey(row.record.t));
+    usableReadings++;
+  }
+  const hours: DryingHour[] = profile.map((slot) => {
+    const count = counts[slot.hour]!;
+    const deltaHa = count >= DRYING_MIN_READINGS_PER_HOUR ? slot.deltaHa : null;
+    const level: DryingLevel = deltaHa === null ? 'insufficient'
+      : deltaHa > DELTA_HA_THRESHOLD ? 'favorable'
+        : deltaHa < -DELTA_HA_THRESHOLD ? 'humidifying' : 'neutral';
+    return { hour: slot.hour, count, deltaHa, salonRh: slot.salonRh, level };
+  });
+  let best: DryingWindow | null = null;
+  let worst: DryingWindow | null = null;
+  for (let start = 0; start < 24; start++) {
+    const window = Array.from(
+      { length: DRYING_WINDOW_HOURS }, (_, i) => hours[(start + i) % 24]!);
+    if (window.some((h) => h.deltaHa === null)) continue;
+    const mean = window.reduce((sum, h) => sum + h.deltaHa!, 0) / DRYING_WINDOW_HOURS;
+    const candidate: DryingWindow = {
+      startHour: start, endHour: (start + DRYING_WINDOW_HOURS) % 24, meanDeltaHa: mean,
+    };
+    if (best === null || mean > best.meanDeltaHa) best = candidate;
+    if (worst === null || mean < worst.meanDeltaHa) worst = candidate;
+  }
+  return { hours, best, worst, usableReadings, days: days.size };
+}
+
 export interface RapidChange {
   t: number;
   deltaHaPerHour: number;
