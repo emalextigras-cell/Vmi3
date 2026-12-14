@@ -5,7 +5,7 @@
  *
  * Faits établis sur ses données : le mode est un régime de régulation,
  * la VMI choisit un palier de vitesse interne 1-5 (mode 1 : palier
- * habituel vitesse 3 / 121 m³/h, 94,5 % du temps ; mode 2 : 151),
+ * habituel vitesse 3 / 121 m³/h, 94,5 % des relevés ; mode 2 : 151),
  * 116 transitions, Event 1 marque 65/65 transitions (association
  * constatée, signification non documentée). Baisse de débit par air
  * doux saturé : supposée, jamais présentée comme établie.
@@ -31,18 +31,30 @@ export interface AnalysisFloor {
   enabled: boolean;
   /** Jour civil local AAAA-MM-JJ : relevés antérieurs exclus des analyses. */
   date: string;
-  /** Exclure aussi les relevés Saison 0 : chez Alexis, uniquement des
-   * essais d'usine avant installation (106 relevés, air entrant chaud),
-   * reconstruits sur de vraies journées — ils faussent les analyses.
-   * Réversible, données conservées. */
-  excludeFactorySeason: boolean;
 }
+
+/**
+ * Saison 0 n'est PAS exclue (correction 14/12/2026, données d'Alexis
+ * vérifiées) : le bloc Saison 0 observé (106 relevés, compteur de
+ * fonctionnement 159-162 j) est contigu entre deux blocs Saison 2,
+ * avec bascule en journée quand l'air entrant monte (jusqu'à
+ * 28,4 °C, mi-octobre 2026) et retour en Saison 2 quand il refroidit :
+ * un épisode chaud réel, cohérent avec « été » documenté, pas des
+ * essais d'usine. L'étiquette « essais d'usine » venait du drapeau
+ * factoryTest de Vmi2, posé sur la seule date brute antérieure à
+ * l'installation — or l'horloge fausse (2018) le déclenchait sur de
+ * vraies journées. Aucun critère sûr ne distingue de vrais essais
+ * d'usine par le code Saison ; le plancher de date ci-dessus reste le
+ * seul filtre des journées mal datées / pré-installation, et l'été
+ * réel ne sera pas écarté. L'ancien réglage stocké
+ * `excludeFactorySeason` est ignoré à la lecture.
+ */
 
 /** Défaut proposé : début de la période fiable constatée chez Alexis
  * (avant le 11/10/2026, journées mal datées par l'horloge de l'époque).
  * Visible et réversible dans Analyses, données jamais détruites. */
 export const DEFAULT_ANALYSIS_FLOOR: AnalysisFloor = {
-  enabled: true, date: '2026-10-11', excludeFactorySeason: true,
+  enabled: true, date: '2026-10-11',
 };
 
 const FLOOR_KEY = 'vmi3-analysis-floor';
@@ -53,12 +65,8 @@ export function parseAnalysisFloor(raw: string | null): AnalysisFloor {
   try {
     const v = JSON.parse(raw) as Partial<AnalysisFloor>;
     if (typeof v.enabled === 'boolean' && typeof v.date === 'string' && DATE_RE.test(v.date)) {
-      return {
-        enabled: v.enabled, date: v.date,
-        // Ancien réglage sans le champ : défaut activé.
-        excludeFactorySeason: typeof v.excludeFactorySeason === 'boolean'
-          ? v.excludeFactorySeason : true,
-      };
+      // Ancien champ excludeFactorySeason éventuel : ignoré (voir ci-dessus).
+      return { enabled: v.enabled, date: v.date };
     }
   } catch { /* repli défaut */ }
   return { ...DEFAULT_ANALYSIS_FLOOR };
@@ -79,31 +87,22 @@ export interface FlooredRecords {
   kept: VmiRecord[];
   /** Exclus par le plancher de date. */
   excludedCount: number;
-  /** Exclus comme Saison 0 (essais d'usine observés chez Alexis). */
-  factorySeasonExcludedCount: number;
 }
 
 /** Exclut des analyses (pas du stockage) les relevés avant le plancher
- * et, si demandé, les relevés Saison 0 d'essais d'usine. Les deux
- * exclusions sont indépendantes et réversibles. */
+ * de date. Réversible. Aucun code Saison n'est exclu (voir ci-dessus). */
 export function applyAnalysisFloor(
   records: readonly VmiRecord[], floor: AnalysisFloor,
 ): FlooredRecords {
   let kept = [...records];
   let excludedCount = 0;
-  let factorySeasonExcludedCount = 0;
   if (floor.enabled && DATE_RE.test(floor.date)) {
     const [y, m, d] = floor.date.split('-').map(Number);
     const start = new Date(y!, m! - 1, d!).getTime();
     kept = kept.filter((r) => r.t >= start);
     excludedCount = records.length - kept.length;
   }
-  if (floor.excludeFactorySeason) {
-    const before = kept.length;
-    kept = kept.filter((r) => r.seasonCode !== 0);
-    factorySeasonExcludedCount = before - kept.length;
-  }
-  return { kept, excludedCount, factorySeasonExcludedCount };
+  return { kept, excludedCount };
 }
 
 // --- Résumé Régulation -----------------------------------------------------
@@ -111,6 +110,7 @@ export function applyAnalysisFloor(
 export interface SpeedTier {
   speed: number;
   count: number;
+  /** Part des relevés du mode (pas une part du temps). */
   share: number;
   medianAirflow: number | null;
 }
@@ -118,6 +118,7 @@ export interface SpeedTier {
 export interface ModeRegulation {
   mode: number;
   count: number;
+  /** Part des relevés avec mode (pas une part du temps). */
   share: number;
   tiers: SpeedTier[];
   /** Débit moyen pondéré par le temps (intervalles plafonnés à 2 h). */
@@ -497,73 +498,81 @@ export function dailyProgramme(
     }
   }
 
-  const windows: ProgrammeWindow[] = [];
+  // Fenêtres : segments d'heures contiguës de même mode conseillé.
+  // Les moyennes de fenêtre sont exactes (somme / nombre d'heures où
+  // la valeur est connue), jamais une moyenne récursive pondérant les
+  // dernières heures ; le plafonnement à 4 h et la fusion des mode 1
+  // recalculent sur les heures réellement affichées.
+  interface Segment {
+    mode: 1 | 2 | 3;
+    hours: HourInput[];
+    /** Retour mode 1 après essai borné à 4 h : raison dédiée. */
+    cappedReturn: boolean;
+  }
+  const segments: Segment[] = [];
   for (const hour of hours) {
     const advice = adviseHour(hour, salonTempC, salonRhPct, thresholds);
-    const last = windows[windows.length - 1];
-    if (last && last.mode === advice.mode && last.end === hour.t) {
-      last.end = hour.t + 3_600_000;
-      // Garde les extrêmes lisibles : ΔHA moyen de la fenêtre.
-      if (hour.expectedDeltaHa !== null) {
-        last.expectedDeltaHa = last.expectedDeltaHa === null
-          ? hour.expectedDeltaHa
-          : (last.expectedDeltaHa + hour.expectedDeltaHa) / 2;
-      }
-      if (hour.outdoorTempC !== null) {
-        last.outdoorTempC = last.outdoorTempC === null
-          ? hour.outdoorTempC
-          : (last.outdoorTempC + hour.outdoorTempC) / 2;
-      }
-      if (hour.outdoorRhPct !== null) {
-        last.outdoorRhPct = last.outdoorRhPct === null
-          ? hour.outdoorRhPct
-          : (last.outdoorRhPct + hour.outdoorRhPct) / 2;
-      }
+    const last = segments[segments.length - 1];
+    const lastHour = last?.hours[last.hours.length - 1];
+    if (last && last.mode === advice.mode && lastHour && lastHour.t + 3_600_000 === hour.t) {
+      last.hours.push(hour);
     } else {
-      windows.push({
-        start: hour.t, end: hour.t + 3_600_000, mode: advice.mode,
-        reason: advice.reason, expectedDeltaHa: hour.expectedDeltaHa,
-        outdoorTempC: hour.outdoorTempC, outdoorRhPct: hour.outdoorRhPct,
-        nominalAirflow: nominalAirflow(advice.mode),
-        renewalPerHour: null,
-      });
+      segments.push({ mode: advice.mode, hours: [hour], cappedReturn: false });
     }
-  }
-  // Raisons régénérées sur les moyennes de fenêtre pour rester justes.
-  for (const window of windows) {
-    window.reason = adviseHour(
-      { t: window.start, outdoorTempC: window.outdoorTempC, outdoorRhPct: window.outdoorRhPct, expectedDeltaHa: window.expectedDeltaHa },
-      salonTempC, salonRhPct, thresholds).reason;
   }
   // Fenêtres d'essai réelles : une montée est bornée à 4 h dans
   // l'affichage même (ex. mode 2 de 18 h à 22 h, puis mode 1), pas une
   // fenêtre de conditions de 17 h avec un calcul à faire par Alexis.
-  const capped: ProgrammeWindow[] = [];
-  for (const window of windows) {
-    if (window.mode !== 1 && window.end - window.start > 4 * 3_600_000) {
-      capped.push({ ...window, end: window.start + 4 * 3_600_000 });
-      capped.push({
-        ...window, start: window.start + 4 * 3_600_000, mode: 1,
-        nominalAirflow: nominalAirflow(1),
-        reason: 'retour au mode habituel après l’essai borné à 4 h, puis comparer avant/après sur les relevés.',
-      });
+  const capped: Segment[] = [];
+  for (const segment of segments) {
+    if (segment.mode !== 1 && segment.hours.length > 4) {
+      capped.push({ mode: segment.mode, hours: segment.hours.slice(0, 4), cappedReturn: false });
+      capped.push({ mode: 1, hours: segment.hours.slice(4), cappedReturn: true });
     } else {
-      capped.push(window);
+      capped.push(segment);
     }
   }
-  const merged: ProgrammeWindow[] = [];
-  for (const window of capped) {
-    const last = merged[merged.length - 1];
-    if (last && last.mode === 1 && window.mode === 1 && last.end === window.start) {
-      last.end = window.end;
+  const mergedSegments: Segment[] = [];
+  for (const segment of capped) {
+    const last = mergedSegments[mergedSegments.length - 1];
+    const lastHour = last?.hours[last.hours.length - 1];
+    if (last && last.mode === 1 && segment.mode === 1 && lastHour
+      && segment.hours[0] && lastHour.t + 3_600_000 === segment.hours[0].t) {
+      last.hours.push(...segment.hours);
     } else {
-      merged.push({ ...window });
+      mergedSegments.push({ ...segment, hours: [...segment.hours] });
     }
   }
-  for (const window of merged) {
-    window.renewalPerHour = window.nominalAirflow !== null && volume
-      ? window.nominalAirflow / volume : null;
-  }
+  const meanOf = (values: (number | null)[]): number | null => {
+    const present = values.filter((v): v is number => v !== null);
+    return present.length
+      ? present.reduce((sum, v) => sum + v, 0) / present.length : null;
+  };
+  const merged: ProgrammeWindow[] = mergedSegments.map((segment) => {
+    const first = segment.hours[0]!;
+    const lastHour = segment.hours[segment.hours.length - 1]!;
+    const expectedDeltaHa = meanOf(segment.hours.map((h) => h.expectedDeltaHa));
+    const outdoorTempC = meanOf(segment.hours.map((h) => h.outdoorTempC));
+    const outdoorRhPct = meanOf(segment.hours.map((h) => h.outdoorRhPct));
+    const airflow = nominalAirflow(segment.mode);
+    return {
+      start: first.t,
+      end: lastHour.t + 3_600_000,
+      mode: segment.mode,
+      // Raison régénérée sur les moyennes exactes de la fenêtre
+      // affichée, pour rester juste ; retour d'essai : raison dédiée.
+      reason: segment.cappedReturn
+        ? 'retour au mode habituel après l’essai borné à 4 h, puis comparer avant/après sur les relevés.'
+        : adviseHour(
+          { t: first.t, outdoorTempC, outdoorRhPct, expectedDeltaHa },
+          salonTempC, salonRhPct, thresholds).reason,
+      expectedDeltaHa,
+      outdoorTempC,
+      outdoorRhPct,
+      nominalAirflow: airflow,
+      renewalPerHour: airflow !== null && volume ? airflow / volume : null,
+    };
+  });
   return { windows: merged, source, blockers, salonTempC, salonRhPct };
 }
 
@@ -592,17 +601,15 @@ export interface SeasonComparison {
   seasons: SeasonModeComparison[];
   /** Relevés sans code Saison : exclus de cette comparaison, comptés. */
   unknownSeasonCount: number;
-  /** Relevés Saison 0 (essais d'usine chez Alexis) : exclus, comptés. */
-  factorySeasonCount: number;
 }
 
 export function summarizeBySeasonMode(rows: PreparedRow[]): SeasonComparison {
   const bySeason = new Map<number, PreparedRow[]>();
   let unknownSeasonCount = 0;
-  let factorySeasonCount = 0;
   for (const row of rows) {
     if (row.record.seasonCode === null) { unknownSeasonCount++; continue; }
-    if (row.record.seasonCode === 0) { factorySeasonCount++; continue; }
+    // Saison 0 (été documenté) est une saison comme les autres :
+    // jamais exclue (voir le commentaire du plancher d'analyse).
     const group = bySeason.get(row.record.seasonCode) ?? [];
     group.push(row);
     bySeason.set(row.record.seasonCode, group);
@@ -644,5 +651,5 @@ export function summarizeBySeasonMode(rows: PreparedRow[]): SeasonComparison {
           : `Non comparable en l’état : ${reasons.join(' ; ')}. Les chiffres décrivent chaque mode dans ses conditions, ils ne disent pas quel mode assèche mieux.`,
       };
     });
-  return { seasons, unknownSeasonCount, factorySeasonCount };
+  return { seasons, unknownSeasonCount };
 }

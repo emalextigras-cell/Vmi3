@@ -22,7 +22,11 @@ const MODE_NAMES: Record<number, string> = {
   0: 'arrêt', 1: 'Eco', 2: 'Standard', 3: 'Comfort',
 };
 const SEASON_NAMES: Record<number, string> = {
-  0: 'été', 1: 'hiver', 2: 'intersaison',
+  // Saison 0 = été documenté. Chez Alexis, le bloc observé est un
+  // épisode chaud réel de mi-octobre 2026 (compteur 159-162 j, entre
+  // deux blocs Saison 2), pas des essais d'usine : jamais étiqueté
+  // comme tel, jamais exclu des analyses (voir regulation.ts).
+  0: 'été (documenté)', 1: 'hiver', 2: 'intersaison',
 };
 const SYSTEM_STATE_NAMES: Record<number, string> = {
   0: 'boost', 1: 'vacances', 2: 'standby', 3: 'débit fixe', 4: 'normal',
@@ -34,7 +38,9 @@ export function modeLabel(code: number): string {
   return name ? `Mode ${code} — ${name}` : `Mode ${code} (brut, non documenté)`;
 }
 
-/** « Saison 1 — hiver » si documentée, sinon brute. */
+/** « Saison 1 — hiver » si documentée, sinon brute. Saison 0 porte
+ * « (documenté) » : l'été n'est pas encore observé en pleine saison
+ * chez Alexis, seul un épisode chaud d'octobre l'a déclenché. */
 export function seasonLabel(code: number): string {
   const name = SEASON_NAMES[code];
   return name ? `Saison ${code} — ${name}` : `Saison ${code} (brut, non documentée)`;

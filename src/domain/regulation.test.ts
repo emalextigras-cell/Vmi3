@@ -39,28 +39,28 @@ describe('plancher d’analyse réversible', () => {
     expect(floored.kept).toHaveLength(2);
     expect(records).toHaveLength(3);
     const off = applyAnalysisFloor(records, {
-      enabled: false, date: '2026-10-11', excludeFactorySeason: false,
+      enabled: false, date: '2026-10-11',
     });
     expect(off.excludedCount).toBe(0);
     expect(off.kept).toHaveLength(3);
   });
 
-  it('Saison 0 essais d’usine exclue par défaut, comptée, réversible', () => {
+  it('Saison 0 (été documenté) jamais exclue : épisode chaud réel, pas usine', () => {
+    // Bloc observé chez Alexis : compteur 159-162 j entre deux blocs
+    // Saison 2, air entrant chaud. Aucun critère sûr ne distingue de
+    // vrais essais d'usine par le code Saison : on n'exclut pas, le
+    // vrai été ne doit pas disparaître des analyses.
     const records = [
-      record({ t: base, seasonCode: 0, incomingTemp: 24 }),
+      record({ t: base, seasonCode: 0, incomingTemp: 24, durationDays: 160 }),
       record({ t: base + H, seasonCode: 1 }),
     ];
     const floored = applyAnalysisFloor(records, parseAnalysisFloor(null));
-    expect(floored.factorySeasonExcludedCount).toBe(1);
-    expect(floored.kept).toHaveLength(1);
-    const back = applyAnalysisFloor(records, {
-      enabled: true, date: '2026-10-11', excludeFactorySeason: false,
-    });
-    expect(back.factorySeasonExcludedCount).toBe(0);
-    expect(back.kept).toHaveLength(2);
-    // Ancien réglage stocké sans le champ : défaut activé.
-    expect(parseAnalysisFloor('{"enabled":true,"date":"2026-10-11"}')
-      .excludeFactorySeason).toBe(true);
+    expect(floored.kept).toHaveLength(2);
+    expect(floored.excludedCount).toBe(0);
+    // Ancien réglage stocké avec l'exclusion Saison 0 : ignoré.
+    const legacy = parseAnalysisFloor(
+      '{"enabled":true,"date":"2026-10-11","excludeFactorySeason":true}');
+    expect(applyAnalysisFloor(records, legacy).kept).toHaveLength(2);
   });
 });
 
@@ -83,6 +83,10 @@ describe('résumé Régulation', () => {
     expect(summary.down.count).toBe(1);
     expect(summary.up.salonRh).toBe(62);
     expect(summary.event1Transitions).toBe(2);
+    // Part = part des relevés (4 mode 1 sur 6), pas une part du temps.
+    expect(summary.modes[0]!.share).toBeCloseTo(4 / 6);
+    expect(summary.modes[0]!.tiers.find((t) => t.speed === 3)!.share)
+      .toBeCloseTo(2 / 4);
   });
 });
 
@@ -190,6 +194,44 @@ describe('programme : fenêtres d’essai réelles et débit nominal', () => {
   });
 });
 
+describe('programme : moyennes de fenêtre exactes', () => {
+  const rows = prepareRows(
+    Array.from({ length: 8 }, (_, i) => record({ t: base - (7 - i) * H }))).rows;
+  const varying = (temps: number[], rhPct: number): Forecast => ({
+    fetchedAt: base,
+    hours: Array.from({ length: 30 }, (_, i) => ({
+      t: base + i * H, tempC: temps[i % temps.length]!, rhPct,
+    })),
+  });
+
+  it('fenêtre mode 1 fusionnée : moyenne arithmétique, pas récursive', () => {
+    // -10/-6/-2/+2 répétés, tous sous le seuil froid : une fenêtre
+    // 24 h, moyenne exacte -4 °C (la récursive (a+b)/2 donnerait
+    // une valeur pondérée vers les dernières heures, ≠ -4).
+    const programme = dailyProgramme(
+      rows, varying([-10, -6, -2, 2], 60), DEFAULT_THRESHOLDS, base);
+    expect(programme.windows).toHaveLength(1);
+    expect(programme.windows[0]!.outdoorTempC).toBeCloseTo(-4, 10);
+    expect(programme.windows[0]!.outdoorRhPct).toBeCloseTo(60, 10);
+  });
+
+  it('essai plafonné à 4 h : moyennes des heures affichées seulement', () => {
+    // 7/8/9/10 °C à 80 % HR : mode 2 favorable sur 24 h. Fenêtre
+    // d'essai = 4 premières heures (moyenne 8,5), retour mode 1 =
+    // 20 heures restantes (moyenne 8,5 aussi, motif répété), et
+    // ΔHA moyen exact sur ces heures, pas sur la fenêtre d'origine.
+    const programme = dailyProgramme(
+      rows, varying([7, 8, 9, 10], 80), DEFAULT_THRESHOLDS, base);
+    expect(programme.windows).toHaveLength(2);
+    expect(programme.windows[0]!.mode).toBe(2);
+    expect(programme.windows[0]!.outdoorTempC).toBeCloseTo(8.5, 10);
+    expect(programme.windows[1]!.mode).toBe(1);
+    expect(programme.windows[1]!.outdoorTempC).toBeCloseTo(8.5, 10);
+    expect(programme.windows[0]!.expectedDeltaHa)
+      .toBeCloseTo(programme.windows[1]!.expectedDeltaHa!, 10);
+  });
+});
+
 describe('comparaison par saison, puis par mode', () => {
   it('sépare les saisons, dit les modes absents, refuse la fausse conclusion', () => {
     const records = [
@@ -207,14 +249,15 @@ describe('comparaison par saison, puis par mode', () => {
     ];
     const comparison = summarizeBySeasonMode(prepareRows(records).rows);
     expect(comparison.unknownSeasonCount).toBe(1);
-    expect(comparison.factorySeasonCount).toBe(1);
-    expect(comparison.seasons.map((s) => s.season)).toEqual([1, 2]);
-    expect(comparison.seasons[0]!.modes.map((m) => m.mode)).toEqual([1]);
-    expect(comparison.seasons[0]!.absentModes).toEqual([2, 3]);
-    expect(comparison.seasons[0]!.comparable).toBe(false);
-    expect(comparison.seasons[0]!.comparabilityNote).toContain('Non comparable');
-    expect(comparison.seasons[1]!.modes[0]!.medianIncomingTemp).toBe(13);
-    expect(comparison.seasons[1]!.modes[0]!.medianSalonRh).toBe(65);
+    // Saison 0 est une saison comme les autres, jamais exclue.
+    expect(comparison.seasons.map((s) => s.season)).toEqual([0, 1, 2]);
+    expect(comparison.seasons[0]!.modes[0]!.count).toBe(1);
+    expect(comparison.seasons[1]!.modes.map((m) => m.mode)).toEqual([1]);
+    expect(comparison.seasons[1]!.absentModes).toEqual([2, 3]);
+    expect(comparison.seasons[1]!.comparable).toBe(false);
+    expect(comparison.seasons[1]!.comparabilityNote).toContain('Non comparable');
+    expect(comparison.seasons[2]!.modes[0]!.medianIncomingTemp).toBe(13);
+    expect(comparison.seasons[2]!.modes[0]!.medianSalonRh).toBe(65);
   });
 
   it('conditions proches et effectifs suffisants : comparable, descriptif', () => {

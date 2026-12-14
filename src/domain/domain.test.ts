@@ -265,6 +265,23 @@ describe('qualité et analyses', () => {
     expect(quality.placeholders).toBe(1);
     expect(rows[0]!.psychro.deltaHa).toBeNull();
   });
+  it('couverture : placeholder retiré du numérateur, tous champs', () => {
+    const base = new Date(2026, 11, 1, 0).getTime();
+    const placeholder = record({
+      t: base, salonTemp: 20, salonHumidity: 50, probeTemp: 20,
+      probeHumidity: 50, incomingTemp: 20, incomingHumidity: 50,
+    });
+    const normal = record({ t: base + 3_600_000 });
+    const { quality } = prepareRows([placeholder, normal]);
+    expect(quality.placeholders).toBe(1);
+    // 1 relevé exploitable sur 2 pour chaque champ couvert, débit et
+    // régime compris (l'UI annonce « présent et non exclu,
+    // placeholder/pic/implausible »).
+    for (const field of ['salonTemp', 'salonHumidity', 'incomingTemp',
+      'incomingHumidity', 'probeTemp', 'probeHumidity', 'airflow', 'rpm']) {
+      expect(quality.coverage[field]).toBeCloseTo(0.5);
+    }
+  });
   it('période asséchante par interpolation, trou non extrapolé', () => {
     const base = new Date(2026, 11, 1, 0).getTime();
     const mk = (hours: number): VmiRecord => record({
