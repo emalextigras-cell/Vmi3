@@ -28,6 +28,7 @@ import {
   type PeriodSelection,
 } from '../domain/period';
 import { buildAssistantSummary } from '../domain/assistant';
+import { codeAlerts, motorTrend } from '../domain/surveillance';
 import { buildDataOverview } from '../domain/overview';
 import { AccueilTab } from './tabs/AccueilTab';
 import { DirectTab } from './tabs/DirectTab';
@@ -172,6 +173,8 @@ export function App(): React.JSX.Element {
   const hourly = useMemo(() => (tab === 'analyses' || tab === 'accueil' ? hourlyProfile(periodRows.rows) : []), [periodRows, tab]);
   const rapids = useMemo(() => (tab === 'analyses' ? rapidChanges(periodRows.rows) : []), [periodRows, tab]);
   const drying = useMemo(() => (tab === 'analyses' ? dryingHours(periodRows.rows) : undefined), [periodRows, tab]);
+  const alerts = useMemo(() => codeAlerts(allRecords.eligible), [allRecords]);
+  const motor = useMemo(() => (tab === 'analyses' ? motorTrend(periodRows.rows) : null), [periodRows, tab]);
   const assistant = useMemo(() => buildAssistantSummary({
     period: periodAnalysis, quality: periodRows.quality, weekly,
     records: allRecords.eligible,
@@ -264,15 +267,15 @@ export function App(): React.JSX.Element {
   const conditions = latestConditions(prepareRows(allRecords.eligible).rows, {
     connected, at: snap.data.updatedAt,
     roomTemp: room?.temperature ?? null, roomRh: room?.humidity ?? null,
-    incomingTemp: probes?.secondTemperature ?? null,
-    incomingRh: probes?.secondHumidity ?? null,
+    incomingTemp: probes?.second.reading?.temperature ?? null,
+    incomingRh: probes?.second.reading?.humidity ?? null,
   });
   const settings = latestSettings(allRecords.eligible, {
     connected, at: snap.data.stateAt, state: snap.data.state,
   });
   const livePsychro = psychroPair(
     room?.temperature ?? null, room?.humidity ?? null,
-    probes?.secondTemperature ?? null, probes?.secondHumidity ?? null);
+    probes?.second.reading?.temperature ?? null, probes?.second.reading?.humidity ?? null);
 
   return (
     <main className="app">
@@ -335,7 +338,7 @@ export function App(): React.JSX.Element {
         <p className="muted" aria-live="polite">Chargement des données locales…</p>
       )}
       {tab === 'accueil' && (
-        <AccueilTab summary={assistant} hourly={hourly} daily={daily}
+        <AccueilTab summary={assistant} hourly={hourly} daily={daily} alerts={alerts}
           conditions={conditions} settings={settings}
           periodText={`${periodLabel(selection)} · ${allRecords.eligible.length} relevé(s) exploitable(s)`}
           hasData={allRecords.eligible.length > 0}
@@ -359,7 +362,7 @@ export function App(): React.JSX.Element {
           selection={selection} onSelectionChange={setSelection}
           availableRange={availableRange} periodRows={periodRows}
           periodAnalysis={periodAnalysis} rapids={rapids} hourly={hourly}
-          modes={modes} energy={energy} weekly={weekly} drying={drying} />
+          modes={modes} energy={energy} weekly={weekly} drying={drying} motor={motor} />
       )}
       {tab === 'donnees' && (
         <DonneesTab session={session} history={history} storedRows={storedRows}
@@ -374,7 +377,7 @@ export function App(): React.JSX.Element {
         <DiagnosticTab snap={snap} copied={copied} copyDiagnostic={copyDiagnostic}
           runUpdateCheck={runUpdateCheck} update={update} updateBusy={updateBusy}
           installUpdate={installUpdate} appInfo={appInfo}
-          eligibleCount={allRecords.eligible.length} />
+          eligibleCount={allRecords.eligible.length} alerts={alerts} />
       )}
     </main>
   );

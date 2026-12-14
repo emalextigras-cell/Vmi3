@@ -54,6 +54,8 @@ export interface SettingsSnapshot {
   motorPressure: number | null;
   rpm: number | null;
   pwmPerMille: number | null;
+  consDp: number | null;
+  preheatDutyPct: number | null;
 }
 
 const EMPTY: Omit<SettingsSnapshot, 'source' | 'at'> = {
@@ -63,6 +65,7 @@ const EMPTY: Omit<SettingsSnapshot, 'source' | 'at'> = {
   fixedAirflow: null, summerLimitC: null, preheatOn: null, preheatSetpointC: null,
   consRes: null, consHydroR: null, seasonCode: null, systemStateCode: null,
   failureCode: null, motorPressure: null, rpm: null, pwmPerMille: null,
+  consDp: null, preheatDutyPct: null,
 };
 
 /** Forme structurelle de la trame d'état live (évite un couplage
@@ -125,9 +128,12 @@ function fromRecord(record: VmiRecord): SettingsSnapshot | null {
     seasonCode: record.seasonCode,
     systemStateCode: record.systemStateCode,
     failureCode: record.failureCode,
+    filterDays: record.filterDays,
     motorPressure: record.motorPressure,
     rpm: record.rpm,
     pwmPerMille: record.pwm,
+    consDp: record.consDp,
+    preheatDutyPct: record.preheatDutyPct,
   };
 }
 

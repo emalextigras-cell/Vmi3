@@ -10,6 +10,7 @@ import {
 import { usableValue, type PreparedRow, type QualityReport } from '../../domain/quality';
 import { TimeChart, type ChartPoint } from '../Charts';
 import { Card, fmt } from '../common';
+import type { MotorTrend } from '../../domain/surveillance';
 
 
 /** Point de graphique nettoyé : placeholder/pic exclu = trou marqué, jamais la valeur brute. */
@@ -20,7 +21,7 @@ function chartPoint(r: PreparedRow, field: Parameters<typeof usableValue>[1]): C
 
 export function AnalysesTab({
   period, setPeriod, periodRows, periodAnalysis, rapids, hourly, modes, energy, weekly,
-  selection, onSelectionChange, availableRange, drying,
+  selection, onSelectionChange, availableRange, drying, motor,
 }: {
   period: PeriodId; setPeriod: (p: PeriodId) => void;
   periodRows: { rows: PreparedRow[]; quality: QualityReport };
@@ -38,6 +39,7 @@ export function AnalysesTab({
   availableRange?: { from: number; to: number } | null | undefined;
   /** Heures favorables à l'assèchement (domaine) ; repli sans résumé. */
   drying?: DryingHours | undefined;
+  motor?: MotorTrend | null | undefined;
 }): React.JSX.Element {
   const [localSelection, setLocalSelection] = useState<PeriodSelection | null>(null);
   const effective = selection ?? localSelection ?? presetPeriod(period);
@@ -182,6 +184,33 @@ export function AnalysesTab({
           <TimeChart title="Régime moteur" unit="tr/min" series={[
             { label: 'Tachy', color: 'var(--series-3)', points: periodRows.rows.map((r) => ({ t: r.record.t, v: r.record.rpm })) },
           ]} />
+
+          <h3>Santé moteur (PWM, régime, pression)</h3>
+          {motor ? (
+            <>
+              <p>
+                À débit constant {fmt(motor.airflow, 0)} m³/h ({motor.count} relevés
+                sur {fmt(motor.days, 0)} j, placeholders exclus), médianes
+                première → seconde moitié de la période : PWM{' '}
+                {fmt(motor.pwmFirst, 0)} → {fmt(motor.pwmLast, 0)}/1000
+                ({motor.pwmDriftPct === null ? '—' : `${motor.pwmDriftPct >= 0 ? '+' : ''}${fmt(motor.pwmDriftPct, 1)} %`}),
+                régime {fmt(motor.rpmFirst, 0)} → {fmt(motor.rpmLast, 0)} tr/min
+                ({motor.rpmDriftPct === null ? '—' : `${motor.rpmDriftPct >= 0 ? '+' : ''}${fmt(motor.rpmDriftPct, 1)} %`}),
+                pression {fmt(motor.pressureFirst, 1)} → {fmt(motor.pressureLast, 1)}
+                ({motor.pressureDriftPct === null ? '—' : `${motor.pressureDriftPct >= 0 ? '+' : ''}${fmt(motor.pressureDriftPct, 1)} %`}).
+              </p>
+              <p className="muted small">
+                À débit égal, un PWM ou un régime qui monte dans le temps
+                signale une résistance qui augmente (filtre en tête) ; une
+                baisse après changement de filtre est le signe attendu.
+                L'indice d'encrassement rapporté par la VMI peut rester figé :
+                ce suivi est le témoin réel. Descriptif : vent, température
+                et état des bouches non neutralisés.
+              </p>
+            </>
+          ) : (
+            <p className="muted">Pas assez de relevés au débit habituel sur la période (minimum 20) pour une tendance moteur.</p>
+          )}
 
           <h3>Heures favorables à l’assèchement</h3>
           {drying?.best && drying.worst ? (

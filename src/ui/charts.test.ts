@@ -47,7 +47,7 @@ function record(t: number, patch: Partial<VmiRecord>): VmiRecord {
   return {
     t, rawDate: '', reconstructed: false, event: null, mode: null, consRes: null, consHydroR: null, consTmax: null,
     seasonCode: null, systemStateCode: null, failureCode: null, speedCode: null, airflow: 121, rpm: 1300, pwm: null, volume: 337,
-    durationDays: null, filterIndexPct: null, motorPressure: null,
+    durationDays: null, filterIndexPct: null, motorPressure: null, filterDays: null, consDp: null, preheatDutyPct: null, bypassPosition: null,
     outdoorTemp: 4, probeTemp: 5, probeHumidity: 90,
     incomingTemp: 4, incomingHumidity: 95,
     salonTemp: 20, salonHumidity: 48, source: 'ble', ...patch,
@@ -81,5 +81,28 @@ describe('usableValue (valeurs dessinées)', () => {
     const { rows } = prepareRows([record(0, { reconstructed: true })]);
     expect(rows[0]!.record.reconstructed).toBe(true);
     expect(usableValue(rows[0]!, 'salonTemp')).toBe(20);
+  });
+});
+
+import { nearestTime, xTicks } from './Charts';
+
+describe('lecture précise des graphiques', () => {
+  it('nearestTime : instant valide le plus proche du curseur', () => {
+    expect(nearestTime([0, H, 2 * H], 1.4 * H)).toBe(H);
+    expect(nearestTime([0, H, 2 * H], 1.6 * H)).toBe(2 * H);
+    expect(nearestTime([], 0)).toBeNull();
+  });
+
+  it('24 h : graduations horaires toutes les 3 h, pas seulement des dates', () => {
+    const start = new Date(2026, 11, 14, 0, 0).getTime();
+    const ticks = xTicks(start, start + 24 * H);
+    expect(ticks.map((t) => t.label)).toEqual(
+      ['0 h', '3 h', '6 h', '9 h', '12 h', '15 h', '18 h', '21 h', '0 h']);
+  });
+
+  it('longue période : graduations en dates', () => {
+    const ticks = xTicks(0, 30 * 24 * H);
+    expect(ticks).toHaveLength(3);
+    expect(ticks[0]!.label).not.toContain(' h');
   });
 });

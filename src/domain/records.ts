@@ -37,6 +37,17 @@ export interface VmiRecord {
   volume: number | null;
   durationDays: number | null;
   filterIndexPct: number | null;
+  /** Compteur filtre en jours (colonne Etat filtre) : établi par corrélation
+   * 14/12/2026, écart quasi constant ~14 j avec la durée de fonctionnement. */
+  filterDays: number | null;
+  /** Cons Dp brut : fonction déterministe du débit chez Alexis, consigne
+   * de pression supposée, unité non établie — jamais interprété. */
+  consDp: number | null;
+  /** % fonct du groupe Résistance : taux préchauffage établi par corrélation
+   * (nul >~4,2 °C ext., corrélation -0,95 avec Tempext quand actif). */
+  preheatDutyPct: number | null;
+  /** Position volet bypass réelle, brute : surveillée en changement. */
+  bypassPosition: number | null;
   motorPressure: number | null;
   outdoorTemp: number | null;
   /** P0, sortie résistances supposée. */
@@ -54,8 +65,8 @@ export interface VmiRecord {
 export const FALLBACK_COLUMN = {
   date: 0, event: 1, volume: 2, mode: 3, consRes: 4, consHydroR: 5,
   consTmax: 7, durationDays: 11, season: 12, systemState: 13, failure: 14,
-  motorPressure: 19, filterIndexPct: 21, speed: 22, airflow: 23,
-  rpm: 25, pwm: 26, outdoorTemp: 39, probeTemp: 40, probeHumidity: 41,
+  motorPressure: 19, filterDays: 20, filterIndexPct: 21, speed: 22, airflow: 23,
+  consDp: 24, rpm: 25, pwm: 26, preheatDutyPct: 28, bypassPosition: 34, outdoorTemp: 39, probeTemp: 40, probeHumidity: 41,
   incomingTemp: 43, incomingHumidity: 44, salonTemp: 117, salonHumidity: 118,
 } as const;
 
@@ -68,6 +79,8 @@ const HEADER_ALIASES: Partial<Record<keyof typeof FALLBACK_COLUMN, string[]>> = 
   durationDays: ['duree fonc j', 'duree fonctionnement j'], season: ['saison'],
   systemState: ['etat systeme'], failure: ['panne'],
   filterIndexPct: ['indice encr %', 'indice encrassement %'],
+  filterDays: ['etat filtre'], consDp: ['cons dp'],
+  preheatDutyPct: ['% fonct'], bypassPosition: ['position volet reel'],
   speed: ['vitesse'], airflow: ['debit'], rpm: ['tachy rpm'],
   pwm: ['pwm 1 1000', 'pwm'], outdoorTemp: ['tempext', 'temperature exterieure'],
 };
@@ -200,7 +213,9 @@ export function recordFromCells(
     speedCode: num('speed'),
     airflow: num('airflow'), rpm: num('rpm'), pwm: num('pwm'),
     volume: num('volume'), durationDays: num('durationDays'),
-    filterIndexPct: num('filterIndexPct'), motorPressure: num('motorPressure'),
+    filterIndexPct: num('filterIndexPct'), filterDays: num('filterDays'),
+    consDp: num('consDp'), preheatDutyPct: num('preheatDutyPct'),
+    bypassPosition: num('bypassPosition'), motorPressure: num('motorPressure'),
     outdoorTemp: num('outdoorTemp'),
     probeTemp: num('probeTemp'), probeHumidity: num('probeHumidity'),
     incomingTemp: num('incomingTemp'), incomingHumidity: num('incomingHumidity'),
@@ -246,7 +261,8 @@ export function reconstructClock(records: VmiRecord[], now = Date.now()): VmiRec
 const NUMERIC_RECORD_FIELDS = [
   'event', 'mode', 'consRes', 'consHydroR', 'consTmax', 'seasonCode',
   'systemStateCode', 'failureCode', 'speedCode', 'airflow', 'rpm', 'pwm', 'volume',
-  'durationDays', 'filterIndexPct', 'motorPressure', 'outdoorTemp',
+  'durationDays', 'filterIndexPct', 'filterDays', 'consDp', 'preheatDutyPct',
+  'bypassPosition', 'motorPressure', 'outdoorTemp',
   'probeTemp', 'probeHumidity', 'incomingTemp', 'incomingHumidity',
   'salonTemp', 'salonHumidity',
 ] as const;

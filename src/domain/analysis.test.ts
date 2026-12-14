@@ -11,7 +11,7 @@ function record(partial: Partial<VmiRecord>): VmiRecord {
     t: new Date(2026, 11, 1, 0).getTime(), rawDate: '01/12/2026 00:00:00', reconstructed: false,
     event: 0, mode: 1, consRes: 4, consHydroR: 0, consTmax: 25, seasonCode: 1,
     systemStateCode: 4, failureCode: 0, speedCode: 3, airflow: 121, rpm: 1592, pwm: 397,
-    volume: 337, durationDays: 219, filterIndexPct: 90, motorPressure: 11.3, outdoorTemp: 7,
+    volume: 337, durationDays: 219, filterIndexPct: 90, motorPressure: 11.3, filterDays: null, consDp: null, preheatDutyPct: null, bypassPosition: null, outdoorTemp: 7,
     probeTemp: 9, probeHumidity: 75, incomingTemp: 8, incomingHumidity: 80,
     salonTemp: 19, salonHumidity: 65, source: 'ble', ...partial,
   };

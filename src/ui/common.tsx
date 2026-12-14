@@ -110,3 +110,24 @@ export function DayPills({ label, days }: { label: string; days: DayPill[] }): R
     </ul>
   );
 }
+
+import type { CodeAlert } from '../domain/surveillance';
+
+/** Alertes codes inhabituels : seulement si elles comptent, code brut. */
+export function CodeAlerts({ alerts }: { alerts?: CodeAlert[] | undefined }): React.JSX.Element | null {
+  if (!alerts || alerts.length === 0) return null;
+  return (
+    <div className="warning-box" role="alert">
+      <strong>À vérifier sur la VMI</strong>
+      {alerts.map((a) => (
+        <p key={a.field}>
+          {a.severity === 'failure'
+            ? `${a.label} = ${a.current} (habituellement 0)`
+            : `${a.label} = ${a.current}, alors qu'il vaut habituellement ${a.usual}`}
+          {' '}depuis le {new Date(a.since).toLocaleString('fr-FR')}.
+          Signification non documentée : code rapporté tel quel, sans interprétation.
+        </p>
+      ))}
+    </div>
+  );
+}

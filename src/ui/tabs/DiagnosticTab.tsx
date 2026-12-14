@@ -1,19 +1,23 @@
 import type { SessionSnapshot } from '../../ble/types';
 import { updateCheckMessage, type UpdateCheckResult } from '../../domain/update';
 import { isNative } from '../native-services';
+import { CodeAlerts } from '../common';
+import type { CodeAlert } from '../../domain/surveillance';
 
 export function DiagnosticTab({
   snap, copied, copyDiagnostic, runUpdateCheck, update, updateBusy,
-  installUpdate, appInfo, eligibleCount,
+  installUpdate, appInfo, eligibleCount, alerts,
 }: {
   snap: SessionSnapshot; copied: boolean; copyDiagnostic: () => Promise<void>;
   runUpdateCheck: () => Promise<void>; update: UpdateCheckResult | null;
   updateBusy: string | null; installUpdate: () => Promise<void>;
   appInfo: { versionCode: number; versionName: string } | null;
   eligibleCount: number;
+  alerts?: CodeAlert[] | undefined;
 }): React.JSX.Element {
   return (
     <section role="tabpanel" aria-label="Diagnostic">
+      <CodeAlerts alerts={alerts} />
       <div className="actions">
         <button type="button" onClick={() => void copyDiagnostic()}>
           {copied ? 'Copié ✓' : 'Copier le diagnostic'}

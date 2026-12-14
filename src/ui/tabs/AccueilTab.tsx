@@ -10,7 +10,8 @@ import type {
 import type { DailyMedian, HourlyProfile } from '../../domain/analysis';
 import type { ConditionsSnapshot } from '../../domain/conditions';
 import type { SettingsSnapshot } from '../../domain/settings';
-import { DayPills, fmt, HourStrip } from '../common';
+import { CodeAlerts, DayPills, fmt, HourStrip } from '../common';
+import type { CodeAlert } from '../../domain/surveillance';
 import { ConditionsBlock, SettingsSection } from '../ConditionsSettings';
 
 const STATE_LABEL: Record<AssistantState, string> = {
@@ -27,7 +28,7 @@ const LEVEL_LABEL: Record<AssistantFindingLevel, string> = {
 
 export function AccueilTab({
   summary, conditions, settings, hourly, daily,
-  periodText, hasData, onOpenAnalyses, onGoDirect, onGoHistorique, onGoDonnees,
+  periodText, hasData, onOpenAnalyses, onGoDirect, onGoHistorique, onGoDonnees, alerts,
 }: {
   summary: AssistantSummary;
   conditions?: ConditionsSnapshot | null;
@@ -43,10 +44,12 @@ export function AccueilTab({
   onGoDirect?: () => void;
   onGoHistorique?: () => void;
   onGoDonnees?: () => void;
+  alerts?: CodeAlert[] | undefined;
 }): React.JSX.Element {
   return (
     <section role="tabpanel" aria-labelledby="accueil-title">
       <h2 id="accueil-title">Accueil</h2>
+      <CodeAlerts alerts={alerts} />
       <div className="hero">
         <p className="hero-headline">{summary.headline}</p>
         <p className="muted small">

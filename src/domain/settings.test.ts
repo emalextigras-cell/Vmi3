@@ -8,7 +8,7 @@ function record(partial: Partial<VmiRecord>): VmiRecord {
     event: 35, mode: 1, consRes: 4, consHydroR: 0, consTmax: 25,
     seasonCode: 1, systemStateCode: 4, failureCode: 0,
     speedCode: 3, airflow: 121, rpm: 1592, pwm: 397, volume: 337,
-    durationDays: 219, filterIndexPct: 90, motorPressure: 11.3, outdoorTemp: 9.2,
+    durationDays: 219, filterIndexPct: 90, motorPressure: 11.3, filterDays: null, consDp: null, preheatDutyPct: null, bypassPosition: null, outdoorTemp: 9.2,
     probeTemp: 9.3, probeHumidity: 100, incomingTemp: 9.2, incomingHumidity: 100,
     salonTemp: 18.4, salonHumidity: 53, source: 'ble', ...partial,
   };
@@ -81,7 +81,7 @@ describe('réglages / état VMI Accueil', () => {
   it('dernier relevé sans état écarté, précédent retenu ; aucune donnée : null', () => {
     const empty = record({
       t: Date.UTC(2026, 11, 13, 9), mode: null, speedCode: null, airflow: null,
-      consTmax: null, filterIndexPct: null, rpm: null, motorPressure: null,
+      consTmax: null, filterIndexPct: null, rpm: null, motorPressure: null, filterDays: null, consDp: null, preheatDutyPct: null, bypassPosition: null,
     });
     const s = latestSettings([record({}), empty],
       { connected: false, at: undefined, state: undefined })!;

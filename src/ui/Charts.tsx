@@ -5,7 +5,7 @@
  * pic) séparent deux mesures valides proches, point visible pour une
  * mesure isolée. Bornes physiques pour l'humidité relative.
  */
-import { useMemo, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 
 export interface ChartPoint {
   t: number;
@@ -88,8 +88,53 @@ export function breakThresholdMs(series: ChartSeries[]): number {
   return Math.max(4 * 3_600_000, 6 * medianGap);
 }
 
+
+/** Instant le plus proche d'une abscisse parmi les points valides. */
+export function nearestTime(times: readonly number[], target: number): number | null {
+  if (times.length === 0) return null;
+  let best = times[0]!;
+  for (const t of times) if (Math.abs(t - target) < Math.abs(best - target)) best = t;
+  return best;
+}
+
+export interface XTick { t: number; label: string }
+
+/**
+ * Graduations X lisibles : heures pleines (toutes les 3 h) sur <= 48 h,
+ * sinon dates. C'est ce qui manquait pour lire une heure précise sur 24 h.
+ */
+export function xTicks(tMin: number, tMax: number): XTick[] {
+  const span = tMax - tMin;
+  if (span <= 48 * 3_600_000) {
+    const ticks: XTick[] = [];
+    const d = new Date(tMin);
+    d.setMinutes(0, 0, 0);
+    if (d.getTime() < tMin) d.setHours(d.getHours() + 1);
+    const stepH = span <= 12 * 3_600_000 ? 2 : 3;
+    while (d.getTime() <= tMax) {
+      if (d.getHours() % stepH === 0) {
+        ticks.push({ t: d.getTime(), label: `${d.getHours()} h` });
+      }
+      d.setHours(d.getHours() + 1);
+    }
+    return ticks;
+  }
+  return [0, 0.5, 1].map((f) => {
+    const t = tMin + f * span;
+    return { t, label: new Date(t).toLocaleDateString('fr-FR') };
+  });
+}
+
+export function formatPreciseTime(t: number): string {
+  return new Date(t).toLocaleString('fr-FR', {
+    day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit',
+  });
+}
+
 export function TimeChart({ title, unit, series, yMin, yMax, note }: Props): React.JSX.Element {
   const [hidden, setHidden] = useState<Set<string>>(new Set());
+  const [cursorT, setCursorT] = useState<number | null>(null);
+  const svgRef = useRef<SVGSVGElement | null>(null);
   const visible = useMemo(() => series.filter((s) => !hidden.has(s.label)), [series, hidden]);
   const model = useMemo(() => {
     const all = visible.flatMap((s) => s.points.filter((p) => p.v !== null));
@@ -138,7 +183,8 @@ export function TimeChart({ title, unit, series, yMin, yMax, note }: Props): Rea
       const fmtV = (v: number): string => v.toFixed(Math.abs(v) < 10 ? 1 : 0).replace('.', ',');
       return `${s.label} : de ${fmtV(min)} à ${fmtV(max)} ${unit}, dernier ${fmtV(last)} ${unit}`;
     }).join(' · ');
-    return { tMin, tMax, lo, hi, paths, summary };
+    const times = [...new Set(all.map((p) => p.t))].sort((a, b) => a - b);
+    return { tMin, tMax, lo, hi, paths, summary, x, y, times };
   }, [visible, yMin, yMax, unit]);
 
   const toggle = (label: string): void => {
@@ -148,6 +194,20 @@ export function TimeChart({ title, unit, series, yMin, yMax, note }: Props): Rea
       else next.add(label);
       return next;
     });
+  };
+
+  const cursor = model !== null && cursorT !== null
+    ? nearestTime(model.times, cursorT) : null;
+  const cursorValues = cursor === null ? [] : visible.map((s) => {
+    const point = s.points.find((p) => p.t === cursor && p.v !== null);
+    return { label: s.label, color: s.color, v: point?.v ?? null };
+  });
+  const onPointer = (e: React.PointerEvent<SVGSVGElement>): void => {
+    if (model === null || !svgRef.current) return;
+    const rect = svgRef.current.getBoundingClientRect();
+    const px = ((e.clientX - rect.left) / rect.width) * W;
+    const ratio = (px - PAD.left) / (W - PAD.left - PAD.right);
+    setCursorT(model.tMin + Math.min(1, Math.max(0, ratio)) * (model.tMax - model.tMin));
   };
 
   return (
@@ -164,7 +224,8 @@ export function TimeChart({ title, unit, series, yMin, yMax, note }: Props): Rea
       {model === null
         ? <p className="muted small">Pas de données sur la période.</p>
         : (
-          <svg viewBox={`0 0 ${W} ${H}`} role="img" aria-label={title} className="chart-svg">
+          <svg ref={svgRef} viewBox={`0 0 ${W} ${H}`} role="img" aria-label={title} className="chart-svg chart-touch"
+            onPointerDown={onPointer} onPointerMove={(e) => { if (e.buttons > 0 || e.pointerType === 'touch') onPointer(e); }}>
             {[0, 0.5, 1].map((f) => {
               const value = model.lo + f * (model.hi - model.lo);
               const yy = PAD.top + (1 - f) * (H - PAD.top - PAD.bottom);
@@ -189,18 +250,47 @@ export function TimeChart({ title, unit, series, yMin, yMax, note }: Props): Rea
                 ))}
               </g>
             ))}
-            <text x={PAD.left} y={H - 6} className="axis-label">
-              {new Date(model.tMin).toLocaleDateString('fr-FR')}
-            </text>
-            <text x={(PAD.left + W - PAD.right) / 2} y={H - 6} textAnchor="middle" className="axis-label">
-              {new Date((model.tMin + model.tMax) / 2).toLocaleDateString('fr-FR')}
-            </text>
-            <text x={W - PAD.right} y={H - 6} textAnchor="end" className="axis-label">
-              {new Date(model.tMax).toLocaleDateString('fr-FR')}
-            </text>
+            {xTicks(model.tMin, model.tMax).map((tick) => (
+              <g key={tick.t}>
+                <line x1={model.x(tick.t)} x2={model.x(tick.t)}
+                  y1={H - PAD.bottom} y2={H - PAD.bottom + 4} className="grid-line" />
+                <text x={model.x(tick.t)} y={H - 6} textAnchor="middle" className="axis-label">
+                  {tick.label}
+                </text>
+              </g>
+            ))}
+            {cursor !== null && (
+              <g>
+                <line x1={model.x(cursor)} x2={model.x(cursor)}
+                  y1={PAD.top} y2={H - PAD.bottom} className="chart-cursor" />
+                {cursorValues.filter((c) => c.v !== null).map((c) => (
+                  <circle key={c.label} cx={model.x(cursor)} cy={model.y(c.v!)}
+                    r="3.5" fill={c.color} stroke="var(--card)" strokeWidth="1.5" />
+                ))}
+              </g>
+            )}
           </svg>
         )}
-      {model !== null && <p className="muted small">{model.summary}</p>}
+      {model !== null && (
+        <>
+          <p className="chart-readout" aria-live="polite">
+            {cursor === null
+              ? 'Touche le graphique ou déplace le curseur pour lire une heure précise.'
+              : <><strong>{formatPreciseTime(cursor)}</strong>{' — '}
+                {cursorValues.map((c) => `${c.label} : ${c.v === null ? '—' : `${c.v.toFixed(Math.abs(c.v) < 10 ? 1 : 0).replace('.', ',')} ${unit}`}`).join(' · ')}</>}
+          </p>
+          <label className="chart-slider-label">
+            Heure précise
+            <input type="range" className="chart-slider"
+              min={0} max={Math.max(0, model.times.length - 1)} step={1}
+              value={cursor === null ? Math.max(0, model.times.length - 1)
+                : Math.max(0, model.times.indexOf(cursor))}
+              aria-label={`Heure précise — ${title}`}
+              onChange={(e) => setCursorT(model.times[Number(e.target.value)] ?? null)} />
+          </label>
+          <p className="muted small">{model.summary}</p>
+        </>
+      )}
       {note && <p className="muted small">{note}</p>}
     </figure>
   );

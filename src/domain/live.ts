@@ -181,3 +181,50 @@ export function isFluxStale(
   if (reference === undefined || !Number.isFinite(reference)) return false;
   return now - reference > STALE_FLUX_MS;
 }
+
+/* ------------------------------------------------------------------ */
+/* Localisation des sondes filaires                                    */
+/* ------------------------------------------------------------------ */
+
+/**
+ * Localisations attendues (capture Purevent + doc générique) : 0 et 1
+ * pour les deux sondes, 0x08 = emplacement vide. On branche par
+ * localisation, pas par emplacement : un emplacement vide ou inconnu
+ * ne produit aucune mesure, une permutation est corrigée.
+ */
+export const EMPTY_PROBE_LOCATION = 0x08;
+
+export interface ProbeReading {
+  location: number;
+  temperature: number;
+  humidity: number;
+}
+
+export interface ResolvedProbe {
+  /** null = aucune mesure publiable (vide ou localisation inconnue). */
+  reading: ProbeReading | null;
+  /** Code de localisation reçu pour cet emplacement logique, si vu. */
+  seenLocation: number | null;
+  status: 'ok' | 'empty' | 'unknown-location' | 'absent';
+}
+
+export function resolveProbes(
+  slots: readonly ProbeReading[],
+): { first: ResolvedProbe; second: ResolvedProbe } {
+  const resolve = (expected: number): ResolvedProbe => {
+    const match = slots.find((s) => s.location === expected);
+    if (match) return { reading: match, seenLocation: expected, status: 'ok' };
+    const empty = slots.find((s) => s.location === EMPTY_PROBE_LOCATION);
+    // Emplacement vide vu mais impossible de savoir lequel des deux :
+    // on le signale sans inventer de mesure.
+    if (empty && slots.length <= 2) {
+      return { reading: null, seenLocation: EMPTY_PROBE_LOCATION, status: 'empty' };
+    }
+    const unknown = slots.find((s) => s.location !== 0 && s.location !== 1);
+    if (unknown) {
+      return { reading: null, seenLocation: unknown.location, status: 'unknown-location' };
+    }
+    return { reading: null, seenLocation: null, status: 'absent' };
+  };
+  return { first: resolve(0), second: resolve(1) };
+}
