@@ -11,6 +11,10 @@ import { usableValue, type PreparedRow, type QualityReport } from '../../domain/
 import { TimeChart, type ChartPoint } from '../Charts';
 import { Card, fmt } from '../common';
 import type { MotorTrend } from '../../domain/surveillance';
+import type {
+  AnalysisFloor, Forecast, RegulationSummary,
+} from '../../domain/regulation';
+import { RegulationSection } from './RegulationSection';
 
 
 /** Point de graphique nettoyé : placeholder/pic exclu = trou marqué, jamais la valeur brute. */
@@ -22,6 +26,8 @@ function chartPoint(r: PreparedRow, field: Parameters<typeof usableValue>[1]): C
 export function AnalysesTab({
   period, setPeriod, periodRows, periodAnalysis, rapids, hourly, modes, energy, weekly,
   selection, onSelectionChange, availableRange, drying, motor,
+  regulation, recentRows, analysisFloor, floorExcluded, onAnalysisFloorChange,
+  forecast, forecastTried,
 }: {
   period: PeriodId; setPeriod: (p: PeriodId) => void;
   periodRows: { rows: PreparedRow[]; quality: QualityReport };
@@ -40,6 +46,13 @@ export function AnalysesTab({
   /** Heures favorables à l'assèchement (domaine) ; repli sans résumé. */
   drying?: DryingHours | undefined;
   motor?: MotorTrend | null | undefined;
+  regulation?: RegulationSummary | null | undefined;
+  recentRows?: PreparedRow[] | undefined;
+  analysisFloor?: AnalysisFloor | undefined;
+  floorExcluded?: number | undefined;
+  onAnalysisFloorChange?: ((floor: AnalysisFloor) => void) | undefined;
+  forecast?: Forecast | null | undefined;
+  forecastTried?: boolean | undefined;
 }): React.JSX.Element {
   const [localSelection, setLocalSelection] = useState<PeriodSelection | null>(null);
   const effective = selection ?? localSelection ?? presetPeriod(period);
@@ -278,6 +291,14 @@ export function AnalysesTab({
               </table>
             </div>
           </details>
+
+          {analysisFloor && onAnalysisFloorChange && (
+            <RegulationSection regulation={regulation ?? null}
+              recentRows={recentRows ?? periodRows.rows}
+              analysisFloor={analysisFloor} floorExcluded={floorExcluded ?? 0}
+              onAnalysisFloorChange={onAnalysisFloorChange}
+              forecast={forecast ?? null} forecastTried={forecastTried ?? false} />
+          )}
 
           <h3>Fonctionnement par mode brut</h3>
           <p className="muted small">
