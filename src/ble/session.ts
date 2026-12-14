@@ -4,7 +4,7 @@ import {
 } from '../protocol/vmi';
 import type { StorageLike } from '../domain/history';
 import {
-  filterLiveField, initialFieldState,
+  filterLiveField, initialFieldState, resolveProbes,
   type FieldFilterState, type LiveField, type RejectedLiveValue,
 } from '../domain/live';
 import { HistoryTransfer, type HistoryRestoreResult } from './history-transfer';
@@ -772,21 +772,36 @@ export class VmiBleSession {
             ? { room: { ...decoded, temperature, humidity } } : {}),
         };
       } else {
-        const [t1, h1, t2, h2] = this.filterLive([
-          ['probe1Temperature', decoded.firstTemperature],
-          ['probe1Humidity', decoded.firstHumidity],
-          ['probe2Temperature', decoded.secondTemperature],
-          ['probe2Humidity', decoded.secondHumidity],
-        ], now);
+        // Branchement par localisation (0/1), pas par emplacement :
+        // vide (0x08) ou inconnu = aucune mesure, permutation corrigée.
+        const resolved = resolveProbes([
+          { location: decoded.firstLocation, temperature: decoded.firstTemperature, humidity: decoded.firstHumidity },
+          { location: decoded.secondLocation, temperature: decoded.secondTemperature, humidity: decoded.secondHumidity },
+        ]);
+        const publish = (
+          probe: typeof resolved.first,
+          tField: 'probe1Temperature' | 'probe2Temperature',
+          hField: 'probe1Humidity' | 'probe2Humidity',
+        ): typeof resolved.first => {
+          if (!probe.reading) {
+            this.liveFields[tField] = initialFieldState();
+            this.liveFields[hField] = initialFieldState();
+            return probe;
+          }
+          const [t, h] = this.filterLive([
+            [tField, probe.reading.temperature],
+            [hField, probe.reading.humidity],
+          ], now);
+          return t !== null && h !== null
+            ? { ...probe, reading: { ...probe.reading, temperature: t, humidity: h } }
+            : { ...probe, reading: null, status: 'absent' as const };
+        };
         this.data = {
           ...this.data, probesAt: now, updatedAt: now,
-          ...(t1 !== null && h1 !== null && t2 !== null && h2 !== null
-            ? {
-              probes: {
-                ...decoded, firstTemperature: t1, firstHumidity: h1,
-                secondTemperature: t2, secondHumidity: h2,
-              },
-            } : {}),
+          probes: {
+            first: publish(resolved.first, 'probe1Temperature', 'probe1Humidity'),
+            second: publish(resolved.second, 'probe2Temperature', 'probe2Humidity'),
+          },
         };
       }
       this.emit();

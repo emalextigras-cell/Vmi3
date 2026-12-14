@@ -119,6 +119,8 @@ export function SettingsSection({ settings }: {
   num('Pression moteur', settings.motorPressure, '', 1);
   num('Régime moteur', settings.rpm, 'rpm');
   num('PWM moteur', settings.pwmPerMille, '/1000');
+  num('Cons Dp (brut, consigne de pression supposée)', settings.consDp, '');
+  num('Préchauffage, taux de fonctionnement', settings.preheatDutyPct, '%');
   if (essential.length === 0 && details.length === 0) return null;
   return (
     <section aria-labelledby="reglages-title">

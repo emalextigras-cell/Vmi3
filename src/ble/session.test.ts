@@ -868,12 +868,12 @@ describe('mise à l’heure et historique', () => {
 
     const probesPayload = new Array<number>(9).fill(0);
     probesPayload[1] = 30; probesPayload[3] = 40;
+    probesPayload[5] = 1; // localisation seconde sonde
     probesPayload[6] = 5; probesPayload[8] = 80;
     command.emit(notificationFrame(0x03, probesPayload));
     snap = session.snapshot();
-    expect(snap.data.probes).toMatchObject({
-      firstTemperature: 30, firstHumidity: 40, secondTemperature: 5, secondHumidity: 80,
-    });
+    expect(snap.data.probes?.first.reading).toMatchObject({ temperature: 30, humidity: 40 });
+    expect(snap.data.probes?.second.reading).toMatchObject({ temperature: 5, humidity: 80 });
     expect(snap.data.probesAt).toBeTypeOf('number');
     await session.disconnect();
   });

@@ -1,6 +1,6 @@
-import type { ProbesNotification, RoomNotification, StateNotification } from '../protocol/vmi';
+import type { RoomNotification, StateNotification } from '../protocol/vmi';
 import type { HistoryStore } from '../domain/history';
-import type { RejectedLiveValue } from '../domain/live';
+import type { RejectedLiveValue, ResolvedProbe } from '../domain/live';
 
 /** Sous-ensemble Web Bluetooth utilisé — injectable pour les tests. */
 export interface BleDescriptor {
@@ -66,7 +66,9 @@ export interface LiveData {
    * la dernière trame brute (voir `rejected`).
    */
   room?: RoomNotification;
-  probes?: ProbesNotification;
+  /** Sondes résolues par localisation (0/1, 0x08 = vide) après filtre
+   * anti-saut ; reading null = aucune mesure publiable, jamais inventée. */
+  probes?: { first: ResolvedProbe; second: ResolvedProbe };
   /** Dernière trame live valide, tous flux confondus. */
   updatedAt?: number;
   /** Dernière trame reçue de chaque flux (fraîcheur par flux, même si une

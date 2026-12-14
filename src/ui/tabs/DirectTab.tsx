@@ -14,6 +14,15 @@ const FLUX_LABELS: Record<LiveFlux, string> = {
   room: 'Salon', probes: 'Sondes', state: 'État VMI',
 };
 
+function probeValue(probe: { reading: { temperature: number; humidity: number } | null; seenLocation: number | null; status: string }): string {
+  if (probe.reading) return `${probe.reading.temperature} °C · ${probe.reading.humidity} %`;
+  if (probe.status === 'empty') return 'Emplacement vide (code 8) — aucune mesure';
+  if (probe.status === 'unknown-location') {
+    return `Localisation inconnue (code ${probe.seenLocation ?? '—'}) — mesure non affichée`;
+  }
+  return 'Non reçue';
+}
+
 export function DirectTab({
   session, snap, connected, busy, livePsychro, conditions, settings,
 }: {
@@ -125,9 +134,9 @@ export function DirectTab({
           <Card label="Point de rosée salon" value={`${fmt(livePsychro.dewIn)} °C`} />
         </>}
         {probes && <>
-          <Card label="Sonde 1" value={`${probes.firstTemperature} °C · ${probes.firstHumidity} %`} />
-          <Card label="Sonde 2 (entrée d’air supposée)"
-            value={`${probes.secondTemperature} °C · ${probes.secondHumidity} %`} />
+          <Card label="Sonde 1 (localisation 0)" value={probeValue(probes.first)} />
+          <Card label="Sonde 2 (localisation 1, entrée d’air supposée)"
+            value={probeValue(probes.second)} />
           <Card label="ΔHA salon − entrant" value={`${fmt(livePsychro.deltaHa, 2)} g/m³`} />
         </>}
         {state && <>
