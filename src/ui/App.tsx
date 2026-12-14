@@ -10,7 +10,7 @@ import {
 import { prepareRows } from '../domain/quality';
 import {
   analyzePeriods, dailyMedians, dryingHours, estimateFanEnergy, hourlyProfile,
-  rapidChanges, summarizeByMode, weeklyDiagnostic,
+  rapidChanges, weeklyDiagnostic,
 } from '../domain/analysis';
 import { psychroPair } from '../domain/psychrometry';
 import { latestConditions } from '../domain/conditions';
@@ -189,7 +189,6 @@ export function App(): React.JSX.Element {
     () => (tab === 'accueil' || tab === 'analyses' || tab === 'donnees'
       ? weeklyDiagnostic(prepareRows(floored.kept).rows)
       : weeklyDiagnostic([])), [floored, tab]);
-  const modes = useMemo(() => (tab === 'analyses' ? summarizeByMode(periodRows.rows) : []), [periodRows, tab]);
   const energy = useMemo(() => estimateFanEnergy(tab === 'analyses' ? periodRows.rows : []), [periodRows, tab]);
   const daily = useMemo(() => (tab === 'historique' || tab === 'accueil' ? dailyMedians(periodRows.rows) : []), [periodRows, tab]);
   const hourly = useMemo(() => (tab === 'analyses' || tab === 'accueil' ? hourlyProfile(periodRows.rows) : []), [periodRows, tab]);
@@ -388,7 +387,7 @@ export function App(): React.JSX.Element {
           selection={selection} onSelectionChange={setSelection}
           availableRange={availableRange} periodRows={periodRows}
           periodAnalysis={periodAnalysis} rapids={rapids} hourly={hourly}
-          modes={modes} energy={energy} weekly={weekly} drying={drying} motor={motor}
+          energy={energy} weekly={weekly} drying={drying} motor={motor}
           regulation={regulation} recentRows={recentRows}
           analysisFloor={analysisFloor} floorExcluded={floored.excludedCount}
           onAnalysisFloorChange={(floor) => { setAnalysisFloor(floor); saveAnalysisFloor(floor); }}

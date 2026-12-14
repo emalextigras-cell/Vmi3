@@ -23,7 +23,7 @@ import { usableValue, type PreparedRow } from './quality';
 import type { VmiRecord } from './records';
 import { absoluteHumidity } from './psychrometry';
 import { medianOfNullable } from './statistics';
-import { DELTA_HA_THRESHOLD } from './analysis';
+import { DELTA_HA_THRESHOLD, summarizeByMode, type ModeSummary } from './analysis';
 
 // --- Exclusion réversible des relevés mal datés ---------------------------
 
@@ -323,6 +323,21 @@ export function saveThresholds(thresholds: TrialThresholds): void {
   try { localStorage.setItem(THRESHOLDS_KEY, JSON.stringify(thresholds)); } catch { /* affichage */ }
 }
 
+/** Débit nominal rapporté par la VMI selon mode + palier de vitesse,
+ * table établie sur les relevés d'Alexis (97,8 % exacts, exceptions =
+ * transitions). Débit théorique constructeur, pas mesuré dans les
+ * gaines. Mode 3 : jamais observé, débit inconnu, jamais extrapolé. */
+export const NOMINAL_AIRFLOW: Record<number, Record<number, number>> = {
+  1: { 1: 50, 2: 74, 3: 121, 4: 151, 5: 193 },
+  2: { 1: 84, 2: 124, 3: 151, 4: 193, 5: 219 },
+};
+
+/** Débit nominal attendu au palier habituel (vitesse 3) d'un mode ;
+ * null si jamais observé (mode 3 chez Alexis). */
+export function nominalAirflow(mode: number, speed = 3): number | null {
+  return NOMINAL_AIRFLOW[mode]?.[speed] ?? null;
+}
+
 export interface ProgrammeWindow {
   /** Début inclus, fin exclue (ms). */
   start: number;
@@ -333,6 +348,10 @@ export interface ProgrammeWindow {
   expectedDeltaHa: number | null;
   outdoorTempC: number | null;
   outdoorRhPct: number | null;
+  /** Débit nominal prévu au palier habituel ; null = inconnu (mode 3). */
+  nominalAirflow: number | null;
+  /** Renouvellement théorique (vol/h) si le volume est connu. */
+  renewalPerHour: number | null;
 }
 
 export interface DailyProgramme {
@@ -409,6 +428,7 @@ export function dailyProgramme(
   const salonTempC = medianOfNullable(basis.map((r) => usableValue(r, 'salonTemp')));
   const salonRhPct = medianOfNullable(basis.map((r) => usableValue(r, 'salonHumidity')));
   const salonHa = medianOfNullable(basis.map((r) => r.psychro.haIn));
+  const volume = medianOfNullable(sorted.map((r) => r.record.volume));
 
   const blockers: string[] = [];
   if (salonTempC !== null && salonTempC < thresholds.minSalonTempC) {
@@ -479,6 +499,8 @@ export function dailyProgramme(
         start: hour.t, end: hour.t + 3_600_000, mode: advice.mode,
         reason: advice.reason, expectedDeltaHa: hour.expectedDeltaHa,
         outdoorTempC: hour.outdoorTempC, outdoorRhPct: hour.outdoorRhPct,
+        nominalAirflow: nominalAirflow(advice.mode),
+        renewalPerHour: null,
       });
     }
   }
@@ -487,177 +509,111 @@ export function dailyProgramme(
     window.reason = adviseHour(
       { t: window.start, outdoorTempC: window.outdoorTempC, outdoorRhPct: window.outdoorRhPct, expectedDeltaHa: window.expectedDeltaHa },
       salonTempC, salonRhPct, thresholds).reason;
+  }
+  // Fenêtres d'essai réelles : une montée est bornée à 4 h dans
+  // l'affichage même (ex. mode 2 de 18 h à 22 h, puis mode 1), pas une
+  // fenêtre de conditions de 17 h avec un calcul à faire par Alexis.
+  const capped: ProgrammeWindow[] = [];
+  for (const window of windows) {
     if (window.mode !== 1 && window.end - window.start > 4 * 3_600_000) {
-      window.reason += ' Essai à borner à 4 h maximum, puis revenir au mode habituel et comparer.';
+      capped.push({ ...window, end: window.start + 4 * 3_600_000 });
+      capped.push({
+        ...window, start: window.start + 4 * 3_600_000, mode: 1,
+        nominalAirflow: nominalAirflow(1),
+        reason: 'retour au mode habituel après l’essai borné à 4 h, puis comparer avant/après sur les relevés.',
+      });
+    } else {
+      capped.push(window);
     }
   }
-  return { windows, source, blockers, salonTempC, salonRhPct };
-}
-
-// --- Fenêtres mode 2/3 détectées automatiquement --------------------------
-
-/**
- * Le marquage manuel d'essai a été retiré (retour Alexis 14/12/2026) :
- * l'historique téléchargé contient déjà le mode de chaque relevé, donc
- * les fenêtres mode 2/3 se détectent toutes seules, avant/pendant/après
- * compris. Aucune donnée n'est perdue : les relevés restent la source.
- */
-
-export interface ModeWindowConditions {
-  readings: number;
-  salonRh: number | null;
-  salonTemp: number | null;
-  deltaHa: number | null;
-}
-
-export interface DetectedModeWindow {
-  mode: 2 | 3;
-  /** Premier et dernier relevé observés dans ce mode (ms). Le changement
-   * réel a eu lieu entre relevés horaires : bornes approximatives. */
-  start: number;
-  end: number;
-  /** Durée observée entre premier et dernier relevé (ms). */
-  durationMs: number;
-  readings: number;
-  /** Le dernier relevé connu est encore dans ce mode : fin non observée. */
-  ongoing: boolean;
-  /** Médianes sur les 6 h avant / pendant / 6 h après (descriptif). */
-  before: ModeWindowConditions;
-  during: ModeWindowConditions;
-  after: ModeWindowConditions;
-  /** Correspond à une fenêtre mode 2/3 proposée par le programme et
-   * enregistrée avant le début observé de la fenêtre. */
-  proposed: boolean;
-}
-
-/** Fenêtre mode 2/3 proposée par le programme, historisée pour pouvoir
- * étiqueter après coup les fenêtres détectées qui y correspondent. */
-export interface ProposedModeWindow {
-  start: number;
-  end: number;
-  mode: 2 | 3;
-  /** Quand le programme l'a proposée pour la première fois (ms). */
-  recordedAt: number;
-}
-
-const PROPOSED_KEY = 'vmi3-proposed-mode-windows';
-const PROPOSED_RETENTION_MS = 90 * 24 * 3_600_000;
-const MAX_WINDOW_GAP_MS = 3 * 3_600_000;
-const COMPARE_MS = 6 * 3_600_000;
-
-export function parseProposedWindows(raw: string | null): ProposedModeWindow[] {
-  if (!raw) return [];
-  try {
-    const v = JSON.parse(raw) as unknown;
-    if (!Array.isArray(v)) return [];
-    return v.filter((w): w is ProposedModeWindow => {
-      if (!w || typeof w !== 'object') return false;
-      const o = w as Record<string, unknown>;
-      return typeof o.start === 'number' && Number.isFinite(o.start)
-        && typeof o.end === 'number' && Number.isFinite(o.end) && o.end > o.start
-        && (o.mode === 2 || o.mode === 3)
-        && typeof o.recordedAt === 'number' && Number.isFinite(o.recordedAt);
-    }).sort((a, b) => a.start - b.start);
-  } catch { return []; }
-}
-
-export function loadProposedWindows(): ProposedModeWindow[] {
-  try {
-    return parseProposedWindows(
-      typeof localStorage !== 'undefined' ? localStorage.getItem(PROPOSED_KEY) : null);
-  } catch { return []; }
-}
-
-export function saveProposedWindows(windows: ProposedModeWindow[]): void {
-  try { localStorage.setItem(PROPOSED_KEY, JSON.stringify(windows)); } catch { /* affichage */ }
-}
-
-/**
- * Historise les fenêtres mode 2/3 du programme courant : fusion avec les
- * propositions déjà connues (chevauchement même mode = même fenêtre,
- * première proposition gardée), purge au-delà de 90 jours. Sans cela,
- * impossible d'étiqueter honnêtement après coup une fenêtre détectée :
- * le programme du moment ne dit rien des jours passés.
- */
-export function mergeProposedWindows(
-  existing: ProposedModeWindow[], programme: ProgrammeWindow[], recordedAt = Date.now(),
-): ProposedModeWindow[] {
-  const fresh: ProposedModeWindow[] = programme
-    .filter((w): w is ProgrammeWindow & { mode: 2 | 3 } => w.mode === 2 || w.mode === 3)
-    .map((w) => ({ start: w.start, end: w.end, mode: w.mode, recordedAt }));
-  const all = [...existing, ...fresh]
-    .filter((w) => w.end >= recordedAt - PROPOSED_RETENTION_MS)
-    .sort((a, b) => a.start - b.start || a.recordedAt - b.recordedAt);
-  const merged: ProposedModeWindow[] = [];
-  for (const w of all) {
+  const merged: ProgrammeWindow[] = [];
+  for (const window of capped) {
     const last = merged[merged.length - 1];
-    if (last && last.mode === w.mode && w.start <= last.end) {
-      last.end = Math.max(last.end, w.end);
-      last.recordedAt = Math.min(last.recordedAt, w.recordedAt);
+    if (last && last.mode === 1 && window.mode === 1 && last.end === window.start) {
+      last.end = window.end;
     } else {
-      merged.push({ ...w });
+      merged.push({ ...window });
     }
   }
-  return merged;
+  for (const window of merged) {
+    window.renewalPerHour = window.nominalAirflow !== null && volume
+      ? window.nominalAirflow / volume : null;
+  }
+  return { windows: merged, source, blockers, salonTempC, salonRhPct };
 }
 
-function windowConditions(rows: PreparedRow[]): ModeWindowConditions {
-  return {
-    readings: rows.length,
-    salonRh: medianOfNullable(rows.map((r) => usableValue(r, 'salonHumidity'))),
-    salonTemp: medianOfNullable(rows.map((r) => usableValue(r, 'salonTemp'))),
-    deltaHa: medianOfNullable(rows.map((r) => r.psychro.deltaHa)),
-  };
-}
+// --- Comparaison par saison, puis par mode --------------------------------
 
 /**
- * Détecte les fenêtres mode 2 et 3 dans l'historique : suites de relevés
- * consécutifs dans le même mode (trou > 3 h ou autre mode = nouvelle
- * fenêtre). Avant/après : médianes des 6 h autour, sans empiéter sur une
- * autre fenêtre mode 2/3. Comparaison descriptive : météo, occupation
- * et chauffes du poêle non neutralisées, aucune causalité revendiquée.
- * Résultat trié du plus récent au plus ancien.
+ * Comparer les modes sans la saison revient à comparer octobre à
+ * décembre (retour Alexis 14/12/2026) : la VMI fournit le code Saison
+ * dans chaque relevé, la comparaison se fait donc saison d'abord,
+ * mode ensuite, conditions affichées. Quand un mode est absent d'une
+ * saison ou que les conditions diffèrent trop, c'est dit explicitement
+ * et aucune conclusion n'est tirée. Seuils de comparabilité :
+ * heuristiques étiquetées (effectif ≥ 20 par mode, T entrant médiane
+ * à 3 °C près, HR salon médiane à 10 points près).
  */
-export function detectModeWindows(
-  rows: PreparedRow[], proposed: ProposedModeWindow[] = [],
-): DetectedModeWindow[] {
-  const sorted = [...rows].sort((a, b) => a.record.t - b.record.t);
-  interface Run { mode: 2 | 3; from: number; to: number }
-  const runs: Run[] = [];
-  for (let i = 0; i < sorted.length; i++) {
-    const mode = sorted[i]!.record.mode;
-    if (mode !== 2 && mode !== 3) continue;
-    const last = runs[runs.length - 1];
-    if (last && last.mode === mode && last.to === i - 1
-      && sorted[i]!.record.t - sorted[i - 1]!.record.t <= MAX_WINDOW_GAP_MS) {
-      last.to = i;
-    } else {
-      runs.push({ mode, from: i, to: i });
-    }
+export interface SeasonModeComparison {
+  season: number;
+  modes: ModeSummary[];
+  /** Modes 1/2/3 sans aucun relevé dans cette saison. */
+  absentModes: number[];
+  comparable: boolean;
+  comparabilityNote: string;
+}
+
+export interface SeasonComparison {
+  seasons: SeasonModeComparison[];
+  /** Relevés sans code Saison : exclus de cette comparaison, comptés. */
+  unknownSeasonCount: number;
+}
+
+export function summarizeBySeasonMode(rows: PreparedRow[]): SeasonComparison {
+  const bySeason = new Map<number, PreparedRow[]>();
+  let unknownSeasonCount = 0;
+  for (const row of rows) {
+    if (row.record.seasonCode === null) { unknownSeasonCount++; continue; }
+    const group = bySeason.get(row.record.seasonCode) ?? [];
+    group.push(row);
+    bySeason.set(row.record.seasonCode, group);
   }
-  const windows = runs.map((run, index) => {
-    const duringRows = sorted.slice(run.from, run.to + 1);
-    const start = duringRows[0]!.record.t;
-    const end = duringRows[duringRows.length - 1]!.record.t;
-    const prevEnd = index > 0 ? runs[index - 1]!.to : -1;
-    const nextStart = index < runs.length - 1 ? runs[index + 1]!.from : sorted.length;
-    const beforeRows = sorted.slice(prevEnd + 1, run.from)
-      .filter((r) => r.record.t >= start - COMPARE_MS);
-    const afterRows = sorted.slice(run.to + 1, nextStart)
-      .filter((r) => r.record.t <= end + COMPARE_MS);
-    return {
-      mode: run.mode,
-      start,
-      end,
-      durationMs: end - start,
-      readings: duringRows.length,
-      ongoing: run.to === sorted.length - 1,
-      before: windowConditions(beforeRows),
-      during: windowConditions(duringRows),
-      after: windowConditions(afterRows),
-      proposed: proposed.some((w) => w.mode === run.mode
-        && w.recordedAt <= start && w.start < end + 3_600_000 && w.end > start),
-    };
-  });
-  return windows.reverse();
+  const seasons = [...bySeason.entries()].sort(([a], [b]) => a - b)
+    .map(([season, group]) => {
+      const modes = summarizeByMode(group);
+      const absentModes = [1, 2, 3].filter(
+        (m) => !modes.some((summary) => summary.mode === m));
+      const reasons: string[] = [];
+      if (modes.length < 2) {
+        reasons.push('un seul mode observé dans cette saison, rien à comparer');
+      }
+      for (const summary of modes) {
+        if (summary.count < 20) {
+          reasons.push(`mode ${summary.mode} : ${summary.count} relevé(s) seulement`);
+        }
+      }
+      const spread = (values: (number | null)[]): number | null => {
+        const present = values.filter((v): v is number => v !== null);
+        return present.length >= 2 ? Math.max(...present) - Math.min(...present) : null;
+      };
+      const tempSpread = spread(modes.map((m) => m.medianIncomingTemp));
+      if (tempSpread !== null && tempSpread > 3) {
+        reasons.push(`températures entrantes médianes trop différentes (${fmtFr(tempSpread, 1)} °C d’écart)`);
+      }
+      const rhSpread = spread(modes.map((m) => m.medianSalonRh));
+      if (rhSpread !== null && rhSpread > 10) {
+        reasons.push(`HR salon médianes trop différentes (${fmtFr(rhSpread, 0)} points d’écart)`);
+      }
+      const comparable = reasons.length === 0;
+      return {
+        season,
+        modes,
+        absentModes,
+        comparable,
+        comparabilityNote: comparable
+          ? 'Conditions assez proches pour une lecture descriptive côte à côte ; météo, occupation et chauffes non neutralisées, aucune causalité revendiquée.'
+          : `Non comparable en l’état : ${reasons.join(' ; ')}. Les chiffres décrivent chaque mode dans ses conditions, ils ne disent pas quel mode assèche mieux.`,
+      };
+    });
+  return { seasons, unknownSeasonCount };
 }
