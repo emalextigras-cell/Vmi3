@@ -239,3 +239,53 @@ une alerte de changement, des étiquettes de sondes supposées mais
 cohérentes, et un direct non persisté assumé. Rien n'est perdu : tout est
 stocké en brut et récupérable. Le prochain pas utile n'est pas « tout
 brancher », c'est surveiller ce qui change et comprendre trois colonnes.
+
+## Suite du 14/12/2026 — « Continue à lire et à comprendre »
+
+Corrélations sur l'export réel du 14/12 (824 lignes), lecture seule,
+aucune écriture VMI. Branché seulement ce qui est établi ou étiqueté.
+
+### Établi
+
+- **`att` assistant = 255 : absence de mesure.** 45 lignes à 255, et ce
+  sont exactement les 45 placeholders salon 20 °C/50 %. Branché comme
+  `assistantAbsent`, affiché en détails des réglages, exporté. Les
+  autres valeurs (45–72) restent une atténuation supposée, brute.
+- **Version logicielle** `6.4.2`, constante : affichée en détails.
+- **Hum abs constructeur P0/P1** : corrélation > 0,999 avec l'humidité
+  absolue Magnus recalculée, ratio médian ~0,80. Convention non
+  établie : conservée et exportée étiquetée « non utilisée », jamais
+  dans un calcul.
+
+### Supposé, étiqueté comme tel
+
+- **TRMN** : variation lente (16 valeurs, 6,1–9,5 °C), corrélée à
+  l'extérieur (r ≈ 0,43) avec un retard de plusieurs jours : moyenne
+  longue supposée, formule non établie. Affichée en détails et exportée
+  avec cette étiquette.
+- **Mode 2** : associé aux débits 151 m³/h en soirée (51 lignes) ;
+  reste un code brut, pas la vitesse manuelle.
+- **Cons Dp** : inchangé, consigne de pression supposée, non interprétée.
+
+### Toujours inconnu, signalé explicitement
+
+- **Cons Res (04), Cons HydroR (00), Saison (01), État système (04),
+  Panne (00)** : constants sur les 824 lignes, aucune variation à
+  corréler, aucune documentation publique trouvée. Affichés bruts,
+  surveillés en changement, jamais interprétés.
+- **Event** (00/35/20/01/33/13) : 35 fréquent et irrégulier, 20
+  uniquement sur dates 2018, 01 autour du changement de vitesse,
+  33 vers minuit/mode 2 — associations insuffisantes, signification
+  non établie.
+- **Constantes** : Tcu 28, Caisson 1, Kmoteur/Jmoteur/Kreseau/Jreseau,
+  Offset Press 10,2, indice encrassement figé 90 %, bypass INACTIF,
+  blocs capteurs absents. Rien à en tirer tant que ça ne bouge pas ;
+  bypass et codes sont surveillés en changement.
+- **Décalage d'horloge historique** : avance d'au moins ~94 min
+  constatée, constance non prouvée. Journal persistant ajouté : à
+  chaque téléchargement, heure réelle de réception de la première
+  ligne + date brute + écart d'heure du jour, consultable en
+  Diagnostic, aucune correction automatique.
+- **Couverture rapport/diagnostic IA** : un horodatage reconstruit
+  futur ne borne plus la couverture ; borne plafonnée à maintenant,
+  horodatage brut conservé et signalé.

@@ -49,6 +49,19 @@ export interface VmiRecord {
   preheatDutyPct: number | null;
   /** Position volet bypass réelle, brute : surveillée en changement. */
   bypassPosition: number | null;
+  /** TRMN brut (°C) : variation lente corrélée à l'extérieur, moyenne
+   * longue supposée, formule non établie — affiché comme supposé. */
+  trmnC: number | null;
+  /** Hum abs constructeur P0/P1 : ~0,8× Magnus (corrélation >0,999),
+   * convention non établie — conservées/exportées, jamais utilisées. */
+  probeManufacturerHa: number | null;
+  incomingManufacturerHa: number | null;
+  /** att assistant : 255 = absence établie (45/45 placeholders salon
+   * le 14/12/2026) ; autres valeurs = atténuation supposée, brute. */
+  assistantAttenuation: number | null;
+  assistantAbsent: boolean;
+  /** Version Soft historique, constante sur l'installation. */
+  softwareVersion: string | null;
   motorPressure: number | null;
   outdoorTemp: number | null;
   /** P0, sortie résistances supposée. */
@@ -67,7 +80,7 @@ export const FALLBACK_COLUMN = {
   date: 0, event: 1, volume: 2, mode: 3, consRes: 4, consHydroR: 5,
   consTmax: 7, durationDays: 11, season: 12, systemState: 13, failure: 14,
   motorPressure: 19, filterDays: 20, filterIndexPct: 21, speed: 22, airflow: 23,
-  consDp: 24, rpm: 25, pwm: 26, preheatDutyPct: 28, bypassPosition: 34, outdoorTemp: 39, probeTemp: 40, probeHumidity: 41,
+  consDp: 24, rpm: 25, pwm: 26, preheatDutyPct: 28, bypassPosition: 34, trmnC: 8, softwareVersion: 10, outdoorTemp: 39, probeTemp: 40, probeHumidity: 41, probeManufacturerHa: 42, incomingManufacturerHa: 45, assistantAttenuation: 120,
   incomingTemp: 43, incomingHumidity: 44, salonTemp: 117, salonHumidity: 118,
 } as const;
 
@@ -81,7 +94,7 @@ const HEADER_ALIASES: Partial<Record<keyof typeof FALLBACK_COLUMN, string[]>> = 
   systemState: ['etat systeme'], failure: ['panne'],
   filterIndexPct: ['indice encr %', 'indice encrassement %'],
   filterDays: ['etat filtre'], consDp: ['cons dp'],
-  preheatDutyPct: ['% fonct'], bypassPosition: ['position volet reel'],
+  preheatDutyPct: ['% fonct'], bypassPosition: ['position volet reel'], trmnC: ['trmn deg'], softwareVersion: ['version soft'],
   speed: ['vitesse'], airflow: ['debit'], rpm: ['tachy rpm'],
   pwm: ['pwm 1 1000', 'pwm'], outdoorTemp: ['tempext', 'temperature exterieure'],
 };
@@ -111,9 +124,9 @@ export function columnMapping(
   const p0 = groups.indexOf('p0 sortieresitance');
   const p1 = groups.indexOf('p1 entreeair');
   const asst = groups.indexOf('asst');
-  if (p0 >= 0) { mapping.probeTemp = p0; mapping.probeHumidity = p0 + 1; }
-  if (p1 >= 0) { mapping.incomingTemp = p1; mapping.incomingHumidity = p1 + 1; }
-  if (asst >= 0) { mapping.salonTemp = asst + 2; mapping.salonHumidity = asst + 3; }
+  if (p0 >= 0) { mapping.probeTemp = p0; mapping.probeHumidity = p0 + 1; mapping.probeManufacturerHa = p0 + 2; }
+  if (p1 >= 0) { mapping.incomingTemp = p1; mapping.incomingHumidity = p1 + 1; mapping.incomingManufacturerHa = p1 + 2; }
+  if (asst >= 0) { mapping.salonTemp = asst + 2; mapping.salonHumidity = asst + 3; mapping.assistantAttenuation = asst + 5; }
   const headers = (headerRow ?? []).map(normalizeHeader);
   for (const [key, aliases] of Object.entries(HEADER_ALIASES)) {
     const index = headers.findIndex((h) => (aliases ?? []).includes(h));
@@ -206,6 +219,8 @@ export function recordFromCells(
   const parsed = parseVmiDate(cells[mapping.date]);
   if (!parsed) return null;
   const num = (key: keyof ColumnMapping): number | null => parseNumber(cells[mapping[key]]);
+  const att = num('assistantAttenuation');
+  const software = String(cells[mapping.softwareVersion] ?? '').trim();
   const record: VmiRecord = {
     t: parsed.t, rawDate, reconstructed: false,
     event: num('event'), mode: num('mode'),
@@ -216,7 +231,13 @@ export function recordFromCells(
     volume: num('volume'), durationDays: num('durationDays'),
     filterIndexPct: num('filterIndexPct'), filterDays: num('filterDays'),
     consDp: num('consDp'), preheatDutyPct: num('preheatDutyPct'),
-    bypassPosition: num('bypassPosition'), motorPressure: num('motorPressure'),
+    bypassPosition: num('bypassPosition'), trmnC: num('trmnC'),
+    probeManufacturerHa: num('probeManufacturerHa'),
+    incomingManufacturerHa: num('incomingManufacturerHa'),
+    assistantAttenuation: att === 255 ? null : att,
+    assistantAbsent: att === 255,
+    softwareVersion: software && !SENTINELS.has(software.toLowerCase()) ? software : null,
+    motorPressure: num('motorPressure'),
     outdoorTemp: num('outdoorTemp'),
     probeTemp: num('probeTemp'), probeHumidity: num('probeHumidity'),
     incomingTemp: num('incomingTemp'), incomingHumidity: num('incomingHumidity'),
@@ -442,7 +463,8 @@ const NUMERIC_RECORD_FIELDS = [
   'event', 'mode', 'consRes', 'consHydroR', 'consTmax', 'seasonCode',
   'systemStateCode', 'failureCode', 'speedCode', 'airflow', 'rpm', 'pwm', 'volume',
   'durationDays', 'filterIndexPct', 'filterDays', 'consDp', 'preheatDutyPct',
-  'bypassPosition', 'motorPressure', 'outdoorTemp',
+  'bypassPosition', 'trmnC', 'probeManufacturerHa', 'incomingManufacturerHa',
+  'assistantAttenuation', 'motorPressure', 'outdoorTemp',
   'probeTemp', 'probeHumidity', 'incomingTemp', 'incomingHumidity',
   'salonTemp', 'salonHumidity',
 ] as const;
@@ -466,6 +488,10 @@ export function isValidRecord(value: unknown): value is VmiRecord {
   }
   if (r.reconstructed === undefined) r.reconstructed = false;
   if (typeof r.reconstructed !== 'boolean') return false;
+  if (r.assistantAbsent === undefined) r.assistantAbsent = false;
+  if (typeof r.assistantAbsent !== 'boolean') return false;
+  if (r.softwareVersion === undefined) r.softwareVersion = null;
+  if (r.softwareVersion !== null && typeof r.softwareVersion !== 'string') return false;
   return true;
 }
 

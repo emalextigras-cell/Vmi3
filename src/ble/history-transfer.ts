@@ -14,9 +14,13 @@ import {
   type HistoryRow, type HistoryStore, type StorageLike,
 } from '../domain/history';
 import {
-  clearBleHistory, loadBleHistory, saveBleHistoryRows,
+  appendClockJournalEntry, clearBleHistory, loadBleHistory,
+  loadClockJournal, saveBleHistoryRows,
   type HistorySaveResult,
 } from '../domain/storage';
+import {
+  makeClockJournalEntry, type ClockJournalEntry,
+} from '../domain/clock-journal';
 import type { HistorySnapshot } from './types';
 import { errorMessage, sleep } from './session-helpers';
 
@@ -62,7 +66,10 @@ export interface HistoryTransferDeps {
 
 export class HistoryTransfer {
   private store: HistoryStore = { header: null, rows: [] };
-  private state: Omit<HistorySnapshot, 'store'> = {
+  private clockJournal: ClockJournalEntry[] = [];
+  /** Première ligne datée du transfert en cours déjà journalisée. */
+  private clockJournalRecorded = false;
+  private state: Omit<HistorySnapshot, 'store' | 'clockJournal'> = {
     status: 'idle', announced: null, receivedRows: 0, newRows: 0,
     fragments: 0, gaps: 0, invalidFrames: 0, message: null,
     storageState: 'loading', storageError: null,
@@ -143,6 +150,7 @@ export class HistoryTransfer {
    * visible (storageError) et les lignes récupérables sont affichées.
    */
   private async load(): Promise<void> {
+    this.clockJournal = await loadClockJournal();
     const result = await loadBleHistory(this.legacyStorage());
     this.store = result.store;
     this.state = {
@@ -277,7 +285,7 @@ export class HistoryTransfer {
 
   /** Copie défensive : le snapshot n'expose plus le store vivant (audit). */
   snapshot(): HistorySnapshot {
-    return { ...this.state, store: { ...this.store, rows: [...this.store.rows] } };
+    return { ...this.state, clockJournal: [...this.clockJournal], store: { ...this.store, rows: [...this.store.rows] } };
   }
 
   /** Trame historique décodée (valide ou non) reçue par la session. */
@@ -360,6 +368,7 @@ export class HistoryTransfer {
     const gen = this.deps.generation();
     this.rows = [];
     this.persistedRows = 0;
+    this.clockJournalRecorded = false;
     this.baseline = baselineKeys(this.store);
     this.baselineCertified = new Set(
       this.store.rows.filter((r) => !r.partial).map((r) => r.key));
@@ -403,6 +412,25 @@ export class HistoryTransfer {
         return;
       }
       this.state.receivedRows++;
+      if (!this.clockJournalRecorded) {
+        // Journal du décalage d'horloge : heure réelle de réception de
+        // la première ligne du flood + horodatage brut. Aucune
+        // correction appliquée, série consultable en Diagnostic.
+        this.clockJournalRecorded = true;
+        const counter = Number((line.split(';')[11] ?? '').trim().replace(',', '.'));
+        const entry = makeClockJournalEntry(
+          this.deps.now(), parsed.date, parsed.timestamp,
+          Number.isInteger(counter) ? counter : null);
+        this.deps.log('history.clock',
+          `première ligne reçue à ${new Date(entry.receivedAt).toLocaleTimeString('fr-FR')}, `
+          + `date brute ${entry.rawDate} : écart d'heure du jour `
+          + `${entry.timeOfDayAdvanceMinutes >= 0 ? '+' : ''}${entry.timeOfDayAdvanceMinutes} min `
+          + '(journalisé, aucune correction appliquée)');
+        void appendClockJournalEntry(entry).then((journal) => {
+          this.clockJournal = journal;
+          this.deps.emit();
+        }).catch(() => undefined);
+      }
       this.armNoLine();
       // Date plausible uniquement : une date d'horloge fausse (< 2020,
       // reconstruite ensuite pour les analyses) ou future ne peut pas

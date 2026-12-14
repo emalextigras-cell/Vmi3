@@ -26,12 +26,16 @@ import {
   type StorageLike,
 } from './history';
 import { dedupeRecords, isValidRecord, type VmiRecord } from './records';
+import {
+  appendClockJournal, isClockJournalEntry, type ClockJournalEntry,
+} from './clock-journal';
 
 const DB_NAME = 'vmi3';
 const DB_VERSION = 2;
 const HISTORY_STORE = 'history';
 const HISTORY_META_KEY = 'history-meta-v1';
 const IMPORTED_KEY = 'imported-records-v1';
+const CLOCK_JOURNAL_KEY = 'clock-journal-v1';
 /** Ouverture bornée : une base bloquée (autre onglet) ne doit pas pendre l'UI. */
 const OPEN_TIMEOUT_MS = 15_000;
 
@@ -456,4 +460,27 @@ export function base64ToBuffer(base64: string): ArrayBuffer {
   const bytes = new Uint8Array(binary.length);
   for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
   return bytes.buffer;
+}
+
+// --- Journal du décalage d'horloge historique ---
+
+export async function loadClockJournal(): Promise<ClockJournalEntry[]> {
+  try {
+    const value = await transact(['kv'], 'readonly', (tx) => (
+      requestToPromise(tx.objectStore('kv').get(CLOCK_JOURNAL_KEY))));
+    return Array.isArray(value) ? value.filter(isClockJournalEntry) : [];
+  } catch { return []; }
+}
+
+/** Ajoute une entrée au journal persistant ; retourne la série à jour. */
+export async function appendClockJournalEntry(
+  entry: ClockJournalEntry,
+): Promise<ClockJournalEntry[]> {
+  const next = appendClockJournal(await loadClockJournal(), entry);
+  try {
+    await transact(['kv'], 'readwrite', async (tx) => {
+      tx.objectStore('kv').put(next, CLOCK_JOURNAL_KEY);
+    });
+  } catch { /* série rendue en mémoire, réessai au prochain transfert */ }
+  return next;
 }

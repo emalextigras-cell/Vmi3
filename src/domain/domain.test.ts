@@ -20,7 +20,7 @@ function record(partial: Partial<VmiRecord>): VmiRecord {
   return {
     t: Date.UTC(2026, 11, 13, 8), rawDate: '13/12/2026 08:00:00', reconstructed: false,
     event: 0, mode: 1, consRes: 4, consHydroR: 0, consTmax: 25, seasonCode: 1, systemStateCode: 4, failureCode: 0, speedCode: 3, airflow: 121, rpm: 1592, pwm: 397, volume: 337,
-    durationDays: 219, filterIndexPct: 90, motorPressure: 11.3, filterDays: null, consDp: null, preheatDutyPct: null, bypassPosition: null, outdoorTemp: 9.2,
+    durationDays: 219, filterIndexPct: 90, motorPressure: 11.3, filterDays: null, consDp: null, preheatDutyPct: null, bypassPosition: null, trmnC: null, probeManufacturerHa: null, incomingManufacturerHa: null, assistantAttenuation: null, assistantAbsent: false, softwareVersion: null, outdoorTemp: 9.2,
     probeTemp: 9.3, probeHumidity: 100, incomingTemp: 9.2, incomingHumidity: 100,
     salonTemp: 18.4, salonHumidity: 53, source: 'ble', ...partial,
   };
@@ -342,5 +342,22 @@ describe('audit 2026-12-13 : zones aveugles', () => {
     const { rows } = prepareRows([record({}), record({ t: Date.UTC(2026, 11, 13, 9) })]);
     expect(summarizeByMode(rows)).toHaveLength(1);
     expect(summarizeByMode(rows)[0]!.count).toBe(2);
+  });
+});
+
+describe('colonnes comprises le 14/12/2026 (lecture seule)', () => {
+  it('TRMN, version, HA constructeur et att assistant parsés', () => {
+    const r = recordFromLine(SAMPLE)!;
+    expect(r.trmnC).toBeCloseTo(6.4);
+    expect(r.softwareVersion).toBe('6.4.2');
+    expect(r.probeManufacturerHa).toBeCloseTo(7.18);
+    expect(r.incomingManufacturerHa).toBeCloseTo(7.13);
+    expect(r.assistantAttenuation).toBe(49);
+    expect(r.assistantAbsent).toBe(false);
+  });
+  it('att=255 : absence assistant établie, pas une atténuation', () => {
+    const r = recordFromLine(SAMPLE.replace(/049;$/, '255;'))!;
+    expect(r.assistantAbsent).toBe(true);
+    expect(r.assistantAttenuation).toBeNull();
   });
 });

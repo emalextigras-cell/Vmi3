@@ -121,6 +121,10 @@ export function SettingsSection({ settings }: {
   num('PWM moteur', settings.pwmPerMille, '/1000');
   num('Cons Dp (brut, consigne de pression supposée)', settings.consDp, '');
   num('Préchauffage, taux de fonctionnement', settings.preheatDutyPct, '%');
+  num('TRMN (moyenne longue supposée, formule non établie)', settings.trmnC, '°C', 1);
+  if (settings.assistantAbsent) cards.push({ label: 'Assistant salon', value: 'Absent au dernier relevé (att=255)' });
+  else num('Assistant salon, atténuation brute supposée', settings.assistantAttenuation, '');
+  if (settings.softwareVersion) cards.push({ label: 'Version logicielle VMI', value: settings.softwareVersion });
   if (essential.length === 0 && details.length === 0) return null;
   return (
     <section aria-labelledby="reglages-title">
