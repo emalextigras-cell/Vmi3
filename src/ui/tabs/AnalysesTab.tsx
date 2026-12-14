@@ -26,7 +26,8 @@ function chartPoint(r: PreparedRow, field: Parameters<typeof usableValue>[1]): C
 export function AnalysesTab({
   period, setPeriod, periodRows, periodAnalysis, rapids, hourly, energy, weekly,
   selection, onSelectionChange, availableRange, drying, motor,
-  regulation, recentRows, analysisFloor, floorExcluded, onAnalysisFloorChange,
+  regulation, recentRows, analysisFloor, floorExcluded, factorySeasonExcluded,
+  onAnalysisFloorChange,
   forecast, forecastTried,
 }: {
   period: PeriodId; setPeriod: (p: PeriodId) => void;
@@ -50,6 +51,7 @@ export function AnalysesTab({
   recentRows?: PreparedRow[] | undefined;
   analysisFloor?: AnalysisFloor | undefined;
   floorExcluded?: number | undefined;
+  factorySeasonExcluded?: number | undefined;
   onAnalysisFloorChange?: ((floor: AnalysisFloor) => void) | undefined;
   forecast?: Forecast | null | undefined;
   forecastTried?: boolean | undefined;
@@ -179,8 +181,8 @@ export function AnalysesTab({
           </details>
           <TimeChart title="Humidité relative" unit="%" yMin={0} yMax={100} series={[
             { label: 'Salon', color: 'var(--series-1)', points: periodRows.rows.map((r) => chartPoint(r, 'salonHumidity')) },
-            { label: 'Entrée d’air supposée', color: 'var(--series-2)', points: periodRows.rows.map((r) => chartPoint(r, 'incomingHumidity')) },
-            { label: 'Sortie résistances supposée', color: 'var(--series-3)', points: periodRows.rows.map((r) => chartPoint(r, 'probeHumidity')) },
+            { label: 'Entrée d’air (P1 documentée)', color: 'var(--series-2)', points: periodRows.rows.map((r) => chartPoint(r, 'incomingHumidity')) },
+            { label: 'Sortie résistances (P0 documentée)', color: 'var(--series-3)', points: periodRows.rows.map((r) => chartPoint(r, 'probeHumidity')) },
           ]} />
           <TimeChart title="Humidité absolue calculée" unit="g/m³" series={[
             { label: 'Salon', color: 'var(--series-1)', points: periodRows.rows.map((r) => ({ t: r.record.t, v: r.psychro.haIn, excluded: r.psychro.haIn === null })) },
@@ -296,6 +298,7 @@ export function AnalysesTab({
             <RegulationSection regulation={regulation ?? null}
               recentRows={recentRows ?? periodRows.rows}
               analysisFloor={analysisFloor} floorExcluded={floorExcluded ?? 0}
+              factorySeasonExcluded={factorySeasonExcluded}
               onAnalysisFloorChange={onAnalysisFloorChange}
               forecast={forecast ?? null} forecastTried={forecastTried ?? false} />
           )}

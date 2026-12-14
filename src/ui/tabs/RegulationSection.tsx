@@ -7,6 +7,7 @@ import {
   type TrialThresholds,
 } from '../../domain/regulation';
 import { fmt } from '../common';
+import { modeLabel, seasonLabel, SOURCE_NOTE } from '../../domain/labels';
 
 const dayTime = (t: number): string => new Date(t).toLocaleString('fr-FR', {
   weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit',
@@ -22,13 +23,14 @@ const hourOnly = (t: number): string =>
  * change les modes à la main. Garde-fous heuristiques réglables.
  */
 export function RegulationSection({
-  regulation, recentRows, analysisFloor, floorExcluded, onAnalysisFloorChange,
-  forecast, forecastTried,
+  regulation, recentRows, analysisFloor, floorExcluded, factorySeasonExcluded,
+  onAnalysisFloorChange, forecast, forecastTried,
 }: {
   regulation: RegulationSummary | null;
   recentRows: PreparedRow[];
   analysisFloor: AnalysisFloor;
   floorExcluded: number;
+  factorySeasonExcluded?: number | undefined;
   onAnalysisFloorChange: (floor: AnalysisFloor) => void;
   forecast: Forecast | null;
   forecastTried: boolean;
@@ -71,6 +73,19 @@ export function RegulationSection({
           ? `${floorExcluded} relevé(s) antérieur(s) au ${new Date(`${analysisFloor.date}T00:00:00`).toLocaleDateString('fr-FR')} exclu(s) des analyses : journées mal datées par l’horloge de l’époque. Données conservées en local et dans les archives, jamais détruites ; décoche pour tout réinclure.`
           : 'Exclusion désactivée : tous les relevés, y compris mal datés, entrent dans les analyses.'}
       </p>
+      <div className="actions">
+        <label>
+          <input type="checkbox" checked={analysisFloor.excludeFactorySeason}
+            onChange={(e) => onAnalysisFloorChange(
+              { ...analysisFloor, excludeFactorySeason: e.target.checked })} />{' '}
+          Exclure les relevés Saison 0 (essais d’usine observés)
+        </label>
+      </div>
+      <p className="muted small">
+        {analysisFloor.excludeFactorySeason
+          ? `${factorySeasonExcluded ?? seasonComparison.factorySeasonCount} relevé(s) Saison 0 exclu(s) des analyses et de la comparaison : chez toi, uniquement des essais d’usine avant installation, reconstruits sur de vraies journées. Données conservées, décoche pour réinclure.`
+          : 'Exclusion Saison 0 désactivée : les relevés d’essais d’usine entrent dans les analyses.'}
+      </p>
 
       <h3>1. Programme proposé (prochaines 24 h)</h3>
       <p className="muted small">
@@ -98,7 +113,7 @@ export function RegulationSection({
             {programme.windows.map((window) => (
               <tr key={window.start}>
                 <td>{dayTime(window.start)} → {hourOnly(window.end)}</td>
-                <td><strong>Mode {window.mode}</strong></td>
+                <td><strong>{modeLabel(window.mode)}</strong></td>
                 <td>
                   {window.nominalAirflow === null
                     ? 'inconnu (mode jamais observé)'
@@ -162,7 +177,7 @@ export function RegulationSection({
             {regulation.modes.map((mode) => (
               <div key={mode.mode}>
                 <p>
-                  <strong>Mode {mode.mode}</strong> : {mode.count} relevé(s),{' '}
+                  <strong>{modeLabel(mode.mode)}</strong> : {mode.count} relevé(s),{' '}
                   {fmt(mode.share * 100, 0)} % du temps, débit moyen pondéré{' '}
                   {fmt(mode.weightedAirflow, 0)} m³/h.
                 </p>
@@ -208,9 +223,12 @@ export function RegulationSection({
         La VMI fournit le code Saison dans chaque relevé : comparer les
         modes sans la saison reviendrait à comparer octobre à décembre.
         Historique analysé depuis le plancher ci-dessus, conditions
-        affichées à côté de chaque mode.
+        affichées à côté de chaque mode. {SOURCE_NOTE}
         {seasonComparison.unknownSeasonCount > 0
           ? ` ${seasonComparison.unknownSeasonCount} relevé(s) sans code Saison exclu(s) de cette comparaison.`
+          : ''}
+        {seasonComparison.factorySeasonCount > 0
+          ? ` ${seasonComparison.factorySeasonCount} relevé(s) Saison 0 (essais d’usine) exclu(s) de cette comparaison.`
           : ''}
       </p>
       {seasonComparison.seasons.length === 0 ? (
@@ -218,7 +236,7 @@ export function RegulationSection({
       ) : seasonComparison.seasons.map((season) => (
         <div key={season.season}>
           <p>
-            <strong>Saison {season.season}</strong>
+            <strong>{seasonLabel(season.season)}</strong>
             {season.absentModes.length > 0
               ? ` — mode(s) ${season.absentModes.join(', ')} absent(s) de cette saison`
               : ''}
@@ -235,7 +253,7 @@ export function RegulationSection({
               <tbody>
                 {season.modes.map((m) => (
                   <tr key={m.mode}>
-                    <td>{m.mode}</td><td>{m.count}</td>
+                    <td>{modeLabel(m.mode)}</td><td>{m.count}</td>
                     <td>{fmt(m.medianAirflow, 0)} m³/h</td>
                     <td>{fmt(m.medianIncomingTemp, 1)} °C</td>
                     <td>{fmt(m.medianSalonRh, 0)} %</td>

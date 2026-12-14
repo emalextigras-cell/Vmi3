@@ -31,12 +31,19 @@ export interface AnalysisFloor {
   enabled: boolean;
   /** Jour civil local AAAA-MM-JJ : relevés antérieurs exclus des analyses. */
   date: string;
+  /** Exclure aussi les relevés Saison 0 : chez Alexis, uniquement des
+   * essais d'usine avant installation (106 relevés, air entrant chaud),
+   * reconstruits sur de vraies journées — ils faussent les analyses.
+   * Réversible, données conservées. */
+  excludeFactorySeason: boolean;
 }
 
 /** Défaut proposé : début de la période fiable constatée chez Alexis
  * (avant le 11/10/2026, journées mal datées par l'horloge de l'époque).
  * Visible et réversible dans Analyses, données jamais détruites. */
-export const DEFAULT_ANALYSIS_FLOOR: AnalysisFloor = { enabled: true, date: '2026-10-11' };
+export const DEFAULT_ANALYSIS_FLOOR: AnalysisFloor = {
+  enabled: true, date: '2026-10-11', excludeFactorySeason: true,
+};
 
 const FLOOR_KEY = 'vmi3-analysis-floor';
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
@@ -46,7 +53,12 @@ export function parseAnalysisFloor(raw: string | null): AnalysisFloor {
   try {
     const v = JSON.parse(raw) as Partial<AnalysisFloor>;
     if (typeof v.enabled === 'boolean' && typeof v.date === 'string' && DATE_RE.test(v.date)) {
-      return { enabled: v.enabled, date: v.date };
+      return {
+        enabled: v.enabled, date: v.date,
+        // Ancien réglage sans le champ : défaut activé.
+        excludeFactorySeason: typeof v.excludeFactorySeason === 'boolean'
+          ? v.excludeFactorySeason : true,
+      };
     }
   } catch { /* repli défaut */ }
   return { ...DEFAULT_ANALYSIS_FLOOR };
@@ -65,20 +77,33 @@ export function saveAnalysisFloor(floor: AnalysisFloor): void {
 
 export interface FlooredRecords {
   kept: VmiRecord[];
+  /** Exclus par le plancher de date. */
   excludedCount: number;
+  /** Exclus comme Saison 0 (essais d'usine observés chez Alexis). */
+  factorySeasonExcludedCount: number;
 }
 
-/** Exclut des analyses (pas du stockage) les relevés avant le plancher. */
+/** Exclut des analyses (pas du stockage) les relevés avant le plancher
+ * et, si demandé, les relevés Saison 0 d'essais d'usine. Les deux
+ * exclusions sont indépendantes et réversibles. */
 export function applyAnalysisFloor(
   records: readonly VmiRecord[], floor: AnalysisFloor,
 ): FlooredRecords {
-  if (!floor.enabled || !DATE_RE.test(floor.date)) {
-    return { kept: [...records], excludedCount: 0 };
+  let kept = [...records];
+  let excludedCount = 0;
+  let factorySeasonExcludedCount = 0;
+  if (floor.enabled && DATE_RE.test(floor.date)) {
+    const [y, m, d] = floor.date.split('-').map(Number);
+    const start = new Date(y!, m! - 1, d!).getTime();
+    kept = kept.filter((r) => r.t >= start);
+    excludedCount = records.length - kept.length;
   }
-  const [y, m, d] = floor.date.split('-').map(Number);
-  const start = new Date(y!, m! - 1, d!).getTime();
-  const kept = records.filter((r) => r.t >= start);
-  return { kept, excludedCount: records.length - kept.length };
+  if (floor.excludeFactorySeason) {
+    const before = kept.length;
+    kept = kept.filter((r) => r.seasonCode !== 0);
+    factorySeasonExcludedCount = before - kept.length;
+  }
+  return { kept, excludedCount, factorySeasonExcludedCount };
 }
 
 // --- Résumé Régulation -----------------------------------------------------
@@ -567,13 +592,17 @@ export interface SeasonComparison {
   seasons: SeasonModeComparison[];
   /** Relevés sans code Saison : exclus de cette comparaison, comptés. */
   unknownSeasonCount: number;
+  /** Relevés Saison 0 (essais d'usine chez Alexis) : exclus, comptés. */
+  factorySeasonCount: number;
 }
 
 export function summarizeBySeasonMode(rows: PreparedRow[]): SeasonComparison {
   const bySeason = new Map<number, PreparedRow[]>();
   let unknownSeasonCount = 0;
+  let factorySeasonCount = 0;
   for (const row of rows) {
     if (row.record.seasonCode === null) { unknownSeasonCount++; continue; }
+    if (row.record.seasonCode === 0) { factorySeasonCount++; continue; }
     const group = bySeason.get(row.record.seasonCode) ?? [];
     group.push(row);
     bySeason.set(row.record.seasonCode, group);
@@ -615,5 +644,5 @@ export function summarizeBySeasonMode(rows: PreparedRow[]): SeasonComparison {
           : `Non comparable en l’état : ${reasons.join(' ; ')}. Les chiffres décrivent chaque mode dans ses conditions, ils ne disent pas quel mode assèche mieux.`,
       };
     });
-  return { seasons, unknownSeasonCount };
+  return { seasons, unknownSeasonCount, factorySeasonCount };
 }
