@@ -153,6 +153,95 @@ describe('relevés', () => {
     // Quand l'heure réelle rattrape l'horodatage, il devient visible.
     expect(isEligible(rebuiltFuture, new Date(2026, 11, 14, 13, 0).getTime())).toBe(true);
   });
+  it('ancrage par mode : ancre aberrante unique la plus récente neutralisée', () => {
+    const now = new Date(2026, 11, 14, 11, 32).getTime();
+    const refs = [
+      record({ t: new Date(2026, 11, 11, 18).getTime(), rawDate: '11/12/2026 18:00:00', durationDays: 217 }),
+      record({ t: new Date(2026, 11, 12, 18).getTime(), rawDate: '12/12/2026 18:00:00', durationDays: 218 }),
+      record({ t: new Date(2026, 11, 13, 18).getTime(), rawDate: '13/12/2026 18:00:00', durationDays: 219 }),
+      // Aberrante et la plus récente : l'ancien ancrage l'aurait suivie.
+      record({ t: new Date(2026, 11, 13, 19).getTime(), rawDate: '13/12/2026 19:00:00', durationDays: 250 }),
+    ];
+    const today = record({
+      t: new Date(2018, 5, 12, 8, 22).getTime(), rawDate: '12/06/2018 08:22:00', durationDays: 220,
+    });
+    const rebuilt = reconstructClock([today, ...refs], now).find((r) => r.reconstructed);
+    expect(rebuilt).toBeDefined();
+    const date = new Date(rebuilt!.t);
+    expect([date.getFullYear(), date.getMonth(), date.getDate()]).toEqual([2026, 11, 14]);
+  });
+  it('concordance faible : pas de reconstruction sauvage', () => {
+    const now = new Date(2026, 11, 14, 11, 32).getTime();
+    // Deux décalages d'époque à égalité, aucun mode majoritaire.
+    const refs = [
+      record({ t: new Date(2026, 11, 11, 18).getTime(), rawDate: '11/12/2026 18:00:00', durationDays: 217 }),
+      record({ t: new Date(2026, 11, 12, 18).getTime(), rawDate: '12/12/2026 18:00:00', durationDays: 218 }),
+      record({ t: new Date(2026, 11, 11, 19).getTime(), rawDate: '11/12/2026 19:00:00', durationDays: 207 }),
+      record({ t: new Date(2026, 11, 12, 19).getTime(), rawDate: '12/12/2026 19:00:00', durationDays: 208 }),
+    ];
+    const bad = record({
+      t: new Date(2018, 5, 12, 12).getTime(), rawDate: '12/06/2018 12:00:00', durationDays: 220,
+    });
+    const result = reconstructClock([bad, ...refs], now);
+    expect(result.find((r) => r.rawDate.includes('2018'))!.reconstructed).toBe(false);
+    // Conservée et comptée, jamais perdue ni masquée en silence.
+    expect(falseClockExcluded(result, now).count).toBe(1);
+  });
+  it('remise à zéro du compteur : seuls les nouveaux repères ancrent', () => {
+    const now = new Date(2026, 11, 20, 12).getTime();
+    const refs = [
+      record({ t: new Date(2026, 11, 10, 18).getTime(), rawDate: '10/12/2026 18:00:00', durationDays: 194 }),
+      record({ t: new Date(2026, 11, 11, 18).getTime(), rawDate: '11/12/2026 18:00:00', durationDays: 195 }),
+      record({ t: new Date(2026, 11, 12, 18).getTime(), rawDate: '12/12/2026 18:00:00', durationDays: 196 }),
+      // Nouveau régime après remise à zéro, deux journées concordantes.
+      record({ t: new Date(2026, 11, 18, 18).getTime(), rawDate: '18/12/2026 18:00:00', durationDays: 3 }),
+      record({ t: new Date(2026, 11, 19, 18).getTime(), rawDate: '19/12/2026 18:00:00', durationDays: 4 }),
+    ];
+    const bad = record({
+      t: new Date(2018, 5, 12, 12).getTime(), rawDate: '12/06/2018 12:00:00', durationDays: 3,
+    });
+    const rebuilt = reconstructClock([bad, ...refs], now).find((r) => r.reconstructed);
+    expect(rebuilt).toBeDefined();
+    const date = new Date(rebuilt!.t);
+    expect([date.getFullYear(), date.getMonth(), date.getDate()]).toEqual([2026, 11, 18]);
+  });
+  it('remise à zéro non confirmée : ancien décalage non réutilisé pour le nouveau compteur', () => {
+    const now = new Date(2026, 11, 20, 12).getTime();
+    const refs = [
+      record({ t: new Date(2026, 11, 10, 18).getTime(), rawDate: '10/12/2026 18:00:00', durationDays: 194 }),
+      record({ t: new Date(2026, 11, 11, 18).getTime(), rawDate: '11/12/2026 18:00:00', durationDays: 195 }),
+      record({ t: new Date(2026, 11, 12, 18).getTime(), rawDate: '12/12/2026 18:00:00', durationDays: 196 }),
+      // Une seule journée du nouveau régime : pas encore un ancrage fiable.
+      record({ t: new Date(2026, 11, 18, 18).getTime(), rawDate: '18/12/2026 18:00:00', durationDays: 3 }),
+    ];
+    const bad = record({
+      t: new Date(2018, 5, 12, 12).getTime(), rawDate: '12/06/2018 12:00:00', durationDays: 3,
+    });
+    const result = reconstructClock([bad, ...refs], now);
+    expect(result.find((r) => r.rawDate.includes('2018'))!.reconstructed).toBe(false);
+    expect(falseClockExcluded(result, now).count).toBe(1);
+  });
+  it('épisodes de dates fausses : décalage propre à chaque épisode', () => {
+    const now = new Date(2026, 11, 14, 11, 32).getTime();
+    const refs = [
+      record({ t: new Date(2026, 11, 12, 18).getTime(), rawDate: '12/12/2026 18:00:00', durationDays: 218 }),
+      record({ t: new Date(2026, 11, 13, 18).getTime(), rawDate: '13/12/2026 18:00:00', durationDays: 219 }),
+    ];
+    // Épisode 1 : horloge fausse « normale ». Épisode 2, séparé de plus
+    // de 3 jours bruts : l'horloge fausse a en plus sauté de 10 jours,
+    // son décalage propre doit le compenser.
+    const ep1 = record({
+      t: new Date(2018, 5, 10, 12).getTime(), rawDate: '10/06/2018 12:00:00', durationDays: 218,
+    });
+    const ep2 = record({
+      t: new Date(2018, 5, 22, 12).getTime(), rawDate: '22/06/2018 12:00:00', durationDays: 220,
+    });
+    const result = reconstructClock([ep1, ep2, ...refs], now);
+    const rebuilt1 = result.find((r) => r.rawDate.startsWith('10/06'))!;
+    const rebuilt2 = result.find((r) => r.rawDate.startsWith('22/06'))!;
+    expect(new Date(rebuilt1.t).getDate()).toBe(12);
+    expect(new Date(rebuilt2.t).getDate()).toBe(14);
+  });
   it('doublons contradictoires exclus, identiques fusionnés', () => {
     const a = record({});
     const b = record({ salonTemp: null });
