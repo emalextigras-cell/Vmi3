@@ -114,10 +114,44 @@ describe('relevés', () => {
       t: new Date(2018, 5, 10, 8).getTime(), rawDate: '10/06/2018 08:00:00', durationDays: 280,
     });
     const result = reconstructClock([older, excluded, anchor], now);
-    expect(falseClockExcluded(result)).toEqual({
+    expect(falseClockExcluded(result, now)).toEqual({
       count: 2, lastRawDate: '12/06/2018 11:55:06',
+      futureCount: 0, futureAdvanceMinutes: null,
     });
-    expect(falseClockExcluded([anchor])).toEqual({ count: 0, lastRawDate: null });
+    expect(falseClockExcluded([anchor], now)).toEqual({
+      count: 0, lastRawDate: null, futureCount: 0, futureAdvanceMinutes: null,
+    });
+  });
+  it('heure reconstruite future non affichée comme présente (cas Alexis 14/12 12:59)', () => {
+    // 11:32 réel, dernier relevé brut 12/06/2018 12:59 compteur 220 :
+    // jour replacé au 14/12, mais l'heure brute est en avance de ~1 h 30.
+    const now = new Date(2026, 11, 14, 11, 32).getTime();
+    const anchor = record({
+      t: new Date(2026, 11, 13, 18, 13).getTime(),
+      rawDate: '13/12/2026 18:13:00', durationDays: 219,
+    });
+    const future = record({
+      t: new Date(2018, 5, 12, 12, 59, 41).getTime(),
+      rawDate: '12/06/2018 12:59:41', durationDays: 220,
+    });
+    const morning = record({
+      t: new Date(2018, 5, 12, 8, 22, 6).getTime(),
+      rawDate: '12/06/2018 08:22:06', durationDays: 220,
+    });
+    const result = reconstructClock([future, morning, anchor], now);
+    const rebuiltFuture = result.find((r) => r.rawDate.includes('12:59'))!;
+    expect(rebuiltFuture.reconstructed).toBe(true);
+    expect(new Date(rebuiltFuture.t).getDate()).toBe(14);
+    // Pas de mesure future affichée, mais comptée avec avance minimale.
+    expect(isEligible(rebuiltFuture, now)).toBe(false);
+    expect(falseClockExcluded(result, now)).toEqual({
+      count: 0, lastRawDate: null, futureCount: 1, futureAdvanceMinutes: 88,
+    });
+    // Le relevé du matin reste visible, l'ancre plausible inchangée.
+    expect(isEligible(result.find((r) => r.rawDate.includes('08:22'))!, now)).toBe(true);
+    expect(result.find((r) => r.rawDate.startsWith('13/12'))!.t).toBe(anchor.t);
+    // Quand l'heure réelle rattrape l'horodatage, il devient visible.
+    expect(isEligible(rebuiltFuture, new Date(2026, 11, 14, 13, 0).getTime())).toBe(true);
   });
   it('doublons contradictoires exclus, identiques fusionnés', () => {
     const a = record({});

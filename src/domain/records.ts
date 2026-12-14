@@ -278,18 +278,49 @@ export interface FalseClockExcluded {
   count: number;
   /** Date brute du relevé exclu le plus récent, telle que reçue. */
   lastRawDate: string | null;
+  /** Relevés datés dans le futur au-delà de la tolérance, exclus des écrans. */
+  futureCount: number;
+  /**
+   * Avance minimale de l'horloge qui les a datés, en minutes : le relevé
+   * futur le plus récent a été produit au plus tard maintenant, donc son
+   * horodatage dépasse l'heure réelle d'au moins cet écart. Borne basse
+   * vérifiable, pas une estimation du décalage complet.
+   */
+  futureAdvanceMinutes: number | null;
 }
 
 /**
  * Relevés exclus des écrans parce que leur date d'horloge fausse (< 2020)
- * n'a pas pu être reconstruite. Comptés pour que le masquage ne soit
- * jamais silencieux : les lignes restent conservées en local.
+ * n'a pas pu être reconstruite, ou parce qu'ils sont datés dans le futur.
+ * Comptés pour que le masquage ne soit jamais silencieux : les lignes
+ * restent conservées en local.
+ *
+ * Cas du 14/12/2026 : la reconstruction replace le jour via le compteur
+ * mais conserve l'heure brute de l'horloge fausse, décalée d'environ
+ * 1 h 30 (relevé « 12:59 » reçu à 11:25). Afficher cette heure future
+ * comme une mesure présente serait faux ; corriger par un décalage
+ * estimé depuis l'excès serait instable (l'excès fond avec le temps,
+ * les horodatages bougeraient à chaque ouverture). Le choix honnête :
+ * exclure temporairement les relevés futurs, les compter et dire
+ * l'avance minimale constatée ; ils deviennent visibles quand l'heure
+ * réelle rattrape leur horodatage, leur heure restant approximative.
  */
-export function falseClockExcluded(records: readonly VmiRecord[]): FalseClockExcluded {
+export function falseClockExcluded(
+  records: readonly VmiRecord[], now = Date.now(),
+): FalseClockExcluded {
   const excluded = records.filter((r) => r.t < PLAUSIBLE_MIN);
-  if (excluded.length === 0) return { count: 0, lastRawDate: null };
-  const last = excluded.reduce((a, b) => (b.t > a.t ? b : a));
-  return { count: excluded.length, lastRawDate: last.rawDate };
+  const future = records.filter((r) => r.t > now + FUTURE_TOLERANCE_MS);
+  const last = excluded.length
+    ? excluded.reduce((a, b) => (b.t > a.t ? b : a)) : null;
+  const newestFuture = future.length
+    ? future.reduce((a, b) => (b.t > a.t ? b : a)) : null;
+  return {
+    count: excluded.length,
+    lastRawDate: last?.rawDate ?? null,
+    futureCount: future.length,
+    futureAdvanceMinutes: newestFuture
+      ? Math.round((newestFuture.t - now) / 60_000) : null,
+  };
 }
 
 /** Éligible aux analyses : date plausible, pas dans le futur lointain. */
@@ -324,8 +355,17 @@ export function isValidRecord(value: unknown): value is VmiRecord {
   return true;
 }
 
+/**
+ * Tolérance d'avance d'horloge pour l'éligibilité : un relevé daté plus
+ * de 15 minutes dans le futur n'est pas affiché comme mesure présente
+ * (voir falseClockExcluded pour le comptage visible). L'ancienne borne
+ * de +2 jours laissait passer l'heure reconstruite décalée de ~1 h 30
+ * constatée le 14/12/2026.
+ */
+export const FUTURE_TOLERANCE_MS = 15 * 60_000;
+
 export function isEligible(record: VmiRecord, now = Date.now()): boolean {
-  return record.t >= PLAUSIBLE_MIN && record.t <= now + 2 * 86_400_000;
+  return record.t >= PLAUSIBLE_MIN && record.t <= now + FUTURE_TOLERANCE_MS;
 }
 
 /**
