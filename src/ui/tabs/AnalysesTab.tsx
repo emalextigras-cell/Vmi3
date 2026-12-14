@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import type {
-  DryingHours, EnergyEstimate, HourlyProfile, ModeSummary, PeriodAnalysis,
+  DryingHours, EnergyEstimate, HourlyProfile, PeriodAnalysis,
   RapidChange, WeeklyDiagnostic,
 } from '../../domain/analysis';
 import {
@@ -24,7 +24,7 @@ function chartPoint(r: PreparedRow, field: Parameters<typeof usableValue>[1]): C
 }
 
 export function AnalysesTab({
-  period, setPeriod, periodRows, periodAnalysis, rapids, hourly, modes, energy, weekly,
+  period, setPeriod, periodRows, periodAnalysis, rapids, hourly, energy, weekly,
   selection, onSelectionChange, availableRange, drying, motor,
   regulation, recentRows, analysisFloor, floorExcluded, onAnalysisFloorChange,
   forecast, forecastTried,
@@ -32,7 +32,7 @@ export function AnalysesTab({
   period: PeriodId; setPeriod: (p: PeriodId) => void;
   periodRows: { rows: PreparedRow[]; quality: QualityReport };
   periodAnalysis: PeriodAnalysis; rapids: RapidChange[]; hourly: HourlyProfile[];
-  modes: ModeSummary[]; energy: EnergyEstimate; weekly: WeeklyDiagnostic;
+  energy: EnergyEstimate; weekly: WeeklyDiagnostic;
   /**
    * Période complète (preset ou personnalisée), à fournir **avec**
    * `onSelectionChange` : App filtre alors via `selectPeriodRecords`.
@@ -299,30 +299,6 @@ export function AnalysesTab({
               onAnalysisFloorChange={onAnalysisFloorChange}
               forecast={forecast ?? null} forecastTried={forecastTried ?? false} />
           )}
-
-          <h3>Fonctionnement par mode brut</h3>
-          <p className="muted small">
-            Le mode est un code brut, pas la vitesse manuelle. Comparaison
-            observationnelle : météo et occupation non neutralisées.
-          </p>
-          <div className="table-wrap">
-            <table>
-              <thead>
-                <tr><th>Mode brut</th><th>Relevés</th><th>Débit méd.</th><th>HR salon</th><th>ΔHA méd.</th><th>Part asséchante</th></tr>
-              </thead>
-              <tbody>
-                {modes.map((m) => (
-                  <tr key={m.mode}>
-                    <td>{m.mode}</td><td>{m.count}</td>
-                    <td>{fmt(m.medianAirflow, 0)} m³/h</td>
-                    <td>{fmt(m.medianSalonRh, 0)} %</td>
-                    <td>{fmt(m.medianDeltaHa, 2)}</td>
-                    <td>{m.dryingShare === null ? '—' : `${Math.round(m.dryingShare * 100)} %`}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
 
           <h3>Énergie ventilateur estimée</h3>
           <p>

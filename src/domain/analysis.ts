@@ -255,6 +255,7 @@ export interface ModeSummary {
   medianAirflow: number | null;
   medianRpm: number | null;
   medianSalonRh: number | null;
+  medianIncomingTemp: number | null;
   medianDeltaHa: number | null;
   dryingShare: number | null;
 }
@@ -280,6 +281,7 @@ export function summarizeByMode(rows: PreparedRow[]): ModeSummary[] {
       medianAirflow: medianOfNullable(group.map((r) => r.record.airflow)),
       medianRpm: medianOfNullable(group.map((r) => r.record.rpm)),
       medianSalonRh: medianOfNullable(group.map((r) => usableValue(r, 'salonHumidity'))),
+      medianIncomingTemp: medianOfNullable(group.map((r) => usableValue(r, 'incomingTemp'))),
       medianDeltaHa: median(deltas),
       dryingShare: deltas.length
         ? deltas.filter((v) => v > DELTA_HA_THRESHOLD).length / deltas.length : null,

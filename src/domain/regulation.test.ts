@@ -2,9 +2,9 @@ import { describe, expect, it } from 'vitest';
 import type { VmiRecord } from './records';
 import { prepareRows } from './quality';
 import {
-  applyAnalysisFloor, dailyProgramme, detectModeWindows,
-  mergeProposedWindows, parseAnalysisFloor, parseOpenMeteo,
-  parseProposedWindows, parseThresholds, regulationSummary,
+  applyAnalysisFloor, dailyProgramme, nominalAirflow,
+  parseAnalysisFloor, parseOpenMeteo, parseThresholds,
+  regulationSummary, summarizeBySeasonMode,
   DEFAULT_THRESHOLDS, type Forecast,
 } from './regulation';
 
@@ -133,91 +133,96 @@ describe('programme journalier modes 1/2/3 et garde-fous', () => {
   });
 });
 
-describe('fenêtres mode 2/3 détectées automatiquement', () => {
-  it('détecte début, fin, durée et conditions avant/pendant/après sans marquage', () => {
-    const records = [
-      record({ t: base - 2 * H, mode: 1, salonHumidity: 55 }),
-      record({ t: base - H, mode: 1, salonHumidity: 55 }),
-      record({ t: base, mode: 2, airflow: 151, salonHumidity: 52 }),
-      record({ t: base + H, mode: 2, airflow: 151, salonHumidity: 50 }),
-      record({ t: base + 2 * H, mode: 2, airflow: 151, salonHumidity: 48 }),
-      record({ t: base + 3 * H, mode: 1, salonHumidity: 47 }),
-      record({ t: base + 4 * H, mode: 1, salonHumidity: 46 }),
-    ];
-    const windows = detectModeWindows(prepareRows(records).rows);
-    expect(windows).toHaveLength(1);
-    const w = windows[0]!;
-    expect(w.mode).toBe(2);
-    expect(w.start).toBe(base);
-    expect(w.end).toBe(base + 2 * H);
-    expect(w.durationMs).toBe(2 * H);
-    expect(w.readings).toBe(3);
-    expect(w.ongoing).toBe(false);
-    expect(w.before.salonRh).toBe(55);
-    expect(w.during.salonRh).toBe(50);
-    expect(w.after.salonRh).toBe(46.5);
-    expect(w.proposed).toBe(false);
+describe('programme : fenêtres d’essai réelles et débit nominal', () => {
+  const rows = prepareRows(
+    Array.from({ length: 8 }, (_, i) => record({ t: base - (7 - i) * H }))).rows;
+
+  it('table mode + palier établie, mode 3 inconnu jamais extrapolé', () => {
+    expect(nominalAirflow(1)).toBe(121);
+    expect(nominalAirflow(2)).toBe(151);
+    expect(nominalAirflow(1, 2)).toBe(74);
+    expect(nominalAirflow(2, 1)).toBe(84);
+    expect(nominalAirflow(3)).toBeNull();
   });
 
-  it('sépare les fenêtres par trou > 3 h ou changement de mode, plus récentes d’abord', () => {
-    const records = [
-      record({ t: base, mode: 2, airflow: 151 }),
-      record({ t: base + 5 * H, mode: 2, airflow: 151 }),
-      record({ t: base + 6 * H, mode: 3, airflow: 193 }),
-      record({ t: base + 7 * H, mode: 1 }),
-    ];
-    const windows = detectModeWindows(prepareRows(records).rows);
-    expect(windows.map((w) => w.mode)).toEqual([3, 2, 2]);
-    expect(windows[2]!.readings).toBe(1);
-    expect(windows[2]!.durationMs).toBe(0);
+  it('montée bornée à 4 h dans le programme même, puis mode 1', () => {
+    // Air doux assez sec : ΔHA ~ +2, mode 2 favorable sur 24 h.
+    const programme = dailyProgramme(rows, forecast(8, 80), DEFAULT_THRESHOLDS, base);
+    expect(programme.windows[0]!.mode).toBe(2);
+    expect(programme.windows[0]!.end - programme.windows[0]!.start).toBe(4 * H);
+    expect(programme.windows[0]!.nominalAirflow).toBe(151);
+    expect(programme.windows[0]!.renewalPerHour).toBeCloseTo(151 / 337, 3);
+    expect(programme.windows[1]!.mode).toBe(1);
+    expect(programme.windows[1]!.start).toBe(base + 4 * H);
+    expect(programme.windows[1]!.nominalAirflow).toBe(121);
+    expect(programme.windows[1]!.reason).toContain('retour au mode habituel');
+    const span = programme.windows.reduce((sum, w) => sum + (w.end - w.start), 0);
+    expect(span).toBe(24 * H);
   });
 
-  it('fenêtre encore ouverte au dernier relevé : ongoing, après vide', () => {
+  it('mode 3 proposé : débit nominal inconnu, étiqueté tel quel', () => {
+    const programme = dailyProgramme(rows, forecast(12, 20), DEFAULT_THRESHOLDS, base);
+    const mode3 = programme.windows.find((w) => w.mode === 3);
+    expect(mode3).toBeDefined();
+    expect(mode3!.nominalAirflow).toBeNull();
+    expect(mode3!.renewalPerHour).toBeNull();
+    expect(mode3!.end - mode3!.start).toBeLessThanOrEqual(4 * H);
+  });
+});
+
+describe('comparaison par saison, puis par mode', () => {
+  it('sépare les saisons, dit les modes absents, refuse la fausse conclusion', () => {
     const records = [
-      record({ t: base, mode: 1 }),
-      record({ t: base + H, mode: 3, airflow: 193 }),
+      // Saison 1 : mode 1 seul, hiver froid.
+      ...Array.from({ length: 30 }, (_, i) =>
+        record({ t: base + i * H, seasonCode: 1, mode: 1, incomingTemp: 6, salonHumidity: 48 })),
+      // Saison 2 : mode 2 seul, intersaison douce et humide.
+      ...Array.from({ length: 30 }, (_, i) =>
+        record({
+          t: base + (100 + i) * H, seasonCode: 2, mode: 2, airflow: 151,
+          incomingTemp: 13, salonHumidity: 65,
+        })),
+      record({ t: base + 200 * H, seasonCode: null }),
     ];
-    const windows = detectModeWindows(prepareRows(records).rows);
-    expect(windows[0]!.ongoing).toBe(true);
-    expect(windows[0]!.after.readings).toBe(0);
-    expect(windows[0]!.after.salonRh).toBeNull();
+    const comparison = summarizeBySeasonMode(prepareRows(records).rows);
+    expect(comparison.unknownSeasonCount).toBe(1);
+    expect(comparison.seasons.map((s) => s.season)).toEqual([1, 2]);
+    expect(comparison.seasons[0]!.modes.map((m) => m.mode)).toEqual([1]);
+    expect(comparison.seasons[0]!.absentModes).toEqual([2, 3]);
+    expect(comparison.seasons[0]!.comparable).toBe(false);
+    expect(comparison.seasons[0]!.comparabilityNote).toContain('Non comparable');
+    expect(comparison.seasons[1]!.modes[0]!.medianIncomingTemp).toBe(13);
+    expect(comparison.seasons[1]!.modes[0]!.medianSalonRh).toBe(65);
   });
 
-  it('étiquette seulement une fenêtre proposée avant son début', () => {
+  it('conditions proches et effectifs suffisants : comparable, descriptif', () => {
     const records = [
-      record({ t: base, mode: 2, airflow: 151 }),
-      record({ t: base + H, mode: 2, airflow: 151 }),
-      record({ t: base + 2 * H, mode: 1 }),
+      ...Array.from({ length: 30 }, (_, i) =>
+        record({ t: base + i * H, seasonCode: 1, mode: 1, incomingTemp: 8, salonHumidity: 50 })),
+      ...Array.from({ length: 30 }, (_, i) =>
+        record({
+          t: base + (100 + i) * H, seasonCode: 1, mode: 2, airflow: 151,
+          incomingTemp: 9, salonHumidity: 52,
+        })),
     ];
-    const rows = prepareRows(records).rows;
-    const proposedBefore = [{
-      start: base, end: base + 4 * H, mode: 2 as const, recordedAt: base - H,
-    }];
-    expect(detectModeWindows(rows, proposedBefore)[0]!.proposed).toBe(true);
-    const proposedAfter = [{ ...proposedBefore[0]!, recordedAt: base + H }];
-    expect(detectModeWindows(rows, proposedAfter)[0]!.proposed).toBe(false);
-    const otherMode = [{ ...proposedBefore[0]!, mode: 3 as const }];
-    expect(detectModeWindows(rows, otherMode)[0]!.proposed).toBe(false);
+    const comparison = summarizeBySeasonMode(prepareRows(records).rows);
+    expect(comparison.seasons).toHaveLength(1);
+    expect(comparison.seasons[0]!.comparable).toBe(true);
+    expect(comparison.seasons[0]!.absentModes).toEqual([3]);
   });
 
-  it('historise les propositions du programme, fusionne et purge', () => {
-    const programme = dailyProgramme(
-      prepareRows(Array.from({ length: 8 }, (_, i) =>
-        record({ t: base - (7 - i) * H }))).rows,
-      forecast(12, 40), DEFAULT_THRESHOLDS, base);
-    const merged = mergeProposedWindows([], programme.windows, base);
-    expect(merged.length).toBeGreaterThan(0);
-    expect(merged.every((w) => w.mode === 2 || w.mode === 3)).toBe(true);
-    // Même programme reproposé plus tard : pas de doublon, première date gardée.
-    const again = mergeProposedWindows(merged, programme.windows, base + H);
-    expect(again).toEqual(merged);
-    // Proposition trop ancienne purgée.
-    const stale = mergeProposedWindows(
-      [{ start: base - 100 * 24 * H, end: base - 99 * 24 * H, mode: 2, recordedAt: base - 100 * 24 * H }],
-      [], base);
-    expect(stale).toEqual([]);
-    expect(parseProposedWindows(JSON.stringify(merged))).toEqual(merged);
-    expect(parseProposedWindows('pas du json')).toEqual([]);
-    expect(parseProposedWindows(JSON.stringify([{ start: 1 }]))).toEqual([]);
+  it('conditions trop différentes dans une saison : non comparable dit', () => {
+    const records = [
+      ...Array.from({ length: 30 }, (_, i) =>
+        record({ t: base + i * H, seasonCode: 1, mode: 1, incomingTemp: 4, salonHumidity: 45 })),
+      ...Array.from({ length: 30 }, (_, i) =>
+        record({
+          t: base + (100 + i) * H, seasonCode: 1, mode: 2, airflow: 151,
+          incomingTemp: 14, salonHumidity: 68,
+        })),
+    ];
+    const comparison = summarizeBySeasonMode(prepareRows(records).rows);
+    expect(comparison.seasons[0]!.comparable).toBe(false);
+    expect(comparison.seasons[0]!.comparabilityNote).toContain('trop différentes');
   });
 });
