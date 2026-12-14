@@ -1,7 +1,8 @@
 import type { VmiBleSession } from '../../ble/session';
 import type { HistorySnapshot } from '../../ble/types';
 import {
-  historyRetentionLevel, historyToCsv, HISTORY_MAX_ROWS, HISTORY_WARN_ROWS,
+  abandonedPartialCount, activePartialCount, historyRetentionLevel,
+  historyToCsv, HISTORY_MAX_ROWS, HISTORY_WARN_ROWS,
 } from '../../domain/history';
 import type { DailyMedian } from '../../domain/analysis';
 import type { FalseClockExcluded } from '../../domain/records';
@@ -84,6 +85,20 @@ export function HistoriqueTab({
           {historyRetentionLevel(storedRows.length) === 'full'
             ? 'Plafond de conservation atteint : exporte l’historique maintenant, puis efface-le manuellement dans Données.'
             : 'Historique presque plein : pense à exporter une sauvegarde.'}
+        </p>
+      )}
+      {(activePartialCount(history.store) > 0
+        || abandonedPartialCount(history.store) > 0) && (
+        <p className="muted small">
+          Lignes partielles : {activePartialCount(history.store)} récupérable(s)
+          {abandonedPartialCount(history.store) > 0
+            && `, ${abandonedPartialCount(history.store)} abandonnée(s)`}.
+          Une partielle vient d’un transfert interrompu ou lacunaire ; le
+          téléchargement suivant traverse tout le tampon pour récupérer les
+          lignes manquantes. Si une traversée complète propre ne la reçoit
+          plus, elle n’est plus dans le tampon VMI : elle est marquée
+          abandonnée, conservée en local et dans l’export, mais elle ne
+          force plus une traversée complète à chaque transfert.
         </p>
       )}
       {history.storageState === 'loading' && (

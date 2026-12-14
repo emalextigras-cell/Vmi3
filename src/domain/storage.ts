@@ -335,6 +335,8 @@ export async function saveBleHistoryRows(
       for (const { row, current } of existing) {
         if (!current) { store.put(row); added++; }
         else if (current.partial && !row.partial) store.put(row);
+        else if (current.partial && row.partial
+          && Boolean(current.abandoned) !== Boolean(row.abandoned)) store.put(row);
       }
       if (header !== null) {
         const meta: HistoryMeta = { header, updatedAt: Date.now() };

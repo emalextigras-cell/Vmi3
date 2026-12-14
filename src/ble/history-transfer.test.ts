@@ -185,6 +185,45 @@ describe('transfert historique : lignes manquées après coupure (audit point 1)
     expect(transfer.snapshot().receivedRows).toBe(flood.length);
   });
 
+  it('partielle absente d’une traversée propre : abandonnée, conservée, arrêt rapide réarmé ensuite', async () => {
+    // Cas réel 14/12/2026 : 24 partielles après une traversée 0 incident
+    // (800 certifiées) — plus dans le tampon, jamais certifiables.
+    const seed = [
+      ...DATES_10.slice(0, 3).map(([date, counter]) => seedRow(date, counter, false)),
+      seedRow('01/11/2025 10:00:00', 10, true),
+    ];
+    const { transfer, logs } = makeTransfer(seed, {
+      announced: 824, rows: rows10.slice(0, 3),
+    });
+    await transfer.download();
+    let snap = transfer.snapshot();
+    expect(snap.receivedRows).toBe(3);
+    expect(snap.store.rows).toHaveLength(4); // abandonnée conservée
+    const old = snap.store.rows.find((r) => r.date.startsWith('01/11'));
+    expect(old?.partial).toBe(true);
+    expect(old?.abandoned).toBe(true);
+    expect(snap.message).toContain('1 partielle(s) abandonnée(s)');
+    expect(logs.some((l) => l.includes('arrêt anticipé réarmé'))).toBe(true);
+
+    // Transfert suivant : seule l'abandonnée subsiste, arrêt rapide armé.
+    await transfer.download();
+    snap = transfer.snapshot();
+    expect(snap.receivedRows).toBe(3); // 3 certifiées consécutives, arrêt
+    expect(logs.some((l) => l.includes('arrêt à la date déjà connue'))).toBe(true);
+  });
+
+  it('annulation : aucune partielle abandonnée (absence non prouvée)', async () => {
+    const seed = [seedRow('01/11/2025 10:00:00', 10, true)];
+    const { transfer } = makeTransfer(seed, { announced: 10, rows: rows10.slice(0, 2) });
+    const downloading = transfer.download();
+    await new Promise((r) => { setTimeout(r, 20); });
+    transfer.cancel();
+    await downloading;
+    const old = transfer.snapshot().store.rows.find((r) => r.date.startsWith('01/11'));
+    expect(old?.partial).toBe(true);
+    expect(old?.abandoned).toBeUndefined();
+  });
+
   it('annulation : les lignes reçues restent partielles (pas de certification abusive)', async () => {
     const { transfer } = makeTransfer([], { announced: 10, rows: rows10.slice(0, 2) });
     const downloading = transfer.download();

@@ -8,6 +8,7 @@
 import { commandFrame, type VmiNotification } from '../protocol/vmi';
 import { HISTORY_REGISTERS, HistoryAssembler } from '../protocol/history';
 import {
+  abandonAbsentPartials, abandonedPartialCount, activePartialCount,
   baselineKeys, defaultLegacyStorage, historyRetentionLevel, mergeHistoryRows,
   parseHistoryRow, readLegacyHistory, removeLegacyHistory, writeLegacyHistory,
   HISTORY_MAX_ROWS, HISTORY_WARN_ROWS,
@@ -382,15 +383,22 @@ export class HistoryTransfer {
     // 816 le 14/12/2026, dont des dates 2018 d'horloge fausse) arrête
     // le transfert avant d'avoir retraversé les partielles récentes,
     // et les lignes manquantes ne sont jamais récupérées.
-    const partialCount = this.baseline.size - this.baselineCertified.size;
+    // Seules les partielles encore récupérables désarment l'arrêt :
+    // les abandonnées (prouvées absentes du tampon, conservées en
+    // local) ne se certifieront jamais, les attendre retraverserait
+    // tout le tampon à chaque transfert (cas réel 14/12/2026, 24
+    // partielles après une traversée propre).
+    const partialCount = activePartialCount(this.store);
+    const abandonedCount = abandonedPartialCount(this.store);
     this.earlyStopArmed = !this.fullDownload && partialCount === 0;
     if (this.fullDownload) {
       this.deps.log('history', 'tout retélécharger : aucun arrêt anticipé, relecture complète du tampon VMI');
     } else if (this.baseline.size > 0) {
       this.deps.log('history', `${this.baseline.size} ligne(s) déjà connue(s) localement`
-        + ` (${this.baselineCertified.size} certifiée(s), ${partialCount} partielle(s)) : `
+        + ` (${this.baselineCertified.size} certifiée(s), ${partialCount} partielle(s)`
+        + `${abandonedCount > 0 ? `, ${abandonedCount} abandonnée(s) conservée(s)` : ''}) : `
         + (partialCount > 0
-          ? 'arrêt anticipé désarmé tant qu’il reste des partielles, '
+          ? 'arrêt anticipé désarmé tant qu’il reste des partielles récupérables, '
             + 'traversée complète pour récupérer les lignes manquantes'
           : 'arrêt dès recouvrement confirmé'));
     }
@@ -464,7 +472,7 @@ export class HistoryTransfer {
         this.queueIncrementalPersist();
       }
       if (this.state.announced !== null && this.state.receivedRows >= this.state.announced) {
-        this.finish('compteur annoncé atteint', this.state.gaps === 0);
+        this.finish('compteur annoncé atteint', this.state.gaps === 0, false, this.state.gaps === 0);
       }
       this.deps.emit();
     }, { knownHeader: this.store.header !== null });
@@ -632,7 +640,7 @@ export class HistoryTransfer {
     this.inactivityTimer = setTimeout(() => {
       this.finish(
         `inactivité ${Math.round(this.deps.timeouts.historyInactivityMs / 1000)} s sans fragment`,
-        this.cleanFloodEnd());
+        this.cleanFloodEnd(), false, this.cleanFloodEnd());
     }, this.deps.timeouts.historyInactivityMs);
   }
 
@@ -644,7 +652,7 @@ export class HistoryTransfer {
         + ` (${this.state.receivedRows}${this.state.announced !== null ? `/${this.state.announced}` : ''}) : fin du transfert, lignes conservées`);
       // Même certification qu'en inactivité si le flood s'est tu proprement
       // (un flot de trames invalides a gaps > 0 : jamais certifié).
-      this.finish('aucune nouvelle ligne utile', this.cleanFloodEnd(), true);
+      this.finish('aucune nouvelle ligne utile', this.cleanFloodEnd(), true, this.cleanFloodEnd());
     }, this.deps.timeouts.historyNoLineMs);
   }
 
@@ -698,7 +706,10 @@ export class HistoryTransfer {
   }
 
 
-  private finish(reason: string, certified: boolean, floodMayContinue = false): void {
+  private finish(
+    reason: string, certified: boolean, floodMayContinue = false,
+    completeTraversal = false,
+  ): void {
     if (!this.assembler || this.finishing) return;
     this.finishing = true;
     try {
@@ -714,6 +725,20 @@ export class HistoryTransfer {
     const rows = this.rows.map((r) => ({ ...r, partial: !certified }));
     this.rows = [];
     const added = mergeHistoryRows(this.store, rows);
+    // Traversée complète propre : une partielle préexistante non reçue
+    // n'est plus dans le tampon (il a tourné), elle ne se certifiera
+    // jamais. On la marque abandonnée — conservée en local, affichée,
+    // mais elle ne désarmera plus l'arrêt anticipé. Jamais après un
+    // arrêt anticipé/annulation/lacune : l'absence n'y prouve rien.
+    const abandonedNow = completeTraversal && certified
+      ? abandonAbsentPartials(this.store, new Set(rows.map((r) => r.key)))
+      : [];
+    if (abandonedNow.length > 0) {
+      this.deps.log('history',
+        `${abandonedNow.length} ligne(s) partielle(s) absente(s) de cette traversée `
+        + 'complète propre : plus dans le tampon VMI, marquée(s) abandonnée(s), '
+        + 'conservée(s) en local, arrêt anticipé réarmé au prochain transfert');
+    }
     // Le compteur annoncé est la taille du tampon VMI (824), pas un
     // nombre de lignes à recevoir : ne jamais afficher la différence
     // comme des « lignes non reçues » (cas réel 14/12/2026 : arrêt
@@ -721,6 +746,8 @@ export class HistoryTransfer {
     const baseMessage = `Terminé (${reason}) : ${this.state.receivedRows} lignes reçues, `
       + `${added} nouvelles, ${this.store.rows.length} au total en local`
       + `${stats.gaps > 0 ? ` · ${stats.gaps} incident(s) de réception` : ''}`
+      + `${abandonedNow.length > 0
+        ? ` · ${abandonedNow.length} partielle(s) abandonnée(s) (plus dans le tampon, conservée(s) en local)` : ''}`
       + `${this.state.announced !== null
         ? ` · tampon VMI annoncé : ${this.state.announced} emplacements` : ''}`;
     // Fin anticipée liaison vivante : la VMI continue son flood, la
@@ -757,7 +784,7 @@ export class HistoryTransfer {
     // restoreLines() attendent déjà (pas de résurrection après effacement).
     const persisting = this.incrementalPersist
       .catch(() => undefined)
-      .then(() => this.persist(rows, this.store.header));
+      .then(() => this.persist([...rows, ...abandonedNow], this.store.header));
     this.pendingPersist = persisting;
     void persisting.then(({ note }) => {
       if (this.pendingPersist === persisting) this.pendingPersist = null;

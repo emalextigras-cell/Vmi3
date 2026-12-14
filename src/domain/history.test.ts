@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
-  historyRetentionLevel, normalizeHistoryRow, parseHistoryRow,
+  abandonAbsentPartials, abandonedPartialCount, activePartialCount,
+  historyRetentionLevel, mergeHistoryRows, normalizeHistoryRow, parseHistoryRow,
   readLegacyHistory, removeLegacyHistory, writeLegacyHistory,
   HISTORY_MAX_ROWS, HISTORY_WARN_ROWS, LEGACY_HISTORY_KEY,
   type HistoryStore, type StorageLike,
@@ -102,5 +103,43 @@ describe('ancien format localStorage', () => {
     expect(removeLegacyHistory(quota)).toBe(false);
     expect(writeLegacyHistory(store, null)).toBe(false);
     expect(removeLegacyHistory(null)).toBe(false);
+  });
+});
+
+describe('partielles abandonnées (plus dans le tampon)', () => {
+  const row = (date: string, counter: number, partial: boolean, abandoned = false) => ({
+    ...parseHistoryRow(`${date};1;2;3;4;5;6;7;8;9;10;${counter};`)!,
+    partial, ...(abandoned ? { abandoned: true } : {}),
+  });
+
+  it('traversée complète propre : absente marquée et conservée, reçue et certifiée intactes', () => {
+    const store: HistoryStore = { header: null, rows: [
+      row('04/01/2026 10:00:00', 44, false),
+      row('02/01/2026 10:00:00', 42, true),
+      row('01/01/2026 10:00:00', 41, true),
+    ] };
+    const marked = abandonAbsentPartials(store, new Set([store.rows[1]!.key]));
+    expect(marked).toHaveLength(1);
+    expect(store.rows).toHaveLength(3); // aucune perte
+    expect(activePartialCount(store)).toBe(1);
+    expect(abandonedPartialCount(store)).toBe(1);
+    // Idempotent : une seconde traversée ne remarque pas.
+    expect(abandonAbsentPartials(store, new Set())).toHaveLength(1);
+  });
+
+  it('normalisation : abandoned seulement sur une partielle', () => {
+    const base = { key: 'k', line: '01/01/2026 10:00:00;1', timestamp: 1 };
+    expect(normalizeHistoryRow({ ...base, partial: true, abandoned: true })?.abandoned).toBe(true);
+    expect(normalizeHistoryRow({ ...base, partial: false, abandoned: true })?.abandoned).toBeUndefined();
+  });
+
+  it('fusion : reçue à nouveau efface abandon, abandonnée remplace partielle', () => {
+    const store: HistoryStore = { header: null, rows: [row('01/01/2026 10:00:00', 41, true, true)] };
+    mergeHistoryRows(store, [row('01/01/2026 10:00:00', 41, true)]);
+    expect(store.rows[0]?.abandoned).toBeUndefined();
+    mergeHistoryRows(store, [row('01/01/2026 10:00:00', 41, true, true)]);
+    expect(store.rows[0]?.abandoned).toBe(true);
+    mergeHistoryRows(store, [row('01/01/2026 10:00:00', 41, false)]);
+    expect(store.rows[0]?.partial).toBe(false);
   });
 });
