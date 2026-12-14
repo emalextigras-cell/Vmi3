@@ -19,6 +19,14 @@ export interface HistoryRow {
   line: string;
   /** true si reçue pendant un transfert non certifié complet (lacunes). */
   partial: boolean;
+  /**
+   * Partielle prouvée absente du tampon VMI par une traversée complète
+   * propre (14/12/2026 : 24 partielles après un transfert 0 incident,
+   * 800 certifiées) : elle ne se certifiera jamais, le tampon a tourné.
+   * Conservée en local comme relevé, mais elle ne désarme plus l'arrêt
+   * anticipé. Absent/false = partielle encore récupérable.
+   */
+  abandoned?: boolean;
 }
 
 export interface HistoryStore {
@@ -103,6 +111,7 @@ export function normalizeHistoryRow(value: unknown): HistoryRow | null {
     timestamp: row.timestamp,
     line: row.line,
     partial: row.partial === true,
+    ...(row.partial === true && row.abandoned === true ? { abandoned: true } : {}),
   };
 }
 
@@ -118,6 +127,12 @@ export function mergeHistoryRows(store: HistoryStore, incoming: HistoryRow[]): n
     const existing = byKey.get(row.key);
     if (!existing) { byKey.set(row.key, row); added++; }
     else if (existing.partial && !row.partial) byKey.set(row.key, row);
+    // Abandonnée <-> partielle reçue à nouveau : le dernier état prouvé
+    // gagne (reçue = encore dans le tampon ; abandonnée = prouvée absente).
+    else if (existing.partial && row.partial
+      && Boolean(existing.abandoned) !== Boolean(row.abandoned)) {
+      byKey.set(row.key, row);
+    }
   }
   store.rows = [...byKey.values()].sort((a, b) => b.timestamp - a.timestamp);
   return added;
@@ -251,4 +266,36 @@ export function removeLegacyHistory(
     storage.removeItem(LEGACY_HISTORY_KEY);
     return true;
   } catch { return false; }
+}
+
+/**
+ * Marque abandonnées les lignes partielles absentes d'une traversée
+ * complète propre du tampon (flood terminé sans lacune) : si elles
+ * étaient encore dans le tampon, elles auraient été reçues. Elles sont
+ * conservées en local, jamais supprimées ; seul leur pouvoir de
+ * désarmer l'arrêt anticipé disparaît. Retourne les lignes marquées
+ * (à persister). Ne jamais appeler après un arrêt anticipé, une
+ * annulation ou un transfert lacunaire : l'absence n'y prouve rien.
+ */
+export function abandonAbsentPartials(
+  store: HistoryStore, receivedKeys: ReadonlySet<string>,
+): HistoryRow[] {
+  const marked: HistoryRow[] = [];
+  store.rows = store.rows.map((row) => {
+    if (!row.partial || row.abandoned || receivedKeys.has(row.key)) return row;
+    const abandoned = { ...row, abandoned: true };
+    marked.push(abandoned);
+    return abandoned;
+  });
+  return marked;
+}
+
+/** Partielles encore récupérables (non abandonnées) : seules elles désarment l'arrêt. */
+export function activePartialCount(store: HistoryStore): number {
+  return store.rows.filter((r) => r.partial && !r.abandoned).length;
+}
+
+/** Partielles abandonnées, conservées en local. */
+export function abandonedPartialCount(store: HistoryStore): number {
+  return store.rows.filter((r) => r.partial && r.abandoned).length;
 }

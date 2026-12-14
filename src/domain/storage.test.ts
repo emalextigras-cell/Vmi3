@@ -646,6 +646,17 @@ describe('enregistrement et effacement de l’historique IndexedDB', () => {
     expect(loaded.store.header).toBe(HEADER);
   });
 
+  it('upsert : marquage abandonnée persisté, ligne conservée', async () => {
+    installFakeIndexedDb();
+    const partial = historyRow('02/01/2026 10:00:00', 43, true);
+    await saveBleHistoryRows([partial], HEADER);
+    await saveBleHistoryRows([{ ...partial, abandoned: true }], null);
+    const loaded = await loadBleHistory(legacyStorage());
+    expect(loaded.store.rows).toHaveLength(1);
+    expect(loaded.store.rows[0]?.partial).toBe(true);
+    expect(loaded.store.rows[0]?.abandoned).toBe(true);
+  });
+
   it('échec d’écriture : ok=false, données précédentes intactes (rollback)', async () => {
     const fake = installFakeIndexedDb();
     await saveBleHistoryRows([historyRow('02/01/2026 10:00:00', 43)], HEADER);
