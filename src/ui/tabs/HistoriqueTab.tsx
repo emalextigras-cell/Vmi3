@@ -4,14 +4,17 @@ import {
   historyRetentionLevel, historyToCsv, HISTORY_MAX_ROWS, HISTORY_WARN_ROWS,
 } from '../../domain/history';
 import type { DailyMedian } from '../../domain/analysis';
+import type { FalseClockExcluded } from '../../domain/records';
 import { DayPills, download, fmt } from '../common';
 
 export function HistoriqueTab({
-  session, history, connected, storedRows, eligibleCount, conflicts, duplicates, daily, periodLabel,
+  session, history, connected, storedRows, eligibleCount, conflicts, duplicates,
+  falseClock, daily, periodLabel,
 }: {
   session: VmiBleSession; history: HistorySnapshot; connected: boolean;
   storedRows: HistorySnapshot['store']['rows']; eligibleCount: number;
-  conflicts: number; duplicates: number; daily: DailyMedian[]; periodLabel: string;
+  conflicts: number; duplicates: number; falseClock: FalseClockExcluded;
+  daily: DailyMedian[]; periodLabel: string;
 }): React.JSX.Element {
   return (
     <section role="tabpanel" aria-label="Historique">
@@ -95,6 +98,16 @@ export function HistoriqueTab({
         {conflicts > 0 && ` · ${conflicts} groupe(s) contradictoire(s) exclu(s)`}
         {duplicates > 0 && ` · ${duplicates} doublon(s) fusionné(s)`}
       </p>
+      {falseClock.count > 0 && (
+        <p className="warning" aria-live="polite">
+          {falseClock.count} relevé(s) exclu(s) des écrans : date d’horloge
+          VMI fausse non reconstruite
+          {falseClock.lastRawDate && ` (dernière date brute : ${falseClock.lastRawDate})`}.
+          Les lignes sont conservées en local et dans l’export CSV brut ;
+          elles redeviendront visibles si un relevé à date plausible permet
+          de les replacer.
+        </p>
+      )}
       {daily.length > 0 && (
         <>
           <h3>Chronologie par journée (médianes, période : {periodLabel})</h3>

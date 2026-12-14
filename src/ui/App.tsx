@@ -5,7 +5,7 @@ import { NativeBluetooth, nativeLocks } from '../ble/native';
 import { STATUS_LABELS, type SessionSnapshot } from '../ble/types';
 import { formatDiagnostic } from '../ble/diagnostic';
 import {
-  isEligible, mergeRecords, reconstructClock, recordFromLine, type VmiRecord,
+  falseClockExcluded, isEligible, mergeRecords, reconstructClock, recordFromLine, type VmiRecord,
 } from '../domain/records';
 import { prepareRows } from '../domain/quality';
 import {
@@ -153,7 +153,11 @@ export function App(): React.JSX.Element {
       .map((row) => recordFromLine(row.line, 'ble'))
       .filter((r): r is VmiRecord => r !== null);
     const merged = mergeRecords(reconstructClock([...ble, ...imported]));
-    return { ...merged, eligible: merged.records.filter((r) => isEligible(r)) };
+    return {
+      ...merged,
+      eligible: merged.records.filter((r) => isEligible(r)),
+      falseClock: falseClockExcluded(merged.records),
+    };
   }, [storedRows, imported]);
 
   const periodRows = useMemo(
@@ -355,6 +359,7 @@ export function App(): React.JSX.Element {
         <HistoriqueTab session={session} history={history} connected={connected}
           storedRows={storedRows} eligibleCount={allRecords.eligible.length}
           conflicts={allRecords.conflicts} duplicates={allRecords.duplicates}
+          falseClock={allRecords.falseClock}
           daily={daily} periodLabel={periodLabel(selection)} />
       )}
       {tab === 'analyses' && (

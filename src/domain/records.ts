@@ -234,10 +234,26 @@ export function recordFromLine(line: string, source: 'ble' | 'import' = 'ble'): 
 const PLAUSIBLE_MIN = Date.UTC(2020, 0, 1);
 
 /**
+ * Écart maximal, en jours de compteur, entre un relevé d'horloge fausse
+ * et l'ancre plausible, dans les deux sens. Au-delà, la reconstruction
+ * serait une extrapolation sauvage (compteur aberrant, longue absence
+ * sans relevé plausible) : la date brute est gardée et le relevé exclu,
+ * mais compté et affiché (voir falseClockExcluded).
+ */
+export const RECONSTRUCT_MAX_DAY_OFFSET = 62;
+
+/**
  * Reconstruction prudente des dates d'horloge fausse (< 2020) via le
  * compteur de jours de fonctionnement, ancré sur le relevé plausible le
  * plus récent porteur d'un compteur. Sans ancre, la date brute est gardée
  * et le relevé sera inéligible aux analyses.
+ *
+ * L'écart négatif est autorisé dans la borne : le 14/12/2026, les
+ * relevés du jour arrivaient datés de juin 2018 avec un compteur (220)
+ * supérieur à celui de l'ancre du 13/12 (219) ; refuser tout écart
+ * négatif les laissait en 2018, invisibles partout. La date reconstruite
+ * doit rester <= maintenant + 2 jours (jamais de futur lointain) et
+ * >= ancre - borne.
  */
 export function reconstructClock(records: VmiRecord[], now = Date.now()): VmiRecord[] {
   const anchor = records
@@ -247,14 +263,33 @@ export function reconstructClock(records: VmiRecord[], now = Date.now()): VmiRec
   return records.map((r) => {
     if (r.t >= PLAUSIBLE_MIN || r.durationDays === null || anchor.durationDays === null) return r;
     const dayOffset = anchor.durationDays - r.durationDays;
-    if (dayOffset < 0) return r;
+    if (dayOffset < -RECONSTRUCT_MAX_DAY_OFFSET || dayOffset > RECONSTRUCT_MAX_DAY_OFFSET) return r;
     const anchorDate = new Date(anchor.t);
     const raw = new Date(r.t);
     const rebuilt = new Date(
       anchorDate.getFullYear(), anchorDate.getMonth(), anchorDate.getDate() - dayOffset,
       raw.getHours(), raw.getMinutes(), raw.getSeconds());
+    if (rebuilt.getTime() > now + 2 * 86_400_000) return r;
     return { ...r, t: rebuilt.getTime(), reconstructed: true };
   });
+}
+
+export interface FalseClockExcluded {
+  count: number;
+  /** Date brute du relevé exclu le plus récent, telle que reçue. */
+  lastRawDate: string | null;
+}
+
+/**
+ * Relevés exclus des écrans parce que leur date d'horloge fausse (< 2020)
+ * n'a pas pu être reconstruite. Comptés pour que le masquage ne soit
+ * jamais silencieux : les lignes restent conservées en local.
+ */
+export function falseClockExcluded(records: readonly VmiRecord[]): FalseClockExcluded {
+  const excluded = records.filter((r) => r.t < PLAUSIBLE_MIN);
+  if (excluded.length === 0) return { count: 0, lastRawDate: null };
+  const last = excluded.reduce((a, b) => (b.t > a.t ? b : a));
+  return { count: excluded.length, lastRawDate: last.rawDate };
 }
 
 /** Éligible aux analyses : date plausible, pas dans le futur lointain. */
