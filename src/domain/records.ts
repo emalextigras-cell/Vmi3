@@ -10,8 +10,9 @@
  * - sentinelles OFF/NA/vide -> null, jamais 0 ;
  * - correction d'horloge prudente : les lignes datées avant 2020 (horloge
  *   VMI fausse, constaté 2018) sont reconstruites depuis le compteur de
- *   jours de fonctionnement ancré sur le relevé plausible le plus récent,
- *   marquées `reconstructed`, date brute conservée.
+ *   jours de fonctionnement, ancré par vote majoritaire sur les repères
+ *   plausibles (voir reconstructClock), marquées `reconstructed`, date
+ *   brute conservée.
  */
 
 export interface VmiRecord {
@@ -242,35 +243,148 @@ const PLAUSIBLE_MIN = Date.UTC(2020, 0, 1);
  */
 export const RECONSTRUCT_MAX_DAY_OFFSET = 62;
 
+const DAY_MS = 86_400_000;
+
+/** Numéro de jour civil local, pour comparer dates et compteur en jours. */
+function dayNumber(t: number): number {
+  const d = new Date(t);
+  return Math.floor(Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()) / DAY_MS);
+}
+
+interface ModeResult { value: number; count: number }
+
+/**
+ * Mode strict : null si ex æquo en tête. Un vote partagé ne doit pas
+ * trancher une reconstruction de dates.
+ */
+function strictMode(values: readonly number[]): ModeResult | null {
+  const counts = new Map<number, number>();
+  for (const value of values) counts.set(value, (counts.get(value) ?? 0) + 1);
+  let best: ModeResult | null = null;
+  let tied = false;
+  for (const [value, count] of counts) {
+    if (!best || count > best.count) { best = { value, count }; tied = false; }
+    else if (count === best.count) tied = true;
+  }
+  return tied ? null : best;
+}
+
 /**
  * Reconstruction prudente des dates d'horloge fausse (< 2020) via le
- * compteur de jours de fonctionnement, ancré sur le relevé plausible le
- * plus récent porteur d'un compteur. Sans ancre, la date brute est gardée
- * et le relevé sera inéligible aux analyses.
+ * compteur de jours de fonctionnement.
  *
- * L'écart négatif est autorisé dans la borne : le 14/12/2026, les
- * relevés du jour arrivaient datés de juin 2018 avec un compteur (220)
- * supérieur à celui de l'ancre du 13/12 (219) ; refuser tout écart
- * négatif les laissait en 2018, invisibles partout. La date reconstruite
- * doit rester <= maintenant + 2 jours (jamais de futur lointain) et
- * >= ancre - borne.
+ * Ancrage robuste adapté de Vmi2 (clock-correction.js), sans copie
+ * aveugle : Vmi2 distinguait flux entrant et historique et rejetait les
+ * relevés futurs ; Vmi3 reconstruit l'ensemble fusionné et conserve
+ * toutes les lignes. Adaptations retenues :
+ * - repères plausibles (>= 2020) porteurs du compteur, de préférence à
+ *   partir de 10 h (transitions quotidiennes du compteur observées
+ *   entre ~2 h et 8 h 35 chez Alexis ; le seuil évite de mélanger deux
+ *   journées de compteur). Repli sur tous les repères si moins de deux
+ *   repères >= 10 h, pour ne pas perdre les cas épars ;
+ * - décalage d'époque (jour civil - compteur) par mode strict des
+ *   repères, avec concordance majoritaire exigée dès deux repères :
+ *   une ancre aberrante unique, même la plus récente, est neutralisée
+ *   par le vote au lieu de gouverner seule comme avant ;
+ * - discontinuité soutenue du compteur (recul ou saut impossible au vu
+ *   du temps écoulé, confirmée par au moins deux journées de repères
+ *   concordantes) : seuls les repères du nouveau régime ancrent, jamais
+ *   l'ancien décalage. Une discontinuité isolée non confirmée ne suffit
+ *   pas à écarter le vote global ;
+ * - dates fausses regroupées en épisodes (trous > 3 jours) : décalage
+ *   propre à chaque épisode par mode, heure brute conservée.
+ *
+ * Acquis Vmi3 conservés : borne ±62 jours de compteur autour des
+ * repères concordants, date reconstruite <= maintenant + 2 jours,
+ * écart négatif autorisé dans la borne (relevés du 14/12/2026 datés
+ * juin 2018, compteur 220 contre repères à 219). Sans ancrage fiable,
+ * la date brute est gardée, le relevé inéligible mais compté et
+ * affiché (voir falseClockExcluded) : aucune ligne n'est perdue.
  */
 export function reconstructClock(records: VmiRecord[], now = Date.now()): VmiRecord[] {
-  const anchor = records
-    .filter((r) => r.t >= PLAUSIBLE_MIN && r.t <= now + 2 * 86_400_000 && r.durationDays !== null)
-    .sort((a, b) => b.t - a.t)[0];
-  if (!anchor) return records;
+  const plausible = records
+    .filter((r) => r.t >= PLAUSIBLE_MIN && r.t <= now + 2 * DAY_MS && r.durationDays !== null)
+    .sort((a, b) => a.t - b.t);
+  if (!plausible.length) return records;
+  const afterTen = plausible.filter((r) => new Date(r.t).getHours() >= 10);
+  const references = afterTen.length >= 2 ? afterTen : plausible;
+  const epochOf = (r: VmiRecord): number => dayNumber(r.t) - (r.durationDays ?? 0);
+
+  // Segments séparés par une discontinuité du compteur : recul d'au
+  // moins 2 jours, ou hausse impossible au vu du temps écoulé (+2 j de
+  // tolérance pour les frontières de journée).
+  const segments: VmiRecord[][] = [[references[0]!]];
+  for (const record of references.slice(1)) {
+    const previous = segments[segments.length - 1]!.at(-1)!;
+    const increase = (record.durationDays ?? 0) - (previous.durationDays ?? 0);
+    const elapsedDays = Math.max(0, (record.t - previous.t) / DAY_MS);
+    if (increase < -1 || increase > Math.ceil(elapsedDays) + 2) segments.push([record]);
+    else segments[segments.length - 1]!.push(record);
+  }
+  // Dernier segment soutenu : >= 2 journées distinctes et mode strict
+  // majoritaire. S'il porte un autre décalage que tout ce qui précède,
+  // c'est un nouveau régime de compteur (remise à zéro ou saut) : lui
+  // seul ancre. Sinon, vote global sur tous les repères.
+  let anchorPool = references;
+  if (segments.length > 1) {
+    for (let i = segments.length - 1; i >= 1; i--) {
+      const segment = segments[i]!;
+      const distinctDays = new Set(segment.map((r) => `${dayNumber(r.t)}|${r.durationDays}`));
+      const segmentMode = strictMode(segment.map(epochOf));
+      if (distinctDays.size < 2 || !segmentMode
+        || segmentMode.count <= segment.length / 2) continue;
+      const beforeMode = strictMode(references.slice(0, references.indexOf(segment[0]!)).map(epochOf));
+      if (!beforeMode || beforeMode.value !== segmentMode.value) anchorPool = segment;
+      break;
+    }
+  }
+  const epochMode = strictMode(anchorPool.map(epochOf));
+  if (!epochMode) return records;
+  // Concordance faible : pas de reconstruction sauvage. Un repère unique
+  // reste accepté (cas épars, comportement historique), deux repères
+  // doivent s'accorder, au-delà le mode doit être majoritaire.
+  if (anchorPool.length >= 2 && epochMode.count <= anchorPool.length / 2) return records;
+  const epochOffset = epochMode.value;
+  const concordant = anchorPool.filter((r) => epochOf(r) === epochOffset);
+  const minDuration = Math.min(...concordant.map((r) => r.durationDays ?? 0));
+  const maxDuration = Math.max(...concordant.map((r) => r.durationDays ?? 0));
+
+  const bad = records
+    .filter((r) => r.t < PLAUSIBLE_MIN && r.durationDays !== null)
+    .sort((a, b) => a.t - b.t);
+  if (!bad.length) return records;
+  const episodes: VmiRecord[][] = [];
+  for (const record of bad) {
+    const current = episodes[episodes.length - 1];
+    if (!current || record.t - current[current.length - 1]!.t > 3 * DAY_MS) {
+      episodes.push([record]);
+    } else current.push(record);
+  }
+
+  const rebuiltByRecord = new Map<VmiRecord, number>();
+  for (const episode of episodes) {
+    const episodeAfterTen = episode.filter((r) => new Date(r.t).getHours() >= 10);
+    const voters = episodeAfterTen.length >= 2 ? episodeAfterTen : episode;
+    const offsetMode = strictMode(
+      voters.map((r) => epochOffset + (r.durationDays ?? 0) - dayNumber(r.t)));
+    if (!offsetMode) continue;
+    if (voters.length >= 2 && offsetMode.count <= voters.length / 2) continue;
+    for (const record of episode) {
+      const duration = record.durationDays ?? 0;
+      if (duration < minDuration - RECONSTRUCT_MAX_DAY_OFFSET
+        || duration > maxDuration + RECONSTRUCT_MAX_DAY_OFFSET) continue;
+      const raw = new Date(record.t);
+      const rebuilt = new Date(
+        raw.getFullYear(), raw.getMonth(), raw.getDate() + offsetMode.value,
+        raw.getHours(), raw.getMinutes(), raw.getSeconds());
+      if (rebuilt.getTime() > now + 2 * DAY_MS) continue;
+      rebuiltByRecord.set(record, rebuilt.getTime());
+    }
+  }
+  if (!rebuiltByRecord.size) return records;
   return records.map((r) => {
-    if (r.t >= PLAUSIBLE_MIN || r.durationDays === null || anchor.durationDays === null) return r;
-    const dayOffset = anchor.durationDays - r.durationDays;
-    if (dayOffset < -RECONSTRUCT_MAX_DAY_OFFSET || dayOffset > RECONSTRUCT_MAX_DAY_OFFSET) return r;
-    const anchorDate = new Date(anchor.t);
-    const raw = new Date(r.t);
-    const rebuilt = new Date(
-      anchorDate.getFullYear(), anchorDate.getMonth(), anchorDate.getDate() - dayOffset,
-      raw.getHours(), raw.getMinutes(), raw.getSeconds());
-    if (rebuilt.getTime() > now + 2 * 86_400_000) return r;
-    return { ...r, t: rebuilt.getTime(), reconstructed: true };
+    const t = rebuiltByRecord.get(r);
+    return t === undefined ? r : { ...r, t, reconstructed: true };
   });
 }
 
@@ -278,18 +392,49 @@ export interface FalseClockExcluded {
   count: number;
   /** Date brute du relevé exclu le plus récent, telle que reçue. */
   lastRawDate: string | null;
+  /** Relevés datés dans le futur au-delà de la tolérance, exclus des écrans. */
+  futureCount: number;
+  /**
+   * Avance minimale de l'horloge qui les a datés, en minutes : le relevé
+   * futur le plus récent a été produit au plus tard maintenant, donc son
+   * horodatage dépasse l'heure réelle d'au moins cet écart. Borne basse
+   * vérifiable, pas une estimation du décalage complet.
+   */
+  futureAdvanceMinutes: number | null;
 }
 
 /**
  * Relevés exclus des écrans parce que leur date d'horloge fausse (< 2020)
- * n'a pas pu être reconstruite. Comptés pour que le masquage ne soit
- * jamais silencieux : les lignes restent conservées en local.
+ * n'a pas pu être reconstruite, ou parce qu'ils sont datés dans le futur.
+ * Comptés pour que le masquage ne soit jamais silencieux : les lignes
+ * restent conservées en local.
+ *
+ * Cas du 14/12/2026 : la reconstruction replace le jour via le compteur
+ * mais conserve l'heure brute de l'horloge fausse, décalée d'environ
+ * 1 h 30 (relevé « 12:59 » reçu à 11:25). Afficher cette heure future
+ * comme une mesure présente serait faux ; corriger par un décalage
+ * estimé depuis l'excès serait instable (l'excès fond avec le temps,
+ * les horodatages bougeraient à chaque ouverture). Le choix honnête :
+ * exclure temporairement les relevés futurs, les compter et dire
+ * l'avance minimale constatée ; ils deviennent visibles quand l'heure
+ * réelle rattrape leur horodatage, leur heure restant approximative.
  */
-export function falseClockExcluded(records: readonly VmiRecord[]): FalseClockExcluded {
+export function falseClockExcluded(
+  records: readonly VmiRecord[], now = Date.now(),
+): FalseClockExcluded {
   const excluded = records.filter((r) => r.t < PLAUSIBLE_MIN);
-  if (excluded.length === 0) return { count: 0, lastRawDate: null };
-  const last = excluded.reduce((a, b) => (b.t > a.t ? b : a));
-  return { count: excluded.length, lastRawDate: last.rawDate };
+  const future = records.filter((r) => r.t > now + FUTURE_TOLERANCE_MS);
+  const last = excluded.length
+    ? excluded.reduce((a, b) => (b.t > a.t ? b : a)) : null;
+  const newestFuture = future.length
+    ? future.reduce((a, b) => (b.t > a.t ? b : a)) : null;
+  return {
+    count: excluded.length,
+    lastRawDate: last?.rawDate ?? null,
+    futureCount: future.length,
+    futureAdvanceMinutes: newestFuture
+      ? Math.round((newestFuture.t - now) / 60_000) : null,
+  };
 }
 
 /** Éligible aux analyses : date plausible, pas dans le futur lointain. */
@@ -324,8 +469,17 @@ export function isValidRecord(value: unknown): value is VmiRecord {
   return true;
 }
 
+/**
+ * Tolérance d'avance d'horloge pour l'éligibilité : un relevé daté plus
+ * de 15 minutes dans le futur n'est pas affiché comme mesure présente
+ * (voir falseClockExcluded pour le comptage visible). L'ancienne borne
+ * de +2 jours laissait passer l'heure reconstruite décalée de ~1 h 30
+ * constatée le 14/12/2026.
+ */
+export const FUTURE_TOLERANCE_MS = 15 * 60_000;
+
 export function isEligible(record: VmiRecord, now = Date.now()): boolean {
-  return record.t >= PLAUSIBLE_MIN && record.t <= now + 2 * 86_400_000;
+  return record.t >= PLAUSIBLE_MIN && record.t <= now + FUTURE_TOLERANCE_MS;
 }
 
 /**

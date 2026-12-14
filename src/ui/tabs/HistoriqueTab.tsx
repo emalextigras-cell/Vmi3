@@ -108,6 +108,17 @@ export function HistoriqueTab({
           de les replacer.
         </p>
       )}
+      {falseClock.futureCount > 0 && (
+        <p className="warning" aria-live="polite">
+          {falseClock.futureCount} relevé(s) daté(s) dans le futur, non
+          affiché(s) comme mesure présente
+          {falseClock.futureAdvanceMinutes !== null
+            && ` : l’horloge qui les a datés est en avance d’au moins ~${falseClock.futureAdvanceMinutes} min`}
+          . Conservés en local, ils deviendront visibles quand l’heure
+          réelle rattrapera leur horodatage ; l’heure des relevés
+          reconstruits reste approximative.
+        </p>
+      )}
       {daily.length > 0 && (
         <>
           <h3>Chronologie par journée (médianes, période : {periodLabel})</h3>

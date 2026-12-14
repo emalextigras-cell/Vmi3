@@ -160,7 +160,7 @@ export function AnalysesTab({
               mesures, rupture seulement sur vrai trou de données. Touche
               une légende de graphique pour masquer ou réafficher une série.
               {periodRows.rows.some((r) => r.record.reconstructed)
-                ? ` ${periodRows.rows.filter((r) => r.record.reconstructed).length} date(s) reconstruite(s) (horloge VMI fausse) placées par le compteur de fonctionnement.`
+                ? ` ${periodRows.rows.filter((r) => r.record.reconstructed).length} date(s) reconstruite(s) (horloge VMI fausse) : jour replacé par le compteur de fonctionnement, heure approximative — le décalage d’horloge, inconnu, peut dépasser une heure ; les analyses horaires sont à lire à ce décalage près.`
                 : ''}
             </p>
           </details>
@@ -251,6 +251,8 @@ export function AnalysesTab({
                 seuil ±1 g/m³ de l’ordre de l’incertitude des sondes.
                 Descriptif : météo et occupation non neutralisées, le rythme
                 peut changer selon la saison.
+                {periodRows.rows.some((r) => r.record.reconstructed)
+                  && ' Une partie des relevés a une heure reconstruite approximative : les fenêtres horaires peuvent être décalées d’autant.'}
               </p>
             </>
           ) : (
