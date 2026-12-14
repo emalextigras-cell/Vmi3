@@ -23,14 +23,13 @@ const hourOnly = (t: number): string =>
  * change les modes à la main. Garde-fous heuristiques réglables.
  */
 export function RegulationSection({
-  regulation, recentRows, analysisFloor, floorExcluded, factorySeasonExcluded,
+  regulation, recentRows, analysisFloor, floorExcluded,
   onAnalysisFloorChange, forecast, forecastTried,
 }: {
   regulation: RegulationSummary | null;
   recentRows: PreparedRow[];
   analysisFloor: AnalysisFloor;
   floorExcluded: number;
-  factorySeasonExcluded?: number | undefined;
   onAnalysisFloorChange: (floor: AnalysisFloor) => void;
   forecast: Forecast | null;
   forecastTried: boolean;
@@ -73,18 +72,13 @@ export function RegulationSection({
           ? `${floorExcluded} relevé(s) antérieur(s) au ${new Date(`${analysisFloor.date}T00:00:00`).toLocaleDateString('fr-FR')} exclu(s) des analyses : journées mal datées par l’horloge de l’époque. Données conservées en local et dans les archives, jamais détruites ; décoche pour tout réinclure.`
           : 'Exclusion désactivée : tous les relevés, y compris mal datés, entrent dans les analyses.'}
       </p>
-      <div className="actions">
-        <label>
-          <input type="checkbox" checked={analysisFloor.excludeFactorySeason}
-            onChange={(e) => onAnalysisFloorChange(
-              { ...analysisFloor, excludeFactorySeason: e.target.checked })} />{' '}
-          Exclure les relevés Saison 0 (essais d’usine observés)
-        </label>
-      </div>
       <p className="muted small">
-        {analysisFloor.excludeFactorySeason
-          ? `${factorySeasonExcluded ?? seasonComparison.factorySeasonCount} relevé(s) Saison 0 exclu(s) des analyses et de la comparaison : chez toi, uniquement des essais d’usine avant installation, reconstruits sur de vraies journées. Données conservées, décoche pour réinclure.`
-          : 'Exclusion Saison 0 désactivée : les relevés d’essais d’usine entrent dans les analyses.'}
+        Saison 0 (été documenté) n’est jamais exclue : chez toi, le bloc
+        observé est un épisode chaud réel de mi-octobre (air entrant
+        jusqu’à 28,4 °C, entre deux blocs Saison 2), pas des essais
+        d’usine — l’ancienne étiquette venait de la date brute fausse
+        (2018). Le plancher de date ci-dessus reste le seul filtre des
+        journées mal datées, et le vrai été ne sera pas écarté.
       </p>
 
       <h3>1. Programme proposé (prochaines 24 h)</h3>
@@ -178,12 +172,12 @@ export function RegulationSection({
               <div key={mode.mode}>
                 <p>
                   <strong>{modeLabel(mode.mode)}</strong> : {mode.count} relevé(s),{' '}
-                  {fmt(mode.share * 100, 0)} % du temps, débit moyen pondéré{' '}
+                  {fmt(mode.share * 100, 0)} % des relevés, débit moyen pondéré{' '}
                   {fmt(mode.weightedAirflow, 0)} m³/h.
                 </p>
                 <div className="table-wrap">
                   <table>
-                    <thead><tr><th>Palier vitesse</th><th>Part</th><th>Débit médian</th><th>Relevés</th></tr></thead>
+                    <thead><tr><th>Palier vitesse</th><th>Part des relevés du mode</th><th>Débit médian</th><th>Relevés</th></tr></thead>
                     <tbody>
                       {mode.tiers.map((tier) => (
                         <tr key={tier.speed}>
@@ -227,9 +221,6 @@ export function RegulationSection({
         {seasonComparison.unknownSeasonCount > 0
           ? ` ${seasonComparison.unknownSeasonCount} relevé(s) sans code Saison exclu(s) de cette comparaison.`
           : ''}
-        {seasonComparison.factorySeasonCount > 0
-          ? ` ${seasonComparison.factorySeasonCount} relevé(s) Saison 0 (essais d’usine) exclu(s) de cette comparaison.`
-          : ''}
       </p>
       {seasonComparison.seasons.length === 0 ? (
         <p className="muted">Aucun relevé avec code Saison dans l’historique analysé.</p>
@@ -247,7 +238,7 @@ export function RegulationSection({
                 <tr>
                   <th>Mode</th><th>Relevés</th><th>Débit méd.</th>
                   <th>T entrant méd.</th><th>HR salon</th><th>ΔHA méd.</th>
-                  <th>Part asséchante</th>
+                  <th>Part asséchante des relevés</th>
                 </tr>
               </thead>
               <tbody>

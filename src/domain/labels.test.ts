@@ -11,7 +11,8 @@ describe('étiquettes sourcées (on ne suppose pas)', () => {
     expect(modeLabel(2)).toBe('Mode 2 — Standard');
     expect(modeLabel(3)).toBe('Mode 3 — Comfort');
     expect(modeLabel(7)).toContain('brut, non documenté');
-    expect(seasonLabel(0)).toBe('Saison 0 — été');
+    expect(seasonLabel(0)).toBe('Saison 0 — été (documenté)');
+    expect(seasonLabel(0)).not.toContain('usine');
     expect(seasonLabel(1)).toBe('Saison 1 — hiver');
     expect(seasonLabel(2)).toBe('Saison 2 — intersaison');
     expect(seasonLabel(9)).toContain('brut');

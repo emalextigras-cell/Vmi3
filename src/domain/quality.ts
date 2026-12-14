@@ -106,7 +106,9 @@ export function prepareRows(records: VmiRecord[]): { rows: PreparedRow[]; qualit
       if (value !== null && (value < 0 || value > 100)) { excluded.add(field); implausible++; }
     }
     for (const field of coverageFields) {
-      if (record[field] !== null && !excluded.has(field)) {
+      // Couverture = présent ET non exclu, placeholder compris (comme
+      // l'UI l'annonce) : un placeholder ne compte dans aucun champ.
+      if (!placeholder && record[field] !== null && !excluded.has(field)) {
         coverageCounts[field] = (coverageCounts[field] ?? 0) + 1;
       }
     }

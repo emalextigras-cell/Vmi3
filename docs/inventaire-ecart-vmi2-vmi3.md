@@ -28,7 +28,7 @@ sauvegarde. Aucune app native.
 | Relevés normalisés `VmiRecord` | ✅ repris | Sans interprétation des colonnes, aucune analyse. Parseur partagé flux BLE / import fichier. |
 | Mapping colonnes par alias + groupes P0/P1/Asst | ⚠️ repris corrigé | P0 = sortie résistances, P1 = entrée d'air, Asst = salon : étiquettes supposées, confirmées pour un assistant précis. Repli par indices fixes pour les lignes BLE (sans métadonnées). Étiquettes affichées comme supposées. |
 | Correction d'horloge par compteur de jours | ⚠️ repris corrigé | Nécessaire (lignes BLE remontant à 2018 par horloge fausse), mais heuristique : date brute toujours conservée et affichée, relevés reconstruits marqués. |
-| Relevés d'essais d'usine hors analyses | ✅ repris | Antérieurs à l'installation : conservés, exclus des analyses. |
+| Relevés d'essais d'usine hors analyses | ⚠️ corrigé 14/12/2026 | Le drapeau Vmi2 visait la date brute avant installation, horloge fausse comprise : le bloc Saison 0 observé est un épisode chaud réel, plus aucune exclusion par code Saison ; seul le plancher de date filtre les journées mal datées. |
 | `MIN_VALID = 2025` en dur | ⚠️ corrigé | Paramétré (fenêtre glissante), sinon l'app vieillit mal. |
 | IndexedDB | ✅ repris | `localStorage` ne tient ni 100 000 relevés ni les archives. |
 | Archivage source original SHA-256 | ✅ repris tel quel | L'original reste récupérable si le parsing échoue ; provenance par relevé. |

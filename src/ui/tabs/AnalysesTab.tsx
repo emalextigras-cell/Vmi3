@@ -26,7 +26,7 @@ function chartPoint(r: PreparedRow, field: Parameters<typeof usableValue>[1]): C
 export function AnalysesTab({
   period, setPeriod, periodRows, periodAnalysis, rapids, hourly, energy, weekly,
   selection, onSelectionChange, availableRange, drying, motor,
-  regulation, recentRows, analysisFloor, floorExcluded, factorySeasonExcluded,
+  regulation, recentRows, analysisFloor, floorExcluded,
   onAnalysisFloorChange,
   forecast, forecastTried,
 }: {
@@ -51,7 +51,6 @@ export function AnalysesTab({
   recentRows?: PreparedRow[] | undefined;
   analysisFloor?: AnalysisFloor | undefined;
   floorExcluded?: number | undefined;
-  factorySeasonExcluded?: number | undefined;
   onAnalysisFloorChange?: ((floor: AnalysisFloor) => void) | undefined;
   forecast?: Forecast | null | undefined;
   forecastTried?: boolean | undefined;
@@ -298,7 +297,6 @@ export function AnalysesTab({
             <RegulationSection regulation={regulation ?? null}
               recentRows={recentRows ?? periodRows.rows}
               analysisFloor={analysisFloor} floorExcluded={floorExcluded ?? 0}
-              factorySeasonExcluded={factorySeasonExcluded}
               onAnalysisFloorChange={onAnalysisFloorChange}
               forecast={forecast ?? null} forecastTried={forecastTried ?? false} />
           )}

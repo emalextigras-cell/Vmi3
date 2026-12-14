@@ -239,10 +239,12 @@ export function parseBackup(json: string): RestoredBackup {
     for (const item of history as Record<string, unknown>[]) {
       const t = typeof item.t === 'number' && Number.isFinite(item.t) ? item.t : null;
       if (t === null) continue;
-      // Essais d'usine / dates avant installation : Vmi2 les excluait
-      // des analyses. Les migrer tels quels les ferait reconstruire
-      // sur de vraies journées (compteurs identiques) : écartés et
-      // signalés, les archives sources conservées gardent les originaux.
+      // factoryTest Vmi2 : drapeau posé sur la seule date brute
+      // antérieure à l'installation, horloge fausse (2018) comprise —
+      // ce ne sont pas forcément des essais d'usine (vérifié
+      // 14/12/2026 : compteurs contigus de vraies journées). Non
+      // migrés tels quels (doublons/reconstructions sauvages) :
+      // écartés et signalés, les archives gardent les originaux.
       if (item.factoryTest === true) { factoryTest++; continue; }
       const num = (...keys: string[]): number | null => {
         for (const key of keys) {
@@ -294,8 +296,9 @@ export function parseBackup(json: string): RestoredBackup {
     const excluded: string[] = [];
     if (sourceArchives.length === 0) excluded.push(ARCHIVES_NOT_INCLUDED);
     if (factoryTest > 0) {
-      excluded.push(`${factoryTest} relevé(s) factoryTest (essais d’usine / dates `
-        + 'avant installation, exclus des analyses dans Vmi2) non migré(s) ; '
+      excluded.push(`${factoryTest} relevé(s) factoryTest (marqués par Vmi2 sur `
+        + 'date brute avant installation, horloge fausse comprise : pas '
+        + 'forcément des essais d’usine) non migré(s) ; '
         + 'les archives sources conservées gardent les fichiers originaux.');
     }
     const notMigrated = ['live', 'stateTelemetry', 'meta']
