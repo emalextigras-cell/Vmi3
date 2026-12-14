@@ -99,6 +99,45 @@ const HEADER_ALIASES: Partial<Record<keyof typeof FALLBACK_COLUMN, string[]>> = 
   pwm: ['pwm 1 1000', 'pwm'], outdoorTemp: ['tempext', 'temperature exterieure'],
 };
 
+/**
+ * Alias des exports analytiques (ancien format Vmi2 constaté le
+ * 14/12/2026 chez Alexis : date_heure, salon_HR_pct, sonde1_*,
+ * air_entrant_*, regime_tr_min, filtre_jours_usage ; et export
+ * analytique Vmi3 actuel : salon_hum_rel_pct, entrant_*, sonde_p0_*,
+ * debit_m3_h…). Les colonnes calculées (HA, rosée, delta) ne sont pas
+ * mappées : elles sont recalculées depuis température/humidité.
+ * sonde1 = P0 sortie résistances (t1 de Vmi2), filtre_jours_usage et
+ * etat_filtre_brut = compteur filtre en jours (colonne Etat filtre).
+ */
+const ANALYTIC_ALIASES: Partial<Record<keyof typeof FALLBACK_COLUMN, string[]>> = {
+  date: ['date heure'],
+  salonTemp: ['salon temp c'],
+  salonHumidity: ['salon hr pct', 'salon hum rel pct'],
+  probeTemp: ['sonde1 temp c', 'sonde p0 temp c'],
+  probeHumidity: ['sonde1 hr pct', 'sonde p0 hum rel pct'],
+  incomingTemp: ['air entrant temp c', 'entrant temp c'],
+  incomingHumidity: ['air entrant hr pct', 'entrant hum rel pct'],
+  outdoorTemp: ['temperature exterieure vmi plus c', 'exterieur temp c'],
+  rpm: ['regime tr min', 'tachy rpm'],
+  filterDays: ['filtre jours usage', 'filtre compteur jours', 'etat filtre brut'],
+  durationDays: ['jours fonctionnement', 'duree fonctionnement j'],
+  filterIndexPct: ['indice encrassement pct'],
+  airflow: ['debit m3 h', 'debit vmi plus brut'],
+  speed: ['vitesse code', 'vitesse vmi plus code brut'],
+  pwm: ['pwm', 'pwm vmi plus brut'],
+  mode: ['mode brut', 'mode vmi plus brut'],
+  volume: ['volume vmi plus m3 brut'],
+  consDp: ['cons dp brut', 'cons dp vmi plus brut'],
+  motorPressure: ['pression moteur'],
+  preheatDutyPct: ['prechauffage taux pct'],
+  event: ['evenement'],
+  trmnC: ['trmn c brut moyenne longue supposee'],
+  probeManufacturerHa: ['vmi plus p0 hum abs brute', 'sonde p0 hum abs constructeur non utilisee'],
+  incomingManufacturerHa: ['vmi plus p1 hum abs brute', 'entrant hum abs constructeur non utilisee'],
+  assistantAttenuation: ['assistant attenuation brute supposee'],
+  softwareVersion: ['version logicielle vmi'],
+};
+
 export function normalizeHeader(value: unknown): string {
   return String(value ?? '')
     .normalize('NFD').replace(/[̀-ͯ]/g, '')
@@ -133,6 +172,61 @@ export function columnMapping(
     if (index >= 0) mapping[key as keyof ColumnMapping] = index;
   }
   return mapping;
+}
+
+/**
+ * En-tête d'export analytique cherché dans les 20 premières lignes :
+ * exige date_heure + salon_temp_C + une température d'air entrant.
+ * Sans cela, l'ancien import retombait sur les indices VMI+ de
+ * secours (salon en colonne 117…) et rejetait toutes les lignes
+ * faute de mesure — refus constaté le 14/12/2026.
+ */
+export function findAnalyticHeaderRowIndex(
+  rows: readonly (readonly unknown[])[], maxRows = 20,
+): number {
+  const limit = Math.min(rows.length, Math.max(1, maxRows));
+  for (let i = 0; i < limit; i++) {
+    const headers = (rows[i] ?? []).map(normalizeHeader);
+    if (headers.includes('date heure') && headers.includes('salon temp c')
+      && (headers.includes('air entrant temp c') || headers.includes('entrant temp c'))) {
+      return i;
+    }
+  }
+  return -1;
+}
+
+/**
+ * Mapping analytique : tout champ absent vaut -1 (null à la lecture),
+ * jamais un indice de secours VMI+ qui lirait une autre colonne.
+ */
+export function analyticColumnMapping(headerRow: readonly unknown[]): ColumnMapping {
+  const mapping = Object.fromEntries(
+    Object.keys(FALLBACK_COLUMN).map((key) => [key, -1]),
+  ) as ColumnMapping;
+  const headers = headerRow.map(normalizeHeader);
+  for (const [key, aliases] of Object.entries(ANALYTIC_ALIASES)) {
+    const index = headers.findIndex((h) => (aliases ?? []).includes(h));
+    if (index >= 0) mapping[key as keyof ColumnMapping] = index;
+  }
+  return mapping;
+}
+
+/** Colonnes de provenance des exports analytiques, hors mapping numérique. */
+export interface AnalyticProvenanceColumns {
+  rawDate: number;
+  reconstructed: number;
+  assistantAbsent: number;
+}
+
+export function analyticProvenanceColumns(
+  headerRow: readonly unknown[],
+): AnalyticProvenanceColumns {
+  const headers = headerRow.map(normalizeHeader);
+  return {
+    rawDate: headers.indexOf('date brute vmi plus'),
+    reconstructed: headers.indexOf('date reconstruite'),
+    assistantAbsent: headers.indexOf('assistant absent att255'),
+  };
 }
 
 const SENTINELS = new Set(['', 'off', 'na', 'n/a', 'fu', 'text', 'inactif', '-']);

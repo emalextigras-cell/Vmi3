@@ -8,7 +8,8 @@
  * en sériel Excel, indépendantes du format d'affichage FR/US.
  */
 import {
-  columnMapping, dedupeRecords, findHeaderRowIndex, recordFromCells, type VmiRecord,
+  analyticColumnMapping, analyticProvenanceColumns, columnMapping, dedupeRecords,
+  findAnalyticHeaderRowIndex, findHeaderRowIndex, recordFromCells, type VmiRecord,
 } from './records';
 
 export interface ImportReport {
@@ -118,14 +119,23 @@ function rowsToReport(
   rows: unknown[][], fileName: string, kind: 'csv' | 'xlsx',
 ): ImportReport {
   const warnings: string[] = [];
-  const headerIndex = findHeaderRowIndex(rows);
+  const analyticIndex = findAnalyticHeaderRowIndex(rows);
+  const analytic = analyticIndex >= 0;
+  const headerIndex = analytic ? analyticIndex : findHeaderRowIndex(rows);
   const headerFound = headerIndex >= 0;
   if (!headerFound) {
     warnings.push('En-tête VMI+ (Date/Mode/Debit) introuvable : indices de colonnes de secours utilisés.');
   }
-  const mapping = columnMapping(
-    headerFound ? rows[headerIndex]! : null,
-    headerFound && headerIndex >= 1 ? rows[headerIndex - 1]! : null);
+  const mapping = analytic
+    ? analyticColumnMapping(rows[headerIndex]!)
+    : columnMapping(
+      headerFound ? rows[headerIndex]! : null,
+      headerFound && headerIndex >= 1 ? rows[headerIndex - 1]! : null);
+  const provenance = analytic ? analyticProvenanceColumns(rows[headerIndex]!) : null;
+  if (analytic) {
+    warnings.push('Format analytique reconnu (export Vmi2/Vmi3) : colonnes calculées '
+      + '(humidité absolue, rosée) ignorées et recalculées, champs absents laissés vides.');
+  }
   const dataRows = headerFound ? rows.slice(headerIndex + 1) : rows;
   if (dataRows.length > IMPORT_LIMITS.maxRows) {
     throw new Error(`Import refusé : ${dataRows.length} lignes (limite ${IMPORT_LIMITS.maxRows}).`);
@@ -134,8 +144,33 @@ function rowsToReport(
   let invalid = 0;
   for (const cells of dataRows) {
     const record = recordFromCells(cells, mapping, 'import');
-    if (record) parsed.push(record);
-    else invalid++;
+    // Export analytique : une ligne sans aucune mesure température/
+    // humidité (ligne décalée constatée le 14/12/2026, régime « 7,37 »)
+    // n'est pas un relevé, même si un nombre traîne en colonne régime.
+    const noMeasure = analytic && record !== null && [
+      record.salonTemp, record.salonHumidity, record.probeTemp, record.probeHumidity,
+      record.incomingTemp, record.incomingHumidity, record.outdoorTemp,
+    ].every((v) => v === null);
+    if (!record || noMeasure) { invalid++; continue; }
+    if (provenance) {
+      const rawDate = provenance.rawDate >= 0
+        ? String(cells[provenance.rawDate] ?? '').trim() : '';
+      if (rawDate) record.rawDate = rawDate;
+      if (provenance.reconstructed >= 0) {
+        record.reconstructed = String(cells[provenance.reconstructed] ?? '')
+          .trim().toLowerCase() === 'oui';
+      }
+      if (provenance.assistantAbsent >= 0
+        && String(cells[provenance.assistantAbsent] ?? '').trim().toLowerCase() === 'oui') {
+        record.assistantAbsent = true;
+      }
+    }
+    parsed.push(record);
+  }
+  if (!headerFound && parsed.length === 0) {
+    throw new Error('Format non reconnu : ni export VMI+ (en-tête Date/Mode/Debit), '
+      + 'ni export analytique Vmi2/Vmi3 (date_heure/salon_temp_C/air_entrant_temp_C). '
+      + 'Aucun relevé importé, fichier original archivé tel quel.');
   }
   // Doublons exacts dans le fichier même : un seul exemplaire gardé.
   // (Le double import du même fichier est dédupliqué à l'enregistrement,
@@ -214,10 +249,13 @@ export function excelSerialToText(serial: number): string | null {
  * restent telles quelles et sont lues JJ/MM/AAAA, comme le CSV.
  */
 export function xlsxRowsToReport(rows: unknown[][], fileName: string): ImportReport {
-  const headerIndex = findHeaderRowIndex(rows);
-  const mapping = columnMapping(
-    headerIndex >= 0 ? rows[headerIndex]! : null,
-    headerIndex >= 1 ? rows[headerIndex - 1]! : null);
+  const analyticIndex = findAnalyticHeaderRowIndex(rows);
+  const headerIndex = analyticIndex >= 0 ? analyticIndex : findHeaderRowIndex(rows);
+  const mapping = analyticIndex >= 0
+    ? analyticColumnMapping(rows[analyticIndex]!)
+    : columnMapping(
+      headerIndex >= 0 ? rows[headerIndex]! : null,
+      headerIndex >= 1 ? rows[headerIndex - 1]! : null);
   const normalized = rows.map((row) => {
     const cell = row[mapping.date];
     let text: string | null = null;

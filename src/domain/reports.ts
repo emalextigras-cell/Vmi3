@@ -184,10 +184,15 @@ function validSourceArchives(value: unknown): BackupSourceArchive[] {
   let base64Chars = 0;
   for (const item of value as Record<string, unknown>[]) {
     if (!item || typeof item !== 'object') continue;
-    const { sha256, fileName, importedAt, size, base64 } = item;
+    const { sha256, fileName, size } = item;
+    // Sauvegarde v2 : contenu en `contentBase64`, importedAt en ISO.
+    const base64 = typeof item.base64 === 'string' ? item.base64 : item.contentBase64;
+    const importedAt = typeof item.importedAt === 'number'
+      ? item.importedAt
+      : typeof item.importedAt === 'string' ? Date.parse(item.importedAt) : NaN;
     if (typeof sha256 !== 'string' || sha256 === ''
       || typeof fileName !== 'string'
-      || typeof importedAt !== 'number' || !Number.isFinite(importedAt)
+      || !Number.isFinite(importedAt)
       || typeof size !== 'number' || !Number.isFinite(size) || size < 0
       || typeof base64 !== 'string' || !/^[A-Za-z0-9+/]*={0,2}$/.test(base64)) continue;
     // Le plafond est vérifié sur la longueur base64 réelle, pas sur le
@@ -223,38 +228,86 @@ export function parseBackup(json: string): RestoredBackup {
       origin: 'sauvegarde Vmi3 v4',
     };
   }
-  // Vmi2 : { version: 1|2|3, history: VmiRecord[]-like, ... }
-  const history = (data.history ?? data.records) as unknown;
+  // Vmi2 : { version: 1|2|3, history|hist: relevés, ... }. Le format
+  // v2 réel (constaté le 14/12/2026) nomme le champ `hist`, les valeurs
+  // brutes *Raw, la date brute `rk`, et embarque sourceArchives
+  // (contentBase64), live, meta et stateTelemetry.
+  const history = (data.history ?? data.records ?? data.hist) as unknown;
   if (Array.isArray(history)) {
     const records: VmiRecord[] = [];
+    let factoryTest = 0;
     for (const item of history as Record<string, unknown>[]) {
-      const t = typeof item.t === 'number' ? item.t : null;
+      const t = typeof item.t === 'number' && Number.isFinite(item.t) ? item.t : null;
       if (t === null) continue;
-      const num = (key: string): number | null =>
-        typeof item[key] === 'number' ? (item[key] as number) : null;
+      // Essais d'usine / dates avant installation : Vmi2 les excluait
+      // des analyses. Les migrer tels quels les ferait reconstruire
+      // sur de vraies journées (compteurs identiques) : écartés et
+      // signalés, les archives sources conservées gardent les originaux.
+      if (item.factoryTest === true) { factoryTest++; continue; }
+      const num = (...keys: string[]): number | null => {
+        for (const key of keys) {
+          if (typeof item[key] === 'number' && Number.isFinite(item[key])) {
+            return item[key] as number;
+          }
+        }
+        return null;
+      };
       records.push({
-        t, rawDate: typeof item.rawDate === 'string' ? item.rawDate : isoLocal(t),
+        t,
+        rawDate: typeof item.rawDate === 'string' ? item.rawDate
+          : typeof item.rk === 'string' ? item.rk : isoLocal(t),
         reconstructed: item.fixed === true || item.reconstructed === true,
-        event: num('event'), mode: num('mode') ?? num('vmiModeRaw'),
-        consRes: num('consRes'), consHydroR: num('consHydroR'), consTmax: num('consTmax'),
-        seasonCode: num('seasonCode'), systemStateCode: num('systemStateCode'),
-        failureCode: num('failureCode'),
-        speedCode: num('speed') ?? num('speedCode'), airflow: num('debit') ?? num('airflow'),
-        rpm: num('rpm'), pwm: num('pwm'), volume: num('volume') ?? num('volumeRaw'),
-        durationDays: num('d') ?? num('durationDays'),
-        filterIndexPct: num('filterIndexPct'), motorPressure: num('motorPressure'), filterDays: null, consDp: null, preheatDutyPct: null, bypassPosition: null, trmnC: null, probeManufacturerHa: null, incomingManufacturerHa: null, assistantAttenuation: null, assistantAbsent: false, softwareVersion: null,
-        outdoorTemp: num('tExt') ?? num('outdoorTemp'),
-        probeTemp: num('t1') ?? num('probeTemp'), probeHumidity: num('h1') ?? num('probeHumidity'),
-        incomingTemp: num('te') ?? num('incomingTemp'),
-        incomingHumidity: num('he') ?? num('incomingHumidity'),
-        salonTemp: num('st') ?? num('salonTemp'), salonHumidity: num('sh') ?? num('salonHumidity'),
+        event: num('event', 'eventRaw'), mode: num('mode', 'vmiModeRaw'),
+        consRes: num('consRes', 'consResRaw'),
+        consHydroR: num('consHydroR', 'consHydroRRaw'),
+        consTmax: num('consTmax', 'consTmaxRaw'),
+        seasonCode: num('seasonCode', 'seasonRaw'),
+        systemStateCode: num('systemStateCode', 'systemStateRaw'),
+        failureCode: num('failureCode', 'failureRaw'),
+        speedCode: num('speed', 'speedCode', 'vmiSpeedRaw'),
+        airflow: num('debit', 'airflow'),
+        rpm: num('rpm'), pwm: num('pwm', 'vmiPwmRaw'),
+        volume: num('volume', 'volumeRaw'),
+        durationDays: num('d', 'durationDays'),
+        filterIndexPct: num('filterIndexPct'),
+        motorPressure: num('motorPressure', 'motorPressureRaw'),
+        filterDays: num('filterDays', 'fil'),
+        consDp: num('consDp', 'consDpRaw'),
+        preheatDutyPct: num('preheatDutyPct', 'operatingPctRaw'),
+        bypassPosition: num('bypassPosition'), trmnC: num('trmnC'),
+        probeManufacturerHa: num('probeManufacturerHa', 'vmiAbsP0'),
+        incomingManufacturerHa: num('incomingManufacturerHa', 'vmiAbsP1'),
+        assistantAttenuation: num('assistantAttenuation'),
+        assistantAbsent: item.assistantAbsent === true,
+        softwareVersion: typeof item.softwareVersion === 'string'
+          ? item.softwareVersion : null,
+        outdoorTemp: num('tExt', 'outdoorTemp'),
+        probeTemp: num('t1', 'probeTemp'), probeHumidity: num('h1', 'probeHumidity'),
+        incomingTemp: num('te', 'incomingTemp'),
+        incomingHumidity: num('he', 'incomingHumidity'),
+        salonTemp: num('st', 'salonTemp'), salonHumidity: num('sh', 'salonHumidity'),
         source: 'import',
       });
     }
     const deduped = dedupeRecords(records).records;
+    const sourceArchives = validSourceArchives(data.sourceArchives);
+    const excluded: string[] = [];
+    if (sourceArchives.length === 0) excluded.push(ARCHIVES_NOT_INCLUDED);
+    if (factoryTest > 0) {
+      excluded.push(`${factoryTest} relevé(s) factoryTest (essais d’usine / dates `
+        + 'avant installation, exclus des analyses dans Vmi2) non migré(s) ; '
+        + 'les archives sources conservées gardent les fichiers originaux.');
+    }
+    const notMigrated = ['live', 'stateTelemetry', 'meta']
+      .filter((key) => data[key] !== undefined
+        && (!Array.isArray(data[key]) || (data[key] as unknown[]).length > 0));
+    if (notMigrated.length > 0) {
+      excluded.push(`Sections ${notMigrated.join(', ')} de l’ancienne sauvegarde `
+        + 'non migrées (pas d’équivalent Vmi3) ; elles restent dans le fichier d’origine.');
+    }
     return {
       importedRecords: deduped, historyLines: [], historyHeader: null,
-      sourceArchives: [], excluded: [ARCHIVES_NOT_INCLUDED],
+      sourceArchives, excluded,
       origin: `sauvegarde Vmi2 v${String(data.version ?? '?')} (${deduped.length} relevés)`,
     };
   }

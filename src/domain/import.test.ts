@@ -123,6 +123,69 @@ describe('import XLSX : dates sérielles Excel (audit externe, point 2)', () => 
   });
 });
 
+describe('import : export analytique ancien format (fichier réel d’Alexis, 14/12/2026)', () => {
+  // Extrait exact de vmi-historique-2026-11-12_6_qq59.csv (BOM, CRLF,
+  // dates ISO, décimales virgule) + sa ligne décalée du 12/11 20:03,
+  // sans aucune mesure température/humidité.
+  const header = 'date_heure;salon_temp_C;salon_HR_pct;salon_HA_g_m3;salon_rosee_C;'
+    + 'sonde1_temp_C;sonde1_HR_pct;air_entrant_temp_C;air_entrant_HR_pct;'
+    + 'air_entrant_HA_g_m3;regime_tr_min;filtre_jours_usage;jours_fonctionnement';
+  const lines = [
+    '2026-03-11 16:57:50;25,4;40;9,4;10,82;7,2;72;7,1;72;5,61;1366;165;',
+    '2026-03-11 17:01:23;25,4;40;9,4;10,82;7,1;72;7,1;73;5,69;1367;165;',
+    '2026-11-12 20:03:59;;;;;;;;;;7,37;10,4;188',
+  ];
+  it('reconnu : mesures mappées, champs absents null, ligne sans mesure invalide', () => {
+    const report = parseCsvText(`\uFEFF${[header, ...lines, lines[0]].join('\r\n')}\r\n`, 'ancien.csv');
+    expect(report.headerFound).toBe(true);
+    expect(report.totalRows).toBe(4);
+    expect(report.imported).toBe(2); // doublon exact écarté, ligne décalée invalide
+    expect(report.invalid).toBe(1);
+    const first = report.records[0]!;
+    expect(first.salonTemp).toBe(25.4);
+    expect(first.salonHumidity).toBe(40);
+    expect(first.probeTemp).toBe(7.2);
+    expect(first.incomingTemp).toBe(7.1);
+    expect(first.incomingHumidity).toBe(72);
+    expect(first.rpm).toBe(1366);
+    expect(first.filterDays).toBe(165);
+    expect(first.durationDays).toBeNull(); // colonne vide dans l’extrait
+    // Aucun indice de secours VMI+ ne doit fuiter dans les champs absents.
+    expect(first.mode).toBeNull();
+    expect(first.airflow).toBeNull();
+    expect(first.volume).toBeNull();
+    expect(first.outdoorTemp).toBeNull();
+    expect(report.warnings.join(' ')).toContain('analytique');
+  });
+  it('export analytique Vmi3 actuel réimportable (aller-retour)', () => {
+    const current = 'date_heure;salon_temp_C;salon_hum_rel_pct;salon_hum_abs_g_m3;'
+      + 'salon_point_rosee_C;entrant_temp_C;entrant_hum_rel_pct;entrant_hum_abs_g_m3;'
+      + 'delta_hum_abs_g_m3;sonde_p0_temp_C;sonde_p0_hum_rel_pct;exterieur_temp_C;'
+      + 'mode_brut;vitesse_code;debit_m3_h;tachy_rpm;pwm;pression_moteur;cons_dp_brut;'
+      + 'filtre_compteur_jours;prechauffage_taux_pct;evenement;indice_encrassement_pct;'
+      + 'source;date_brute_vmi_plus;date_reconstruite;qualite_placeholder_suspect;'
+      + 'champs_exclus_qualite;trmn_C_brut_moyenne_longue_supposee;'
+      + 'sonde_p0_hum_abs_constructeur_non_utilisee;entrant_hum_abs_constructeur_non_utilisee;'
+      + 'assistant_attenuation_brute_supposee;assistant_absent_att255;version_logicielle_vmi';
+    const line = '2026-12-14 11:25:04;20,4;52;9,3;10,1;9,3;99;7,1;2,2;9,3;100;9,3;'
+      + '1;3;121;1398;348;11,5;112;206;0;35;90;import;14/12/2026 11:25:04;non;non;;'
+      + '6,7;5,7;5,7;;oui;6.4.2';
+    const report = parseCsvText(`${current}\n${line}\n`, 'vmi3.csv');
+    expect(report.imported).toBe(1);
+    const record = report.records[0]!;
+    expect(record.airflow).toBe(121);
+    expect(record.mode).toBe(1);
+    expect(record.filterDays).toBe(206);
+    expect(record.rawDate).toBe('14/12/2026 11:25:04');
+    expect(record.assistantAbsent).toBe(true);
+    expect(record.softwareVersion).toBe('6.4.2');
+  });
+  it('format inconnu : erreur claire plutôt que 0 relevé silencieux', () => {
+    expect(() => parseCsvText('foo;bar\n1;2\n', 'inconnu.csv'))
+      .toThrow(/Format non reconnu/);
+  });
+});
+
 describe('import : doublons exacts', () => {
   it('même relevé deux fois dans le fichier : un seul importé, signalé', () => {
     const header = 'Date;Event;Vol(m3);mode;Debit';
