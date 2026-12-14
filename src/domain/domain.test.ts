@@ -2,7 +2,8 @@ import { describe, expect, it } from 'vitest';
 import { absoluteHumidity, dewPoint } from './psychrometry';
 import { median } from './statistics';
 import {
-  mergeRecords, parseNumber, parseVmiDate, recordFromLine, reconstructClock,
+  falseClockExcluded, isEligible, mergeRecords, parseNumber, parseVmiDate,
+  recordFromLine, reconstructClock,
 } from './records';
 import { prepareRows } from './quality';
 import { analyzePeriods, estimateFanEnergy, fanPowerW, summarizeByMode, weeklyDiagnostic } from './analysis';
@@ -69,6 +70,54 @@ describe('relevés', () => {
     expect(rebuilt).toBeDefined();
     expect(new Date(rebuilt!.t).getFullYear()).toBe(2026);
     expect(rebuilt!.rawDate).toContain('2018');
+  });
+  it('reconstruction : relevé du jour daté 2018, compteur supérieur à l’ancre (cas Alexis 14/12)', () => {
+    const now = new Date(2026, 11, 14, 11, 16).getTime();
+    const anchor = record({
+      t: new Date(2026, 11, 13, 18, 13).getTime(),
+      rawDate: '13/12/2026 18:13:00', durationDays: 219,
+    });
+    const today = record({
+      t: new Date(2018, 5, 12, 8, 22, 6).getTime(),
+      rawDate: '12/06/2018 08:22:06', durationDays: 220,
+    });
+    const rebuilt = reconstructClock([today, anchor], now).find((r) => r.reconstructed);
+    expect(rebuilt).toBeDefined();
+    const date = new Date(rebuilt!.t);
+    expect([date.getFullYear(), date.getMonth(), date.getDate(), date.getHours(), date.getMinutes()])
+      .toEqual([2026, 11, 14, 8, 22]);
+    expect(isEligible(rebuilt!, now)).toBe(true);
+  });
+  it('reconstruction bornée : écart trop grand, futur lointain, ancre absente', () => {
+    const now = new Date(2026, 11, 14, 11, 16).getTime();
+    const anchor = record({ t: new Date(2026, 11, 13, 18).getTime(), durationDays: 219 });
+    const mk = (durationDays: number): VmiRecord => record({
+      t: new Date(2018, 5, 12, 8).getTime(), rawDate: '12/06/2018 08:00:00', durationDays,
+    });
+    // Compteur 63 jours au-delà de l'ancre : hors borne, date brute gardée.
+    expect(reconstructClock([mk(282), anchor], now)[0]!.reconstructed).toBe(false);
+    // Compteur 119 jours avant l'ancre : hors borne aussi, pas d'extrapolation.
+    expect(reconstructClock([mk(100), anchor], now)[0]!.reconstructed).toBe(false);
+    // Dans la borne mais reconstruit au 24/12, futur lointain : refusé.
+    expect(reconstructClock([mk(230), anchor], now)[0]!.reconstructed).toBe(false);
+    // Sans ancre plausible : rien n'est reconstruit.
+    expect(reconstructClock([mk(220)], now)[0]!.reconstructed).toBe(false);
+  });
+  it('lignes d’horloge fausse non reconstruites comptées, dernière date brute', () => {
+    const now = new Date(2026, 11, 14, 11, 16).getTime();
+    const anchor = record({ t: new Date(2026, 11, 13, 18).getTime(), durationDays: 219 });
+    const excluded = record({
+      t: new Date(2018, 5, 12, 11, 55, 6).getTime(),
+      rawDate: '12/06/2018 11:55:06', durationDays: 282,
+    });
+    const older = record({
+      t: new Date(2018, 5, 10, 8).getTime(), rawDate: '10/06/2018 08:00:00', durationDays: 280,
+    });
+    const result = reconstructClock([older, excluded, anchor], now);
+    expect(falseClockExcluded(result)).toEqual({
+      count: 2, lastRawDate: '12/06/2018 11:55:06',
+    });
+    expect(falseClockExcluded([anchor])).toEqual({ count: 0, lastRawDate: null });
   });
   it('doublons contradictoires exclus, identiques fusionnés', () => {
     const a = record({});
