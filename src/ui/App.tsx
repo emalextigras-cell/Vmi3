@@ -37,7 +37,7 @@ import { DonneesTab } from './tabs/DonneesTab';
 import { DiagnosticTab } from './tabs/DiagnosticTab';
 import { checkForUpdate, type UpdateCheckResult } from '../domain/update';
 import {
-  nativeAppInfo, nativeDownloadAndInstall, nativeHistoryService,
+  isNative, nativeAppInfo, nativeDownloadAndInstall, nativeHistoryService,
 } from './native-services';
 
 const BUSY: Record<SessionSnapshot['status'], boolean> = {
@@ -82,20 +82,42 @@ export function App(): React.JSX.Element {
     void listArchives().then(setArchives);
   }, []);
 
+  const lastUpdateCheckAtRef = useRef(0);
   const runUpdateCheck = useCallback(async (): Promise<void> => {
+    lastUpdateCheckAtRef.current = Date.now();
     const info = appInfo ?? await nativeAppInfo();
-    if (!info) return;
+    if (!info) {
+      // Échec visible dans Diagnostic, pas un « vérification… » éternel.
+      if (isNative()) {
+        setUpdate({
+          status: 'unknown', currentVersionCode: 0,
+          reason: 'invalid-current-version', httpStatus: null,
+        });
+      }
+      return;
+    }
     setAppInfo(info);
     setUpdate(await checkForUpdate(info.versionCode));
   }, [appInfo]);
 
-  // Vérification de mise à jour au démarrage (natif uniquement, silencieuse
-  // en cas d'échec réseau : le résultat 'unknown' n'affiche pas de bandeau).
-  const updateCheckedRef = useRef(false);
+  // Vérification au démarrage puis à chaque retour au premier plan
+  // (bornée à une par minute) : une version publiée pendant que l'app
+  // restait ouverte doit être proposée sans redémarrage complet
+  // (cas réel 14/12/2026, build 116 jamais proposé). L'échec réseau
+  // reste sans bandeau, mais explicite dans Diagnostic.
   useEffect(() => {
-    if (updateCheckedRef.current) return;
-    updateCheckedRef.current = true;
     void runUpdateCheck();
+    const recheck = (): void => {
+      if (document.visibilityState !== 'visible') return;
+      if (Date.now() - lastUpdateCheckAtRef.current < 60_000) return;
+      void runUpdateCheck();
+    };
+    document.addEventListener('visibilitychange', recheck);
+    window.addEventListener('focus', recheck);
+    return () => {
+      document.removeEventListener('visibilitychange', recheck);
+      window.removeEventListener('focus', recheck);
+    };
   }, [runUpdateCheck]);
 
   // Service de premier plan Android pendant le transfert historique :
@@ -227,7 +249,10 @@ export function App(): React.JSX.Element {
 
   const copyDiagnostic = async (): Promise<void> => {
     try {
-      await navigator.clipboard.writeText(formatDiagnostic(snap, new Date(), __APP_VERSION__));
+      const info = appInfo ?? await nativeAppInfo();
+      if (info) setAppInfo(info);
+      await navigator.clipboard.writeText(
+        formatDiagnostic(snap, new Date(), __APP_VERSION__, info?.versionCode ?? null));
       setCopied(true);
       setTimeout(() => setCopied(false), 2000);
     } catch { /* journal visible ci-dessous */ }
@@ -261,7 +286,7 @@ export function App(): React.JSX.Element {
         <div>
           <strong>{STATUS_LABELS[snap.status]}</strong>
           {snap.deviceName && <div className="muted">{snap.deviceName}</div>}
-          {snap.statusDetail && busy && <div className="muted">{snap.statusDetail}</div>}
+          {snap.statusDetail && (busy || connected) && <div className="muted">{snap.statusDetail}</div>}
           {snap.degradedReasons.map((r) => <div key={r} className="warning">{r}</div>)}
           {snap.lastError && snap.status === 'error' && <div className="error">{snap.lastError}</div>}
         </div>

@@ -1,9 +1,13 @@
 import { STATUS_LABELS, type SessionSnapshot } from './types';
 
 /** Diagnostic structuré copiable, à coller dans un rapport de bug. */
-export function formatDiagnostic(snap: SessionSnapshot, now = new Date(), version = 'dev'): string {
+export function formatDiagnostic(
+  snap: SessionSnapshot, now = new Date(), version = 'dev',
+  buildAndroid: number | null = null,
+): string {
   const lines = [
     `VMI3 ${version} — diagnostic ${now.toLocaleString('fr-FR')}`,
+    `Build Android installé : ${buildAndroid ?? 'inconnu (web ou lecture native impossible)'}`,
     `Environnement : ${typeof navigator !== 'undefined' ? navigator.userAgent : 'inconnu'}`,
     `État : ${STATUS_LABELS[snap.status]} (${snap.status})`,
     `Appareil : ${snap.deviceName ?? '—'}`,

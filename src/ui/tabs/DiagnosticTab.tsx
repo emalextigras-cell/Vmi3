@@ -1,5 +1,5 @@
 import type { SessionSnapshot } from '../../ble/types';
-import type { UpdateCheckResult } from '../../domain/update';
+import { updateCheckMessage, type UpdateCheckResult } from '../../domain/update';
 import { isNative } from '../native-services';
 
 export function DiagnosticTab({
@@ -33,12 +33,9 @@ export function DiagnosticTab({
       )}
       {isNative() && (
         <p className="muted small" aria-live="polite">
-          {update === null ? 'Vérification des mises à jour…'
-            : update.status === 'available'
-              ? `Mise à jour ${update.latest.versionCode} disponible.`
-              : update.status === 'up-to-date'
-                ? `Application à jour (version ${update.currentVersionCode}).`
-                : 'Vérification de mise à jour impossible pour le moment (réseau ou aucune version publiée).'}
+          {update === null
+            ? 'Vérification des mises à jour en cours…'
+            : updateCheckMessage(update)}
           {updateBusy ? ` ${updateBusy}` : ''}
         </p>
       )}

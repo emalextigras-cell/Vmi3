@@ -220,6 +220,13 @@ export class VmiBleSession {
       onTransferFinished: () => {
         // Reprise différée : fragments résiduels possibles, un polling
         // immédiat récolte « pas de réponse state » (constat 13/12/2026).
+        // Si le flood résiduel est actif, poll() suspend et le tick
+        // périodique reprendra au silence, watchdog repoussé par les
+        // fragments eux-mêmes (constat 14/12/2026).
+        if (this.history.drainingResidual()) {
+          this.statusDetail = 'Flood historique résiduel en cours : la VMI vide son tampon, '
+            + 'données directes en pause jusqu’au silence.';
+        }
         const gen = this.generation;
         setTimeout(() => {
           if (gen === this.generation && !this.history.active) void this.poll(gen);
@@ -842,7 +849,22 @@ export class VmiBleSession {
     // Polling suspendu pendant le transfert d'historique (mieux que VMI+,
     // dont le polling concurrent corrompt des trames dans la capture) :
     // pas d'écriture concurrente, pas de watchdog sur les données live.
+    // Idem pendant le drainage du flood résiduel après une fin anticipée :
+    // la VMI émet encore son tampon, elle ne répond pas au polling, et
+    // le watchdog coupait la liaison alors qu'elle était vivante
+    // (cas réel 14/12/2026). Les fragments résiduels repoussent le
+    // watchdog via markValidFrame ; le polling reprend au silence.
     if (this.history.active) return;
+    if (this.history.drainingResidual()) {
+      const detail = 'Flood historique résiduel en cours : la VMI vide son tampon, '
+        + 'données directes en pause jusqu’au silence.';
+      if (this.statusDetail !== detail) { this.statusDetail = detail; this.emit(); }
+      return;
+    }
+    if (this.statusDetail?.startsWith('Flood historique résiduel')) {
+      this.statusDetail = null;
+      this.emit();
+    }
     // Watchdog : des données sont attendues puisque le polling est actif.
     if (this.now() - this.lastValidFrameAt > this.timeouts.watchdogMs) {
       this.log('watchdog', `aucune trame valide depuis ${Math.round((this.now() - this.lastValidFrameAt) / 1000)} s : fermeture`);

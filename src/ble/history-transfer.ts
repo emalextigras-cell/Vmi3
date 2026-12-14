@@ -78,6 +78,26 @@ export class HistoryTransfer {
   private fullDownload = false;
   private partialOverlapLogged = false;
   private knownStreak = 0;
+  /**
+   * Arrêt anticipé armé pour ce transfert : seulement si aucune ligne
+   * locale n'est partielle (voir download). Une série de 3 lignes
+   * certifiées éparses ne prouve pas qu'il ne manque rien dessous
+   * quand 798 lignes partielles coexistent (cas réel 14/12/2026 :
+   * arrêt sur une date 2018 après 6 lignes, récentes partielles
+   * jamais retraversées).
+   */
+  private earlyStopArmed = false;
+  /**
+   * Flood résiduel après une fin anticipée (arrêt borne, annulation…) :
+   * la VMI continue d'émettre tout son tampon, elle ne sait pas qu'on
+   * a arrêté d'écouter. Tant que des fragments arrivent, la session
+   * suspend le polling et le watchdog (voir drainingResidual) au lieu
+   * de récolter « pas de réponse state » puis de couper la liaison
+   * alors que la VMI émet encore (cas réel 14/12/2026).
+   */
+  private residualDraining = false;
+  private residualFinishedAt = 0;
+  private residualLogged = false;
   private inactivityTimer: ReturnType<typeof setTimeout> | null = null;
   private noLineTimer: ReturnType<typeof setTimeout> | null = null;
   private maxTimer: ReturnType<typeof setTimeout> | null = null;
@@ -234,6 +254,27 @@ export class HistoryTransfer {
 
   get active(): boolean { return this.assembler !== null; }
 
+  /**
+   * Vrai tant qu'un flood résiduel peut encore arriver : depuis la fin
+   * anticipée jusqu'à `historyDrainSilenceMs` après le dernier fragment
+   * résiduel (ou après la fin si aucun fragment ne suit). La session
+   * suspend polling et watchdog pendant ce drainage ; les fragments
+   * résiduels comptent comme trames valides (liaison vivante).
+   */
+  drainingResidual(): boolean {
+    if (!this.residualDraining || this.assembler) return false;
+    const silenceSince = Math.max(this.residualFinishedAt, this.lastFrameAt);
+    if (this.deps.now() - silenceSince < this.deps.timeouts.historyDrainSilenceMs) {
+      return true;
+    }
+    this.residualDraining = false;
+    if (this.residualLogged) {
+      this.deps.log('history',
+        `flood résiduel terminé (${this.residualFragments} fragment(s) ignoré(s)) : reprise du polling`);
+    }
+    return false;
+  }
+
   /** Copie défensive : le snapshot n'expose plus le store vivant (audit). */
   snapshot(): HistorySnapshot {
     return { ...this.state, store: { ...this.store, rows: [...this.store.rows] } };
@@ -244,7 +285,21 @@ export class HistoryTransfer {
     decoded: Extract<VmiNotification, { kind: 'history' }>, byteLength: number,
   ): void {
     this.lastFrameAt = this.deps.now();
-    if (!this.assembler) { this.residualFragments++; return; }
+    if (!this.assembler) {
+      this.residualFragments++;
+      if (this.residualDraining) {
+        // La liaison est vivante, la VMI vide son tampon : ce n'est ni
+        // un silence ni une panne, le watchdog ne doit pas couper.
+        this.deps.markValidFrame();
+        if (!this.residualLogged) {
+          this.residualLogged = true;
+          this.deps.log('history',
+            'flood résiduel : la VMI continue d’émettre son tampon après la fin '
+            + 'anticipée du transfert, polling suspendu jusqu’au silence');
+        }
+      }
+      return;
+    }
     if (decoded.valid) {
       if (this.assembler.accept(decoded)) this.onFragment();
     } else {
@@ -271,16 +326,15 @@ export class HistoryTransfer {
    * borne déjà connue CERTIFIÉE, inactivité 20 s ou annulation.
    * Session longue recommandée : ne pas déconnecter.
    *
-   * Borne (audit 13/12/2026, point 1) : seules les lignes connues
-   * certifiées (partial=false, transfert précédent complet) arment
-   * l'arrêt anticipé. Une ligne connue partielle prouve au contraire
-   * qu'un transfert précédent a été coupé ou lacunaire : des lignes
-   * peuvent manquer sous elle, le flood la traverse donc pour les
-   * récupérer (coupure à 4/10 : l'ancien arrêt aux dates connues
-   * restait à 4 pour toujours). L'arrêt rapide est conservé quand
-   * l'historique local est complet sans lacune connue. Le marqueur
-   * « transfert incomplet » existe déjà : c'est le drapeau partial
-   * persisté par ligne (IndexedDB), pas besoin d'un marqueur global.
+   * Borne (audit 13/12/2026, point 1 ; durcie le 14/12/2026) : l'arrêt
+   * anticipé n'est armé que si AUCUNE ligne locale n'est partielle et
+   * sur des dates plausibles. Une ligne partielle prouve qu'un
+   * transfert précédent a été coupé ou lacunaire : des lignes peuvent
+   * manquer n'importe où dessous, et une série de 3 lignes certifiées
+   * éparses (cas réel : 18 certifiées, 798 partielles, arrêt sur une
+   * date 2018 d'horloge fausse après 6 lignes) ne prouve rien. Le
+   * flood traverse donc tout jusqu'à une fin propre qui certifie
+   * l'ensemble ; ensuite seulement l'arrêt rapide redevient possible.
    * `full: true` (« Tout retélécharger ») désarme tout arrêt anticipé :
    * échappatoire manuelle si un doute subsiste.
    */
@@ -312,14 +366,23 @@ export class HistoryTransfer {
     this.fullDownload = options.full === true;
     this.partialOverlapLogged = false;
     this.knownStreak = 0;
+    this.residualDraining = false;
+    this.residualLogged = false;
+    // Arrêt anticipé seulement si l'historique local est entièrement
+    // certifié. Sinon, une série de lignes certifiées éparses (18 sur
+    // 816 le 14/12/2026, dont des dates 2018 d'horloge fausse) arrête
+    // le transfert avant d'avoir retraversé les partielles récentes,
+    // et les lignes manquantes ne sont jamais récupérées.
+    const partialCount = this.baseline.size - this.baselineCertified.size;
+    this.earlyStopArmed = !this.fullDownload && partialCount === 0;
     if (this.fullDownload) {
       this.deps.log('history', 'tout retélécharger : aucun arrêt anticipé, relecture complète du tampon VMI');
     } else if (this.baseline.size > 0) {
-      const partialCount = this.baseline.size - this.baselineCertified.size;
       this.deps.log('history', `${this.baseline.size} ligne(s) déjà connue(s) localement`
         + ` (${this.baselineCertified.size} certifiée(s), ${partialCount} partielle(s)) : `
         + (partialCount > 0
-          ? 'les partielles n’arrêtent pas le transfert, pour récupérer les lignes manquantes sous la borne'
+          ? 'arrêt anticipé désarmé tant qu’il reste des partielles, '
+            + 'traversée complète pour récupérer les lignes manquantes'
           : 'arrêt dès recouvrement confirmé'));
     }
     this.state = {
@@ -341,7 +404,12 @@ export class HistoryTransfer {
       }
       this.state.receivedRows++;
       this.armNoLine();
-      if (!this.fullDownload && this.baselineCertified.has(parsed.key)) {
+      // Date plausible uniquement : une date d'horloge fausse (< 2020,
+      // reconstruite ensuite pour les analyses) ou future ne peut pas
+      // servir de borne d'arrêt, même certifiée.
+      const plausibleDate = parsed.timestamp >= Date.UTC(2020, 0, 1)
+        && parsed.timestamp <= this.deps.now() + 2 * 86_400_000;
+      if (this.earlyStopArmed && plausibleDate && this.baselineCertified.has(parsed.key)) {
         // Recouvrement certifié (ordre décroissant) : 3 lignes connues
         // complètes consécutives confirment qu'on a atteint les dates
         // déjà téléchargées sans lacune connue en dessous — arrêt rapide.
@@ -349,7 +417,7 @@ export class HistoryTransfer {
         if (this.knownStreak >= 3) {
           this.deps.log('history', `arrêt à la date déjà connue (${parsed.date}) : `
             + `${this.knownStreak} lignes certifiées consécutives déjà présentes localement`);
-          this.finish('date déjà connue atteinte', this.state.gaps === 0);
+          this.finish('date déjà connue atteinte', this.state.gaps === 0, true);
           return;
         }
       } else {
@@ -429,7 +497,7 @@ export class HistoryTransfer {
       const reason = await done;
       this.deps.log('history', `transfert terminé : ${reason}`);
     } catch (e) {
-      this.finish(`erreur : ${errorMessage(e)}`, false);
+      this.finish(`erreur : ${errorMessage(e)}`, false, true);
     }
   }
 
@@ -506,7 +574,7 @@ export class HistoryTransfer {
   cancel(): void {
     if (!this.assembler) return;
     this.deps.log('history', 'annulation demandée par l’utilisateur');
-    this.finish('annulé', false);
+    this.finish('annulé', false, true);
     this.state = { ...this.state, status: 'cancelled' };
     this.deps.emit();
   }
@@ -548,7 +616,7 @@ export class HistoryTransfer {
         + ` (${this.state.receivedRows}${this.state.announced !== null ? `/${this.state.announced}` : ''}) : fin du transfert, lignes conservées`);
       // Même certification qu'en inactivité si le flood s'est tu proprement
       // (un flot de trames invalides a gaps > 0 : jamais certifié).
-      this.finish('aucune nouvelle ligne utile', this.cleanFloodEnd());
+      this.finish('aucune nouvelle ligne utile', this.cleanFloodEnd(), true);
     }, this.deps.timeouts.historyNoLineMs);
   }
 
@@ -556,7 +624,7 @@ export class HistoryTransfer {
     if (this.maxTimer) clearTimeout(this.maxTimer);
     this.maxTimer = setTimeout(() => {
       this.deps.log('history', `durée maximale de transfert atteinte (${Math.round(this.deps.timeouts.historyMaxMs / 60_000)} min) : fin, lignes conservées`);
-      this.finish('durée maximale atteinte', false);
+      this.finish('durée maximale atteinte', false, true);
     }, this.deps.timeouts.historyMaxMs);
   }
 
@@ -568,7 +636,7 @@ export class HistoryTransfer {
       this.deps.log('history', `échec rapide : aucune ligne assemblée après ${Math.round(this.deps.timeouts.historyFirstLineMs / 1000)} s`
         + ` (${stats.fragmentsAccepted} fragments, en-tête ${stats.headerSeen ? 'reçu' : 'jamais reçu'},`
         + ` ${stats.discardedLines} ligne(s) écartée(s), ${stats.invalidFrames} trame(s) invalide(s))`);
-      this.finish('aucune ligne assemblée (en-tête manqué ?)', false);
+      this.finish('aucune ligne assemblée (en-tête manqué ?)', false, true);
     }, this.deps.timeouts.historyFirstLineMs);
   }
 
@@ -602,7 +670,7 @@ export class HistoryTransfer {
   }
 
 
-  private finish(reason: string, certified: boolean): void {
+  private finish(reason: string, certified: boolean, floodMayContinue = false): void {
     if (!this.assembler || this.finishing) return;
     this.finishing = true;
     try {
@@ -618,11 +686,20 @@ export class HistoryTransfer {
     const rows = this.rows.map((r) => ({ ...r, partial: !certified }));
     this.rows = [];
     const added = mergeHistoryRows(this.store, rows);
+    // Le compteur annoncé est la taille du tampon VMI (824), pas un
+    // nombre de lignes à recevoir : ne jamais afficher la différence
+    // comme des « lignes non reçues » (cas réel 14/12/2026 : arrêt
+    // anticipé à 6 lignes, message « ~818 non reçues » trompeur).
     const baseMessage = `Terminé (${reason}) : ${this.state.receivedRows} lignes reçues, `
       + `${added} nouvelles, ${this.store.rows.length} au total en local`
       + `${stats.gaps > 0 ? ` · ${stats.gaps} incident(s) de réception` : ''}`
-      + `${this.state.announced !== null && this.state.receivedRows < this.state.announced
-        ? ` · ~${this.state.announced - this.state.receivedRows} ligne(s) annoncée(s) non reçue(s)` : ''}`;
+      + `${this.state.announced !== null
+        ? ` · tampon VMI annoncé : ${this.state.announced} emplacements` : ''}`;
+    // Fin anticipée liaison vivante : la VMI continue son flood, la
+    // session doit drainer avant de reprendre le polling.
+    this.residualDraining = floodMayContinue && this.deps.isConnected();
+    this.residualFinishedAt = this.deps.now();
+    this.residualLogged = false;
     this.state = {
       ...this.state,
       status: reason === 'annulé' ? 'cancelled' : 'done',

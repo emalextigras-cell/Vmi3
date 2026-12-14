@@ -4,6 +4,7 @@ import {
   apkAssetNameForVersionCode,
   checkForUpdate,
   parseLatestRelease,
+  updateCheckMessage,
   releaseTagForVersionCode,
   versionCodeFromAssetName,
   versionCodeFromTag,
@@ -76,6 +77,27 @@ describe('checkForUpdate', () => {
         headers: expect.objectContaining({ Accept: 'application/vnd.github+json' }),
       }),
     );
+  });
+
+  it('build 116 proposé à un build 115, sans cache HTTP', async () => {
+    // Cas réel 14/12/2026 : Release vmi3-116 publiée, jamais proposée.
+    const fetchFn = fetchReturning(releasePayload(116));
+    const result = await checkForUpdate(115, { fetchFn });
+    expect(result.status).toBe('available');
+    expect(fetchFn).toHaveBeenCalledWith(
+      LATEST_RELEASE_URL,
+      expect.objectContaining({ cache: 'no-store' }),
+    );
+    expect(updateCheckMessage(result)).toContain('116');
+    expect(updateCheckMessage(result)).toContain('115');
+  });
+
+  it('message explicite quand la vérification échoue', async () => {
+    const result = await checkForUpdate(115, {
+      fetchFn: fetchReturning({}, 403),
+    });
+    expect(updateCheckMessage(result)).toContain('HTTP 403');
+    expect(updateCheckMessage(result)).toContain('build installé 115');
   });
 
   it('à jour aussi quand la Release est plus ancienne (build local en avance)', async () => {

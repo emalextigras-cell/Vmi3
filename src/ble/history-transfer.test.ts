@@ -136,6 +136,55 @@ describe('transfert historique : lignes manquées après coupure (audit point 1)
     expect(snap.newRows).toBe(1);
   });
 
+  it('cas réel 14/12/2026 : partielles récentes + certifiées 2018 éparses, aucun arrêt anticipé', async () => {
+    // 798 partielles / 18 certifiées chez Alexis, réduit ici : des
+    // partielles récentes coexistent avec 3 certifiées datées 2018
+    // (horloge fausse). L'ancien code arrêtait après 6 lignes sur la
+    // date 2018 et affichait « ~818 non reçues ».
+    const seed = [
+      seedRow('13/12/2026 10:00:00', 219, true),
+      seedRow('12/12/2026 10:00:00', 218, true),
+      seedRow('12/06/2018 08:22:06', 200, false),
+      seedRow('11/06/2018 08:22:06', 200, false),
+      seedRow('10/06/2018 08:22:06', 200, false),
+    ];
+    const flood = [
+      { date: '14/12/2026 10:00:00', counter: 220 },
+      { date: '13/12/2026 10:00:00', counter: 219 },
+      { date: '12/12/2026 10:00:00', counter: 218 },
+      { date: '12/06/2018 08:22:06', counter: 200 },
+      { date: '11/06/2018 08:22:06', counter: 200 },
+      { date: '10/06/2018 08:22:06', counter: 200 },
+      { date: '09/06/2018 08:22:06', counter: 199 },
+    ];
+    const { transfer, logs } = makeTransfer(seed, { announced: 824, rows: flood });
+    await transfer.download();
+    const snap = transfer.snapshot();
+    expect(snap.receivedRows).toBe(flood.length);
+    expect(snap.newRows).toBe(2);
+    expect(snap.store.rows).toHaveLength(7);
+    expect(logs.some((l) => l.includes('arrêt anticipé désarmé'))).toBe(true);
+    expect(logs.some((l) => l.includes('arrêt à la date déjà connue'))).toBe(false);
+    expect(snap.message).toContain('tampon VMI annoncé : 824 emplacements');
+    expect(snap.message).not.toContain('non reçue(s)');
+  });
+
+  it('date 2018 certifiée seule : jamais de borne d’arrêt sur horloge fausse', async () => {
+    const seed = [
+      seedRow('12/06/2018 08:22:06', 200, false),
+      seedRow('11/06/2018 08:22:06', 200, false),
+      seedRow('10/06/2018 08:22:06', 200, false),
+    ];
+    const flood = [
+      { date: '14/12/2026 10:00:00', counter: 220 },
+      ...seed.map((r) => ({ date: r.date, counter: 200 })),
+      { date: '09/06/2018 08:22:06', counter: 199 },
+    ];
+    const { transfer } = makeTransfer(seed, { announced: 824, rows: flood });
+    await transfer.download();
+    expect(transfer.snapshot().receivedRows).toBe(flood.length);
+  });
+
   it('annulation : les lignes reçues restent partielles (pas de certification abusive)', async () => {
     const { transfer } = makeTransfer([], { announced: 10, rows: rows10.slice(0, 2) });
     const downloading = transfer.download();
