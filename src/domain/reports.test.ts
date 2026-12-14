@@ -157,6 +157,64 @@ describe('sauvegarde/restauration : doublons exacts', () => {
 });
 
 
+describe('restauration sauvegarde ancien format v2 (fichier réel d’Alexis, 14/12/2026)', () => {
+  it('hist migré, factoryTest écartés et signalés, archives contentBase64 conservées', () => {
+    // Extrait de vmi-sauvegarde-2026-12-04__2__7_wjtc.json : app
+    // vmi-purevent, version 2, hist/live/meta/sourceArchives/
+    // stateTelemetry, champs bruts *Raw, archives contentBase64.
+    const histEntry = {
+      t: 1523510642000, rk: '12/04/2018 07:24:02', eventRaw: 0, volumeRaw: 337,
+      vmiModeRaw: 1, consResRaw: 4, consHydroRRaw: 0, consTmaxRaw: 25,
+      motorPressureRaw: 11.2, operatingPctRaw: 0, d: 159, seasonRaw: 2,
+      systemStateRaw: 4, failureRaw: 0, st: 19.6, tExt: 15.3, sh: 72,
+      t1: 15.4, h1: 97, vmiAbsP0: 10.39, te: 15.3, he: 98, vmiAbsP1: 10.43,
+      rpm: 1418, fil: 144, filterIndexPct: 90, vmiSpeedRaw: 3, debit: 121,
+      consDpRaw: 112, vmiPwmRaw: 352, vit: null, boost: null, hol: null,
+      factoryTest: true,
+    };
+    const normal = {
+      ...histEntry, t: new Date(2026, 11, 4, 20, 4, 7).getTime(),
+      rk: '04/12/2026 20:04:07', d: 210, fil: 196, factoryTest: undefined,
+    };
+    const backup = {
+      app: 'vmi-purevent', version: 2, exportedAt: '2026-12-04T19:09:38.430Z',
+      hist: [histEntry, normal, normal], live: [], meta: { lastSync: 1 },
+      sourceArchives: [{
+        schemaVersion: 1, id: 'abc', sha256: 'abc123',
+        fileName: '00_A0_50_48_B4_A3-2026-11-13-18_38.csv', mimeType: 'text/csv',
+        size: 4, format: 'csv', importedAt: '2026-12-03T14:08:42.842Z',
+        contentBase64: 'QUJDRA==',
+      }],
+      stateTelemetry: [{ t: 1, airflowM3h: 121 }],
+    };
+    const restored = parseBackup(JSON.stringify(backup));
+    expect(restored.origin).toContain('v2');
+    // Doublon exact écarté, factoryTest non migré (signalé ci-dessous).
+    expect(restored.importedRecords).toHaveLength(1);
+    const migrated = restored.importedRecords[0]!;
+    expect(migrated.rawDate).toBe('04/12/2026 20:04:07');
+    expect(migrated.event).toBe(0);
+    expect(migrated.mode).toBe(1);
+    expect(migrated.consRes).toBe(4);
+    expect(migrated.seasonCode).toBe(2);
+    expect(migrated.speedCode).toBe(3);
+    expect(migrated.pwm).toBe(352);
+    expect(migrated.volume).toBe(337);
+    expect(migrated.consDp).toBe(112);
+    expect(migrated.filterDays).toBe(196);
+    expect(migrated.motorPressure).toBe(11.2);
+    expect(migrated.preheatDutyPct).toBe(0);
+    expect(migrated.probeManufacturerHa).toBe(10.39);
+    expect(migrated.incomingManufacturerHa).toBe(10.43);
+    expect(restored.sourceArchives).toHaveLength(1);
+    expect(restored.sourceArchives[0]!.base64).toBe('QUJDRA==');
+    expect(restored.sourceArchives[0]!.importedAt)
+      .toBe(Date.parse('2026-12-03T14:08:42.842Z'));
+    expect(restored.excluded.join(' ')).toContain('factoryTest');
+    expect(restored.excluded.join(' ')).toContain('stateTelemetry');
+  });
+});
+
 describe('couverture rapport/diagnostic IA : horodatage futur borné', () => {
   it('dernier relevé reconstruit à 12:59 généré à 12:58 : borne plafonnée, brut conservé', () => {
     const now = new Date(2026, 11, 14, 12, 58).getTime();
