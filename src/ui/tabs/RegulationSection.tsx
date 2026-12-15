@@ -29,6 +29,7 @@ const hourOnly = (t: number): string =>
 export function RegulationSection({
   regulation, recentRows, analysisFloor, floorExcluded,
   onAnalysisFloorChange, forecast, forecastTried, conditions,
+  connected, liveConditionsAt,
 }: {
   regulation: RegulationSummary | null;
   recentRows: PreparedRow[];
@@ -38,6 +39,15 @@ export function RegulationSection({
   forecast: Forecast | null;
   forecastTried: boolean;
   conditions: ConditionsSnapshot | null;
+  /** État Bluetooth réel (bannière), pas déduit des conditions. */
+  connected: boolean;
+  /**
+   * Horodatage du plus ancien des flux requis (salon et sondes),
+   * undefined si l'un n'a pas encore été reçu : le verdict ne doit
+   * pas utiliser l'horodatage d'un autre flux (état VMI) pour
+   * déclarer fraîches des mesures salon/entrant anciennes.
+   */
+  liveConditionsAt: number | undefined;
 }): React.JSX.Element {
   const [thresholds, setThresholds] = useState<TrialThresholds>(() => loadThresholds());
   const programme = useMemo(
@@ -45,14 +55,27 @@ export function RegulationSection({
     [recentRows, forecast, thresholds]);
   // Verdict calculé par l'application sur mesures fraîches live
   // seulement : déconnecté ou valeurs anciennes, indisponible dit.
+  // « Connecté » vient de la session Bluetooth, jamais de la
+  // source des conditions : juste après la connexion (et pendant
+  // le téléchargement automatique, polling suspendu), les mesures
+  // salon/entrant peuvent ne pas encore être publiées, la source
+  // retombe alors sur l'historique et l'ancien code annonçait
+  // « pas de connexion » alors que la bannière disait connecté.
+  // Les valeurs, elles, ne sont utilisées que si elles sont live.
+  const live = conditions?.source === 'live' ? conditions : null;
   const verdict = startVerdict({
-    connected: conditions?.source === 'live',
-    at: conditions?.source === 'live' ? conditions.at : undefined,
-    salonTempC: conditions?.indoor.temp ?? null,
-    salonRhPct: conditions?.indoor.rh ?? null,
-    incomingTempC: conditions?.incoming.temp ?? null,
-    incomingRhPct: conditions?.incoming.rh ?? null,
+    connected,
+    at: live ? liveConditionsAt : undefined,
+    salonTempC: live?.indoor.temp ?? null,
+    salonRhPct: live?.indoor.rh ?? null,
+    incomingTempC: live?.incoming.temp ?? null,
+    incomingRhPct: live?.incoming.rh ?? null,
     state: deriveMode2State(recentRows, Date.now()),
+    // Saison VMI la plus récente de l'historique : elle décide si
+    // la nuit bloque (hiver Saison 1) ou peut proposer une
+    // fenêtre bornée (été/intersaison douce).
+    seasonCode: [...recentRows].reverse()
+      .find((r) => r.record.seasonCode !== null)?.record.seasonCode ?? null,
   }, thresholds);
   // Un verdict frais remplace le bandeau garde-fou sur valeurs
   // récentes, qui peut contredire la mesure réelle.
@@ -170,7 +193,7 @@ export function RegulationSection({
       <details className="fold">
         <summary>Seuils de garde-fou (heuristiques réglables)</summary>
         <div className="actions">
-          <label>Extérieur d’hiver, sortie sous (°C){' '}
+          <label>Extérieur, sortie sous (°C){' '}
             <input type="number" inputMode="decimal" step="0.5" value={thresholds.minOutdoorTempC}
               onChange={(e) => updateThreshold('minOutdoorTempC', e.target.value)} />
           </label>
@@ -197,9 +220,12 @@ export function RegulationSection({
           soit 19,5 °C par défaut), assez humide (50 % HR ou plus),
           air entrant plus sec en absolu (écart au moins
           max(1,0 ; 0,09 × écart de température) g/m³), extérieur
-          d’hiver à 6 °C ou plus, pas de nuit sauf été (non validé).
+          à 6 °C ou plus. La nuit ne bloque qu’en hiver (Saison 1)
+          ou si l’extérieur est trop froid ; en été et intersaison
+          douce, une fenêtre nocturne bornée est possible sous les
+          mêmes garde-fous (non validée sur tes données).
           Sortie si l’humidité redescend à 45 %, salon sous 19 °C,
-          extérieur sous 5 °C, nuit, écart retombé sous
+          extérieur sous 5 °C, nuit d’hiver, écart retombé sous
           max(0,5 ; 0,045 × écart de température) après 1 h, ou
           fenêtre de 4 h écoulée ; pause de 1 h ensuite, puis
           nouvelle vérification sur mesures fraîches. Air entrant

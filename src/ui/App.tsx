@@ -458,7 +458,12 @@ export function App(): React.JSX.Element {
           regulation={regulation} recentRows={recentRows}
           analysisFloor={analysisFloor} floorExcluded={floored.excludedCount}
           onAnalysisFloorChange={(floor) => { setAnalysisFloor(floor); saveAnalysisFloor(floor); }}
-          forecast={forecast} forecastTried={forecastTried} conditions={conditions} />
+          forecast={forecast} forecastTried={forecastTried} conditions={conditions}
+          connected={connected}
+          liveConditionsAt={snap.data.roomAt !== undefined
+            && snap.data.probesAt !== undefined
+            ? Math.min(snap.data.roomAt, snap.data.probesAt)
+            : undefined} />
       )}
       {tab === 'historique' && (
         <>

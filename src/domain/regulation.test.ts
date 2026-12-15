@@ -454,6 +454,43 @@ describe('profil horaire salon, nuit, verdict de démarrage', () => {
     expect(noon!.details.join(' ')).toContain('49');
   });
 
+  it('nuit fusionnée 22 h-6 h, jamais étiquetée « limite » (bug 15/12)', () => {
+    // HR prévue 49 % à 0 h-2 h (cas limite de bruit), 47 % le reste
+    // de la nuit : la nuit, garde-fou catégorique, doit rester la
+    // raison principale et fusionner en un seul créneau.
+    const records: VmiRecord[] = [];
+    const rhByHour: Record<number, number> = {
+      22: 47, 23: 47, 0: 49, 1: 49, 2: 47, 3: 47, 4: 47, 5: 47,
+    };
+    for (let d = 1; d <= 7; d++) {
+      for (const [hour, rh] of Object.entries(rhByHour)) {
+        records.push(record({
+          t: new Date(2026, 11, 15 - d, Number(hour)).getTime(),
+          salonTemp: 20, salonHumidity: rh,
+        }));
+      }
+    }
+    const now = new Date(2026, 11, 15, 21, 30).getTime();
+    const fc: Forecast = {
+      fetchedAt: now,
+      hours: Array.from({ length: 30 }, (_, i) => ({
+        t: new Date(2026, 11, 15, 21).getTime() + i * H,
+        tempC: 10, rhPct: 70,
+      })),
+    };
+    const programme = dailyProgramme(
+      prepareRows(records).rows, fc, DEFAULT_THRESHOLDS, now);
+    const nightStart = new Date(2026, 11, 15, 22).getTime();
+    const nightEnd = new Date(2026, 11, 16, 6).getTime();
+    const night = programme.windows.filter((w) =>
+      w.start < nightEnd && w.end > nightStart);
+    expect(night).toHaveLength(1);
+    expect(night[0]!.start).toBe(nightStart);
+    expect(night[0]!.end).toBe(nightEnd);
+    expect(night[0]!.headline).toBe('Nuit : rester en mode 1.');
+    expect(night[0]!.limit).toBe(false);
+  });
+
   it('programme : salon prévu chaud le soir, froid le matin, nuit exclue', () => {
     // 7 jours de profil : 7 h salon 17 °C, 19 h salon 22,5 °C.
     const records: VmiRecord[] = [];
@@ -535,10 +572,32 @@ describe('profil horaire salon, nuit, verdict de démarrage', () => {
     expect(cold.status).toBe('pas-encore');
 
     const night = new Date(2026, 11, 15, 23).getTime();
-    expect(startVerdict({
+    const winterNight = startVerdict({
       connected: true, at: night, salonTempC: 22, salonRhPct: 50,
-      incomingTempC: 7, incomingRhPct: 80,
-    }, DEFAULT_THRESHOLDS, night).status).toBe('pas-encore');
+      incomingTempC: 7, incomingRhPct: 80, seasonCode: 1,
+    }, DEFAULT_THRESHOLDS, night);
+    expect(winterNight.status).toBe('pas-encore');
+    expect(winterNight.reasons.join(' ')).toContain('nuit d’hiver');
+
+    // Connecté mais mesures pas encore reçues/complètes (juste
+    // après connexion, téléchargement automatique en cours) :
+    // indisponible, mais jamais « connecte-toi / pas de connexion »
+    // alors que la bannière dit connecté (bug 15/12, build 134).
+    for (const input of [
+      { connected: true, at: undefined, salonTempC: null,
+        salonRhPct: null, incomingTempC: null, incomingRhPct: null },
+      { connected: true, at: at20, salonTempC: 22, salonRhPct: 50,
+        incomingTempC: null, incomingRhPct: null },
+      { connected: true, at: at20 - 60 * 60_000, salonTempC: 22,
+        salonRhPct: 50, incomingTempC: 7, incomingRhPct: 80 },
+    ]) {
+      const waiting = startVerdict(input, DEFAULT_THRESHOLDS, at20);
+      expect(waiting.status).toBe('indisponible');
+      expect(waiting.headline).toContain('connexion Bluetooth active');
+      expect(waiting.headline).not.toContain('connecte-toi');
+      expect(waiting.reasons.join(' '))
+        .not.toContain('Pas de connexion Bluetooth');
+    }
 
     // Déconnecté ou périmé : indisponible, jamais de verdict deviné.
     expect(startVerdict({
@@ -552,7 +611,7 @@ describe('profil horaire salon, nuit, verdict de démarrage', () => {
   });
 });
 
-describe('nuit d’été autorisée, étiquetée', () => {
+describe('nuit hors hiver autorisée si douce, étiquetée', () => {
   it('programme saison 0 : fenêtre nocturne possible et étiquetée', () => {
     const records: VmiRecord[] = [];
     for (let d = 1; d <= 7; d++) {
@@ -577,20 +636,66 @@ describe('nuit d’été autorisée, étiquetée', () => {
     expect(programme.windows.some((w) => w.reason.includes('nuit d’été'))).toBe(true);
   });
 
-  it('verdict nuit chaude : prêt ; nuit fraîche : pas encore', async () => {
+  it('programme intersaison douce : fenêtre nocturne possible et étiquetée', () => {
+    const records: VmiRecord[] = [];
+    for (let d = 1; d <= 7; d++) {
+      records.push(record({
+        t: new Date(2026, 3, 15 - d, 23).getTime(), seasonCode: 2,
+        salonTemp: 22, salonHumidity: 52,
+      }));
+    }
+    const now = new Date(2026, 3, 15, 21, 30).getTime();
+    const fc: Forecast = {
+      fetchedAt: now,
+      hours: Array.from({ length: 30 }, (_, i) => ({
+        t: new Date(2026, 3, 15, 21).getTime() + i * H, tempC: 15, rhPct: 70,
+      })),
+    };
+    const programme = dailyProgramme(
+      prepareRows(records).rows, fc, DEFAULT_THRESHOLDS, now);
+    const nightWindow = programme.windows.find((w) => w.mode > 1
+      && w.start <= new Date(2026, 3, 15, 23).getTime()
+      && w.end > new Date(2026, 3, 15, 23).getTime());
+    expect(nightWindow).toBeDefined();
+    expect(programme.windows.some(
+      (w) => w.reason.includes('nuit d’intersaison'))).toBe(true);
+    // Titre cohérent : jamais « Nuit : rester en mode 1 » sur la fenêtre.
+    expect(nightWindow!.headline).not.toContain('Nuit : rester');
+  });
+
+  it('verdict nuit : été/intersaison douce prêt, hiver/froid/inconnu pas encore', async () => {
     const { startVerdict } = await import('./regulation');
     const night = new Date(2026, 6, 15, 23).getTime();
     const hot = startVerdict({
       connected: true, at: night, salonTempC: 26, salonRhPct: 55,
-      incomingTempC: 19, incomingRhPct: 60,
+      incomingTempC: 19, incomingRhPct: 60, seasonCode: 0,
     }, DEFAULT_THRESHOLDS, night);
     expect(hot.status).toBe('pret');
-    expect(hot.reasons.join(' ')).toContain('refroidissement nocturne');
-    const cool = startVerdict({
-      connected: true, at: night, salonTempC: 21, salonRhPct: 50,
-      incomingTempC: 12, incomingRhPct: 70,
+    expect(hot.reasons.join(' ')).toContain('nuit d’été (non validée)');
+    // Intersaison douce, mêmes garde-fous : prêt, étiqueté.
+    const mid = startVerdict({
+      connected: true, at: night, salonTempC: 21, salonRhPct: 52,
+      incomingTempC: 12, incomingRhPct: 70, seasonCode: 2,
     }, DEFAULT_THRESHOLDS, night);
-    expect(cool.status).toBe('pas-encore');
+    expect(mid.status).toBe('pret');
+    expect(mid.reasons.join(' ')).toContain('nuit d’intersaison (non validée)');
+    // Même nuit en hiver Saison 1 : bloquée.
+    expect(startVerdict({
+      connected: true, at: night, salonTempC: 21, salonRhPct: 52,
+      incomingTempC: 12, incomingRhPct: 70, seasonCode: 1,
+    }, DEFAULT_THRESHOLDS, night).status).toBe('pas-encore');
+    // Intersaison trop froide dehors : bloquée.
+    const cold = startVerdict({
+      connected: true, at: night, salonTempC: 21, salonRhPct: 52,
+      incomingTempC: 4, incomingRhPct: 70, seasonCode: 2,
+    }, DEFAULT_THRESHOLDS, night);
+    expect(cold.status).toBe('pas-encore');
+    expect(cold.reasons.join(' ')).toContain('trop froide');
+    // Saison inconnue : prudence.
+    expect(startVerdict({
+      connected: true, at: night, salonTempC: 21, salonRhPct: 52,
+      incomingTempC: 12, incomingRhPct: 70,
+    }, DEFAULT_THRESHOLDS, night).status).toBe('pas-encore');
   });
 });
 

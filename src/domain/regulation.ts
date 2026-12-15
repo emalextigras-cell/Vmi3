@@ -19,10 +19,11 @@
  * le profil historique par heure (dit explicitement). ΔHA attendu =
  * HA salon prévue (profil) − HA extérieur prévu. Garde-fous croisés :
  * jamais de montée si extérieur froid, salon prévu froid, HR salon
- * haute, air entrant saturé à écart faible, ou nuit (22 h-6 h :
- * sommeil et salon qui refroidit, fenêtre non proposée par défaut
- * sauf en été, saison 0 ou salon chaud et air entrant nettement
- * plus frais : refroidissement nocturne bénéfique, étiqueté). Le verdict de démarrage, calculé par l'application sur
+ * haute, air entrant saturé à écart faible, ou nuit d'hiver
+ * (22 h-6 h, Saison 1) ou nuit trop froide ; en été (Saison 0)
+ * et intersaison (Saison 2) douce, fenêtre nocturne bornée
+ * possible sous les mêmes garde-fous, étiquetée non validée.
+ * Le verdict de démarrage, calculé par l'application sur
  * mesures fraîches quand Alexis est connecté, corrige la prévision
  * au moment de changer de mode : ce n'est pas à lui de vérifier.
  * Tous les seuils sont des heuristiques étiquetées et réglables.
@@ -33,7 +34,7 @@ import { absoluteHumidity } from './psychrometry';
 import { medianOfNullable, weightedMedian, weightedQuantile } from './statistics';
 import { summarizeByMode, type ModeSummary } from './analysis';
 import {
-  deriveMode2State, evaluateMode2, isNightHour,
+  deriveMode2State, evaluateMode2,
   type Mode2Config, type Mode2Decision, type Mode2State,
 } from './mode2-rule';
 export { isNightHour } from './mode2-rule';
@@ -434,9 +435,8 @@ interface HourInput {
   /** Température de décision d'entrée (quantile bas, voir profil). */
   salonDecisionTempC: number | null;
   salonRhPct: number | null;
-  /** Nuit d'été autorisée (saison 0 ou refroidissement bénéfique). */
-  summerNight: boolean;
-  winter: boolean;
+  /** Code Saison VMI le plus récent (0 été, 1 hiver, 2 intersaison). */
+  seasonCode: number | null;
 }
 
 // --- Profil horaire salon (7 derniers jours) -------------------------------
@@ -587,13 +587,6 @@ export function dailyProgramme(
   const profile = salonHourlyProfile(sorted, now);
   const latestSeason = [...sorted].reverse()
     .find((r) => r.record.seasonCode !== null)?.record.seasonCode ?? null;
-  // Nuit d'été : saison 0 (été documenté) ou conditions chaudes
-  // justifiées, salon ≥ 24 °C et air entrant au moins 3 °C plus
-  // frais : ventiler refroidit, bénéfice étiqueté dans la raison.
-  const summerNight = (salonTemp: number | null, outdoorTemp: number | null): boolean =>
-    latestSeason === 0
-    || (salonTemp !== null && outdoorTemp !== null
-      && salonTemp >= 24 && outdoorTemp >= 15 && outdoorTemp <= salonTemp - 3);
   const salonProfileReadings = profile.reduce((sum, h) => sum + h.count, 0);
   // Salon prévu à une heure : profil 7 j si au moins 2 relevés à
   // cette heure, sinon repli sur les valeurs récentes (dit dans l'UI).
@@ -636,8 +629,7 @@ export function dailyProgramme(
           expectedDeltaHa: salon.ha !== null && outHa !== null ? salon.ha - outHa : null,
           salonTempC: salon.tempC, salonDecisionTempC: salon.decisionTempC,
           salonRhPct: salon.rhPct,
-          summerNight: summerNight(salon.tempC, h.tempC),
-          winter: latestSeason !== 0,
+          seasonCode: latestSeason,
         });
       }
     }
@@ -656,9 +648,7 @@ export function dailyProgramme(
         expectedDeltaHa: medianOfNullable(sameHour.map((r) => r.psychro.deltaHa)),
         salonTempC: salon.tempC, salonDecisionTempC: salon.decisionTempC,
         salonRhPct: salon.rhPct,
-        summerNight: summerNight(salon.tempC,
-          medianOfNullable(sameHour.map((r) => usableValue(r, 'incomingTemp')))),
-        winter: latestSeason !== 0,
+        seasonCode: latestSeason,
       });
     }
   }
@@ -691,8 +681,7 @@ export function dailyProgramme(
     const decision = evaluateMode2(ruleState, {
       t: hour.t, salonTempC: decisionTempC, salonRhPct: hour.salonRhPct,
       incomingTempC: hour.outdoorTempC, incomingRhPct: hour.outdoorRhPct,
-      deltaHa: hour.expectedDeltaHa, summerNight: hour.summerNight,
-      winter: hour.winter,
+      deltaHa: hour.expectedDeltaHa, seasonCode: hour.seasonCode,
     }, mode2Config(thresholds));
     ruleState = decision.nextState;
     const details = [...decision.reasons, ...decision.warnings];
@@ -710,7 +699,16 @@ export function dailyProgramme(
     // démarrage) ou fenêtre prévue sous 1,5 fois le seuil d'écart.
     const ratio = hour.expectedDeltaHa !== null && decision.entryDeltaHa
       ? hour.expectedDeltaHa / decision.entryDeltaHa : null;
-    const limit = decision.mode >= 2
+    // La nuit bloquante (hiver Saison 1, saison inconnue, ou nuit
+    // trop froide hors hiver) est un garde-fou catégorique, pas un
+    // cas limite de bruit : elle doit rester la raison principale
+    // et fusionner 22 h-6 h en un seul créneau, même si une heure
+    // de nuit est par ailleurs proche d'un seuil (bug 15/12 : nuit
+    // découpée 22 h-0 h « nuit », 0 h-2 h « limite », 2 h-6 h
+    // « nuit »). En été/intersaison douce, la nuit n'est pas une
+    // catégorie bloquante : les garde-fous habituels tranchent.
+    const limit = decision.category === 'nuit' ? false
+      : decision.mode >= 2
       ? ratio !== null && ratio < PLANNING_FIRM_FACTOR
       : (hour.salonRhPct !== null && hour.salonRhPct >= 48
           && hour.salonRhPct < 50)
@@ -718,7 +716,7 @@ export function dailyProgramme(
         || (decisionTempC !== null
           && decisionTempC >= thresholds.minSalonTempC
           && decisionTempC < thresholds.minSalonTempC + 0.5)
-        || (hour.winter && hour.outdoorTempC !== null
+        || (hour.outdoorTempC !== null
           && hour.outdoorTempC >= thresholds.minOutdoorTempC
           && hour.outdoorTempC < thresholds.minOutdoorTempC + 1);
     const last = segments[segments.length - 1];
@@ -760,23 +758,21 @@ export function dailyProgramme(
         ? segment.limit
           ? `Limite : fenêtre mode ${segment.mode} possible, à confirmer au démarrage.`
           : `Écart prévu franc : fenêtre mode ${segment.mode} possible, à confirmer au démarrage.`
-        : segment.limit
-          ? 'Limite, dans le bruit : rester en mode 1.'
-          : (HEADLINES[segment.category] ?? 'Rester en mode 1.'),
+        : segment.category === 'nuit'
+          ? HEADLINES.nuit!
+          : segment.limit
+            ? 'Limite, dans le bruit : rester en mode 1.'
+            : (HEADLINES[segment.category] ?? 'Rester en mode 1.'),
       details: segment.details,
       limit: segment.limit,
-      reason: segment.mode > 1 && segment.hours.some(
-            (h) => h.summerNight && isNightHour(h.t))
-          && !segment.firstReason.includes('nuit d’été')
-          ? `nuit d’été, refroidissement nocturne : ${segment.firstReason}`
-          : segment.firstReason,
+      reason: segment.firstReason,
       salonTempC: meanOf(segment.hours.map((h) => h.salonTempC)),
       startConditions: segment.mode === 1 ? null
         : `Démarrer seulement si le verdict de démarrage, calculé par `
           + `l’application sur mesures fraîches, dit « conditions remplies » : `
           + `salon ≥ ${fmtFr(thresholds.minSalonTempC + 0.5, 1)} °C, HR salon `
           + `≥ 50 %, écart ΔHA au moins max(1,0 ; 0,09 × écart de température) `
-          + `g/m³, extérieur d’hiver ≥ ${fmtFr(thresholds.minOutdoorTempC + 1)} °C. `
+          + `g/m³, extérieur ≥ ${fmtFr(thresholds.minOutdoorTempC + 1)} °C. `
           + `Air entrant saturé ou HR salon au-dessus de `
           + `${fmtFr(thresholds.maxSalonRhPct)} % : avertissement affiché, pas `
           + `blocage. Sinon attendre, par exemple la chauffe.`,
@@ -802,8 +798,12 @@ export interface StartVerdictInput {
   incomingRhPct: number | null;
   /** État explicite de la règle (déduit de l'historique réel). */
   state?: Mode2State;
-  /** Saison été : garde-fou extérieur d'hiver inapplicable. */
-  summer?: boolean;
+  /**
+   * Code Saison VMI le plus récent (0 été, 1 hiver, 2
+   * intersaison) ; absent/null = inconnu, nuit bloquée par
+   * prudence. Fourni par l'UI depuis l'historique.
+   */
+  seasonCode?: number | null;
 }
 
 export interface StartVerdict {
@@ -838,8 +838,18 @@ export function startVerdict(
   const unavailable = (why: string): StartVerdict => ({
     status: 'indisponible', mode: 1, deltaHa: null, reasons: [why],
     warnings: [], decision: null,
-    headline: 'Verdict de démarrage indisponible : connecte-toi à la VMI '
-      + 'pour que l’application vérifie les conditions réelles.',
+    // Connecté mais mesures pas encore fraîches/complètes (juste
+    // après la connexion, pendant le téléchargement automatique
+    // de l'historique qui suspend le polling, ou flux salon/sondes
+    // pas encore publiés) : ne jamais dire « connecte-toi » ni
+    // « pas de connexion » alors que la bannière dit connecté
+    // (bug 15/12, build 134).
+    headline: input.connected
+      ? 'Verdict de démarrage indisponible pour l’instant : connexion '
+        + 'Bluetooth active, en attente de mesures fraîches complètes '
+        + 'du salon et de l’air entrant.'
+      : 'Verdict de démarrage indisponible : connecte-toi à la VMI '
+        + 'pour que l’application vérifie les conditions réelles.',
   });
   if (!input.connected) return unavailable('Pas de connexion Bluetooth en cours.');
   if (input.at === undefined || now - input.at > VERDICT_MAX_AGE_MS) {
@@ -854,13 +864,11 @@ export function startVerdict(
   const incomingHa = absoluteHumidity(incomingTempC, incomingRhPct);
   const deltaHa = salonHa !== null && incomingHa !== null
     ? salonHa - incomingHa : null;
-  const summerNight = salonTempC >= 24 && incomingTempC >= 15
-    && incomingTempC <= salonTempC - 3;
   const decision = evaluateMode2(
     input.state ?? { phase: 'mode1', since: now },
     {
       t: now, salonTempC, salonRhPct, incomingTempC, incomingRhPct,
-      deltaHa, summerNight, winter: !(input.summer ?? summerNight),
+      deltaHa, seasonCode: input.seasonCode ?? null,
     },
     mode2Config(thresholds));
   const values = `salon ${fmtFr(salonTempC, 1)} °C / ${fmtFr(salonRhPct)} % HR, `

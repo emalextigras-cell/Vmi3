@@ -22,7 +22,7 @@ export function AnalysesTab({
   selection, onSelectionChange, availableRange, drying, motor,
   regulation, recentRows, analysisFloor, floorExcluded,
   onAnalysisFloorChange,
-  forecast, forecastTried, conditions,
+  forecast, forecastTried, conditions, connected, liveConditionsAt,
 }: {
   period: PeriodId; setPeriod: (p: PeriodId) => void;
   periodRows: { rows: PreparedRow[]; quality: QualityReport };
@@ -49,6 +49,8 @@ export function AnalysesTab({
   forecast?: Forecast | null | undefined;
   forecastTried?: boolean | undefined;
   conditions?: ConditionsSnapshot | null | undefined;
+  connected?: boolean | undefined;
+  liveConditionsAt?: number | undefined;
 }): React.JSX.Element {
   const effective = selection ?? presetPeriod(period);
   return (
@@ -190,7 +192,9 @@ export function AnalysesTab({
               analysisFloor={analysisFloor} floorExcluded={floorExcluded ?? 0}
               onAnalysisFloorChange={onAnalysisFloorChange}
               forecast={forecast ?? null} forecastTried={forecastTried ?? false}
-              conditions={conditions ?? null} />
+              conditions={conditions ?? null}
+              connected={connected ?? false}
+              liveConditionsAt={liveConditionsAt} />
           )}
 
           <h3>Énergie ventilateur estimée</h3>
