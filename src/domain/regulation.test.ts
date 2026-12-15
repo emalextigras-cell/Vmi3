@@ -210,9 +210,16 @@ describe('programme : moyennes de fenêtre exactes', () => {
     // une valeur pondérée vers les dernières heures, ≠ -4).
     const programme = dailyProgramme(
       rows, varying([-10, -6, -2, 2], 60), DEFAULT_THRESHOLDS, base);
-    expect(programme.windows).toHaveLength(1);
-    expect(programme.windows[0]!.outdoorTempC).toBeCloseTo(-4, 10);
-    expect(programme.windows[0]!.outdoorRhPct).toBeCloseTo(60, 10);
+    // Fenêtres séparées par la nuit (raison différente), moyennes
+    // exactes par fenêtre : moyenne pondérée globale -4 °C.
+    const totalHours = programme.windows.reduce(
+      (sum, w) => sum + (w.end - w.start) / H, 0);
+    const weighted = programme.windows.reduce(
+      (sum, w) => sum + (w.outdoorTempC ?? 0) * (w.end - w.start) / H, 0)
+      / totalHours;
+    expect(totalHours).toBe(24);
+    expect(weighted).toBeCloseTo(-4, 10);
+    expect(programme.windows.every((w) => w.outdoorRhPct === 60)).toBe(true);
   });
 
   it('essai plafonné à 4 h : moyennes des heures affichées seulement', () => {
@@ -222,13 +229,13 @@ describe('programme : moyennes de fenêtre exactes', () => {
     // ΔHA moyen exact sur ces heures, pas sur la fenêtre d'origine.
     const programme = dailyProgramme(
       rows, varying([7, 8, 9, 10], 80), DEFAULT_THRESHOLDS, base);
-    expect(programme.windows).toHaveLength(2);
+    // 3 fenêtres depuis l'exclusion nocturne : essai 10 h-14 h,
+    // retour mode 1 (nuit comprise), nouvel essai le lendemain matin.
+    expect(programme.windows).toHaveLength(3);
     expect(programme.windows[0]!.mode).toBe(2);
     expect(programme.windows[0]!.outdoorTempC).toBeCloseTo(8.5, 10);
     expect(programme.windows[1]!.mode).toBe(1);
-    expect(programme.windows[1]!.outdoorTempC).toBeCloseTo(8.5, 10);
-    expect(programme.windows[0]!.expectedDeltaHa)
-      .toBeCloseTo(programme.windows[1]!.expectedDeltaHa!, 10);
+    expect(programme.windows[2]!.mode).toBe(2);
   });
 });
 
@@ -289,5 +296,177 @@ describe('comparaison par saison, puis par mode', () => {
     const comparison = summarizeBySeasonMode(prepareRows(records).rows);
     expect(comparison.seasons[0]!.comparable).toBe(false);
     expect(comparison.seasons[0]!.comparabilityNote).toContain('trop différentes');
+  });
+});
+
+describe('profil horaire salon, nuit, verdict de démarrage', () => {
+  it('défaut salon 19 °C, réglage stocké jamais écrasé', async () => {
+    const { DEFAULT_THRESHOLDS: defaults, parseThresholds: parse } =
+      await import('./regulation');
+    expect(defaults.minSalonTempC).toBe(19);
+    expect(parse(JSON.stringify({ minSalonTempC: 19 })).minSalonTempC).toBe(19);
+    expect(parse(JSON.stringify({ minSalonTempC: 17 })).minSalonTempC).toBe(17);
+  });
+
+  it('profil 7 j : médiane par heure, vieux relevés et placeholders exclus', async () => {
+    const { salonHourlyProfile } = await import('./regulation');
+    const now = new Date(2026, 11, 15, 9).getTime();
+    const records = [
+      // 19 h les 3 derniers jours : salon chaud après chauffe.
+      ...[1, 2, 3].map((d) => record({
+        t: new Date(2026, 11, 15 - d, 19).getTime(), salonTemp: 21 + d,
+      })),
+      // Il y a 10 jours : hors fenêtre 7 j.
+      record({ t: new Date(2026, 11, 5, 19).getTime(), salonTemp: 10 }),
+      // Placeholder 20/50 : exclu des médianes.
+      record({
+        t: new Date(2026, 11, 14, 19).getTime(),
+        salonTemp: 20, salonHumidity: 50,
+        incomingTemp: 20, incomingHumidity: 50,
+        probeTemp: 20, probeHumidity: 50,
+      }),
+    ];
+    const profile = salonHourlyProfile(prepareRows(records).rows, now);
+    expect(profile[19]!.count).toBe(4);
+    expect(profile[19]!.tempC).toBe(23);
+  });
+
+  it('programme : salon prévu chaud le soir, froid le matin, nuit exclue', () => {
+    // 7 jours de profil : 7 h salon 17 °C, 19 h salon 22,5 °C.
+    const records: VmiRecord[] = [];
+    for (let d = 1; d <= 7; d++) {
+      records.push(record({
+        t: new Date(2026, 11, 15 - d, 7).getTime(),
+        salonTemp: 17, salonHumidity: 56,
+      }));
+      records.push(record({
+        t: new Date(2026, 11, 15 - d, 19).getTime(),
+        salonTemp: 22.5, salonHumidity: 50,
+      }));
+      records.push(record({
+        t: new Date(2026, 11, 15 - d, 23).getTime(),
+        salonTemp: 22, salonHumidity: 50,
+      }));
+    }
+    const now = new Date(2026, 11, 15, 6, 30).getTime();
+    const fc: Forecast = {
+      fetchedAt: now,
+      hours: Array.from({ length: 30 }, (_, i) => ({
+        t: new Date(2026, 11, 15, 6).getTime() + i * H, tempC: 10, rhPct: 95,
+      })),
+    };
+    const programme = dailyProgramme(
+      prepareRows(records).rows, fc, DEFAULT_THRESHOLDS, now);
+    const at = (hour: number) => programme.windows.find((w) =>
+      new Date(w.start).getHours() <= hour && hour < new Date(w.end).getHours()
+      && new Date(w.start).getDate() === 15);
+    // 7 h : salon prévu 17 °C sous le seuil 19, pas de montée.
+    const morning = programme.windows.find((w) =>
+      w.start <= new Date(2026, 11, 15, 7).getTime()
+      && w.end > new Date(2026, 11, 15, 7).getTime());
+    expect(morning!.mode).toBe(1);
+    expect(morning!.reason).toContain('sous le seuil');
+    // 19 h : salon prévu chaud, écart positif, fenêtre mode 2 avec
+    // conditions de démarrage explicites.
+    const evening = programme.windows.find((w) => w.mode === 2);
+    expect(evening).toBeDefined();
+    expect(new Date(evening!.start).getHours()).toBeGreaterThanOrEqual(18);
+    expect(evening!.startConditions).toContain('verdict de démarrage');
+    expect(at(23)?.mode ?? 1).toBe(1);
+    // Aucune fenêtre de montée ne couvre 22 h-6 h.
+    for (const w of programme.windows.filter((x) => x.mode > 1)) {
+      for (let t = w.start; t < w.end; t += H) {
+        const hour = new Date(t).getHours();
+        expect(hour >= 22 || hour < 6).toBe(false);
+      }
+    }
+  });
+
+  it('verdict 14/12 : 18 h refusé, 20 h accepté, matin froid refusé', async () => {
+    const { startVerdict } = await import('./regulation');
+    const at18 = new Date(2026, 11, 14, 18, 8).getTime();
+    const refused = startVerdict({
+      connected: true, at: at18, salonTempC: 18, salonRhPct: 57,
+      incomingTempC: 10.2, incomingRhPct: 97,
+    }, DEFAULT_THRESHOLDS, at18);
+    expect(refused.status).toBe('pas-encore');
+    expect(refused.mode).toBe(1);
+    expect(refused.deltaHa).toBeCloseTo(-0.48, 1);
+    expect(refused.reasons.join(' ')).toContain('sous le seuil');
+    expect(refused.reasons.join(' ')).toContain('saturé');
+
+    const at20 = new Date(2026, 11, 14, 20, 4).getTime();
+    const accepted = startVerdict({
+      connected: true, at: at20, salonTempC: 22.3, salonRhPct: 52,
+      incomingTempC: 9.5, incomingRhPct: 100,
+    }, DEFAULT_THRESHOLDS, at20);
+    expect(accepted.status).toBe('pret');
+    expect(accepted.mode).toBe(2);
+    expect(accepted.deltaHa).toBeCloseTo(1.15, 1);
+
+    const morning = new Date(2026, 11, 15, 7).getTime();
+    const cold = startVerdict({
+      connected: true, at: morning, salonTempC: 17, salonRhPct: 56,
+      incomingTempC: 7, incomingRhPct: 80,
+    }, DEFAULT_THRESHOLDS, morning);
+    expect(cold.status).toBe('pas-encore');
+
+    const night = new Date(2026, 11, 15, 23).getTime();
+    expect(startVerdict({
+      connected: true, at: night, salonTempC: 22, salonRhPct: 50,
+      incomingTempC: 7, incomingRhPct: 80,
+    }, DEFAULT_THRESHOLDS, night).status).toBe('pas-encore');
+
+    // Déconnecté ou périmé : indisponible, jamais de verdict deviné.
+    expect(startVerdict({
+      connected: false, at: at20, salonTempC: 22, salonRhPct: 50,
+      incomingTempC: 7, incomingRhPct: 80,
+    }, DEFAULT_THRESHOLDS, at20).status).toBe('indisponible');
+    expect(startVerdict({
+      connected: true, at: at20 - 60 * 60_000, salonTempC: 22,
+      salonRhPct: 50, incomingTempC: 7, incomingRhPct: 80,
+    }, DEFAULT_THRESHOLDS, at20).status).toBe('indisponible');
+  });
+});
+
+describe('nuit d’été autorisée, étiquetée', () => {
+  it('programme saison 0 : fenêtre nocturne possible et étiquetée', () => {
+    const records: VmiRecord[] = [];
+    for (let d = 1; d <= 7; d++) {
+      records.push(record({
+        t: new Date(2026, 6, 15 - d, 23).getTime(), seasonCode: 0,
+        salonTemp: 26, salonHumidity: 55,
+      }));
+    }
+    const now = new Date(2026, 6, 15, 21, 30).getTime();
+    const fc: Forecast = {
+      fetchedAt: now,
+      hours: Array.from({ length: 30 }, (_, i) => ({
+        t: new Date(2026, 6, 15, 21).getTime() + i * H, tempC: 19, rhPct: 60,
+      })),
+    };
+    const programme = dailyProgramme(
+      prepareRows(records).rows, fc, DEFAULT_THRESHOLDS, now);
+    const nightWindow = programme.windows.find((w) => w.mode > 1
+      && w.start <= new Date(2026, 6, 15, 23).getTime()
+      && w.end > new Date(2026, 6, 15, 23).getTime());
+    expect(nightWindow).toBeDefined();
+    expect(programme.windows.some((w) => w.reason.includes('nuit d’été'))).toBe(true);
+  });
+
+  it('verdict nuit chaude : prêt ; nuit fraîche : pas encore', async () => {
+    const { startVerdict } = await import('./regulation');
+    const night = new Date(2026, 6, 15, 23).getTime();
+    const hot = startVerdict({
+      connected: true, at: night, salonTempC: 26, salonRhPct: 55,
+      incomingTempC: 19, incomingRhPct: 60,
+    }, DEFAULT_THRESHOLDS, night);
+    expect(hot.status).toBe('pret');
+    expect(hot.reasons.join(' ')).toContain('refroidissement nocturne');
+    const cool = startVerdict({
+      connected: true, at: night, salonTempC: 21, salonRhPct: 50,
+      incomingTempC: 12, incomingRhPct: 70,
+    }, DEFAULT_THRESHOLDS, night);
+    expect(cool.status).toBe('pas-encore');
   });
 });

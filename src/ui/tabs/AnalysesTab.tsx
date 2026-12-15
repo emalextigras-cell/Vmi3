@@ -15,6 +15,7 @@ import type {
   AnalysisFloor, Forecast, RegulationSummary,
 } from '../../domain/regulation';
 import { RegulationSection } from './RegulationSection';
+import type { ConditionsSnapshot } from '../../domain/conditions';
 
 
 /** Point de graphique nettoyé : placeholder/pic exclu = trou marqué, jamais la valeur brute. */
@@ -28,7 +29,7 @@ export function AnalysesTab({
   selection, onSelectionChange, availableRange, drying, motor,
   regulation, recentRows, analysisFloor, floorExcluded,
   onAnalysisFloorChange,
-  forecast, forecastTried,
+  forecast, forecastTried, conditions,
 }: {
   period: PeriodId; setPeriod: (p: PeriodId) => void;
   periodRows: { rows: PreparedRow[]; quality: QualityReport };
@@ -54,6 +55,7 @@ export function AnalysesTab({
   onAnalysisFloorChange?: ((floor: AnalysisFloor) => void) | undefined;
   forecast?: Forecast | null | undefined;
   forecastTried?: boolean | undefined;
+  conditions?: ConditionsSnapshot | null | undefined;
 }): React.JSX.Element {
   const [localSelection, setLocalSelection] = useState<PeriodSelection | null>(null);
   const effective = selection ?? localSelection ?? presetPeriod(period);
@@ -299,7 +301,8 @@ export function AnalysesTab({
               recentRows={recentRows ?? periodRows.rows}
               analysisFloor={analysisFloor} floorExcluded={floorExcluded ?? 0}
               onAnalysisFloorChange={onAnalysisFloorChange}
-              forecast={forecast ?? null} forecastTried={forecastTried ?? false} />
+              forecast={forecast ?? null} forecastTried={forecastTried ?? false}
+              conditions={conditions ?? null} />
           )}
 
           <h3>Énergie ventilateur estimée</h3>
