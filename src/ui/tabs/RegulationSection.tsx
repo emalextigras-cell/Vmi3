@@ -2,11 +2,12 @@ import { useMemo, useState } from 'react';
 import type { PreparedRow } from '../../domain/quality';
 import {
   dailyProgramme, loadThresholds, nominalAirflow, saveThresholds,
-  summarizeBySeasonMode, WEATHER_PLACE,
+  startVerdict, summarizeBySeasonMode, WEATHER_PLACE,
   type AnalysisFloor, type Forecast, type RegulationSummary,
   type TrialThresholds,
 } from '../../domain/regulation';
 import { fmt } from '../common';
+import type { ConditionsSnapshot } from '../../domain/conditions';
 import { modeLabel, seasonLabel, SOURCE_NOTE } from '../../domain/labels';
 
 const dayTime = (t: number): string => new Date(t).toLocaleString('fr-FR', {
@@ -24,7 +25,7 @@ const hourOnly = (t: number): string =>
  */
 export function RegulationSection({
   regulation, recentRows, analysisFloor, floorExcluded,
-  onAnalysisFloorChange, forecast, forecastTried,
+  onAnalysisFloorChange, forecast, forecastTried, conditions,
 }: {
   regulation: RegulationSummary | null;
   recentRows: PreparedRow[];
@@ -33,11 +34,22 @@ export function RegulationSection({
   onAnalysisFloorChange: (floor: AnalysisFloor) => void;
   forecast: Forecast | null;
   forecastTried: boolean;
+  conditions: ConditionsSnapshot | null;
 }): React.JSX.Element {
   const [thresholds, setThresholds] = useState<TrialThresholds>(() => loadThresholds());
   const programme = useMemo(
     () => dailyProgramme(recentRows, forecast, thresholds),
     [recentRows, forecast, thresholds]);
+  // Verdict calculé par l'application sur mesures fraîches live
+  // seulement : déconnecté ou valeurs anciennes, indisponible dit.
+  const verdict = startVerdict({
+    connected: conditions?.source === 'live',
+    at: conditions?.source === 'live' ? conditions.at : undefined,
+    salonTempC: conditions?.indoor.temp ?? null,
+    salonRhPct: conditions?.indoor.rh ?? null,
+    incomingTempC: conditions?.incoming.temp ?? null,
+    incomingRhPct: conditions?.incoming.rh ?? null,
+  }, thresholds);
   const seasonComparison = useMemo(
     () => summarizeBySeasonMode(recentRows), [recentRows]);
   const mode1Airflow = nominalAirflow(1);
@@ -84,18 +96,27 @@ export function RegulationSection({
       <h3>1. Programme proposé (prochaines 24 h)</h3>
       <p className="muted small">
         {programme.source === 'meteo'
-          ? `Basé sur les prévisions Open-Meteo pour ${WEATHER_PLACE.label}, récupérées à l’ouverture (seules les coordonnées de la commune sortent du téléphone) et l’humidité récente du salon.`
+          ? `Basé sur les prévisions Open-Meteo pour ${WEATHER_PLACE.label}, récupérées à l’ouverture (seules les coordonnées de la commune sortent du téléphone), croisées avec le profil horaire du salon des 7 derniers jours (${programme.salonProfileReadings} relevé(s) : température et humidité prévues par heure, signature indirecte des chauffes du poêle, descriptif pas un modèle thermique).`
           : forecastTried
             ? 'Sans réseau ou prévisions indisponibles : programme basé sur l’historique seul (profil par heure), dit explicitement. Il ne connaît pas la météo à venir.'
             : 'Prévisions météo en cours de récupération ; en attendant, programme basé sur l’historique seul.'}
-        {' '}Fenêtres d’essai réelles, montée bornée à 4 h. Conseil
+        {' '}Fenêtres d’essai réelles, montée bornée à 4 h, aucune
+        fenêtre de montée la nuit (22 h-6 h) par défaut, sauf en été
+        (saison 0 ou salon chaud et air entrant plus frais :
+        refroidissement nocturne étiqueté) : sommeil et salon qui refroidit. Conseil
         seulement, jamais automatique : tu changes les modes à la main,
         l’application ne touche pas à la VMI. Débit nominal théorique
         rapporté par la VMI au palier habituel, pas mesuré dans les gaines.
       </p>
+      <p className={verdict.status === 'pret' ? '' : 'muted'} aria-live="polite">
+        <strong>Verdict de démarrage (calculé par l’application) :</strong>{' '}
+        {verdict.headline}
+        {verdict.reasons.length > 0 && verdict.status !== 'pret'
+          ? ` ${verdict.reasons.join(' ; ')}.` : ''}
+      </p>
       {programme.blockers.length > 0 && (
         <p className="warning" aria-live="polite">
-          Garde-fou actif : aucune montée de mode proposée ({programme.blockers.join(' ; ')}).
+          Garde-fou actif sur les valeurs récentes : aucune montée de mode proposée tant que ça dure ({programme.blockers.join(' ; ')}). Le programme ci-dessous prévoit le salon par heure (profil 7 j).
         </p>
       )}
       <div className="table-wrap">
@@ -118,7 +139,13 @@ export function RegulationSection({
                         ? `, +${fmt((window.nominalAirflow / mode1Airflow - 1) * 100, 0)} % vs mode 1`
                         : '')}
                 </td>
-                <td>{window.reason}</td>
+                <td>{window.reason}
+                  {window.salonTempC !== null
+                    ? ` Salon prévu ~${fmt(window.salonTempC, 1)} °C.` : ''}
+                  {window.startConditions
+                    ? <><br /><span className="muted small">{window.startConditions}</span></>
+                    : null}
+                </td>
               </tr>
             ))}
           </tbody>
@@ -149,10 +176,13 @@ export function RegulationSection({
           </label>
         </div>
         <p className="muted small">
-          Par défaut : rien sous 5 °C extérieur, salon sous 18 °C ou HR
-          salon au-dessus de 65 % ; air entrant saturé à écart faible =
-          mode 1. Un essai de montée est borné à 4 h dans le programme
-          même, puis retour au mode habituel.
+          Par défaut : rien sous 5 °C extérieur, salon sous 19 °C
+          (compromis : 18 laissait démarrer trop tôt, 20 bloquerait
+          l’intersaison humide) ou HR salon au-dessus de 65 % ; air
+          entrant saturé à écart faible = mode 1 ; pas de montée la
+          nuit (22 h-6 h) sauf été chaud, refroidissement nocturne. Ton réglage stocké n’est jamais écrasé par
+          un nouveau défaut. Un essai de montée est borné à 4 h dans
+          le programme même, puis retour au mode habituel.
         </p>
       </details>
 

@@ -390,7 +390,7 @@ export function App(): React.JSX.Element {
           regulation={regulation} recentRows={recentRows}
           analysisFloor={analysisFloor} floorExcluded={floored.excludedCount}
           onAnalysisFloorChange={(floor) => { setAnalysisFloor(floor); saveAnalysisFloor(floor); }}
-          forecast={forecast} forecastTried={forecastTried} />
+          forecast={forecast} forecastTried={forecastTried} conditions={conditions} />
       )}
       {tab === 'donnees' && (
         <DonneesTab session={session} history={history} storedRows={storedRows}
