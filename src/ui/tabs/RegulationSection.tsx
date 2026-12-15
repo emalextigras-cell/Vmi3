@@ -108,10 +108,11 @@ export function RegulationSection({
             ? 'Sans réseau ou prévisions indisponibles : programme basé sur l’historique seul (profil par heure), dit explicitement. Il ne connaît pas la météo à venir.'
             : 'Prévisions météo en cours de récupération ; en attendant, programme basé sur l’historique seul.'}
         {' '}Conseil seulement, jamais automatique : tu changes les
-        modes à la main. Une fenêtre n’est annoncée ferme que si
-        l’écart prévu dépasse nettement le seuil ; « limite » veut
-        dire dans le bruit, mode 1 par défaut, à confirmer au
-        démarrage sur mesures fraîches.
+        modes à la main. « Écart prévu franc » veut dire que l’écart
+        prévu dépasse nettement le seuil, pas que la fenêtre est
+        garantie ; « limite » veut dire dans le bruit, mode 1 par
+        défaut. Dans les deux cas, à confirmer au démarrage sur
+        mesures fraîches.
       </p>
       <p className={verdict.status === 'pret' ? '' : 'muted'} aria-live="polite">
         <strong>Verdict de démarrage (calculé par l’application) :</strong>{' '}

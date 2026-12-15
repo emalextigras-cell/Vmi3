@@ -541,10 +541,12 @@ export function mode2Config(thresholds: TrialThresholds): Mode2Config {
 }
 
 /**
- * Seuil de planning plus strict que le verdict frais : une fenêtre
- * n'est annoncée ferme que si l'écart prévu dépasse 1,5 fois le
- * seuil d'entrée ; entre 1 et 1,5 fois, « limite, possible à
- * confirmer au démarrage ». Calibré le 15/12/2026 en rejouant le
+ * Seuil de planning plus strict que le verdict frais : l'écart
+ * n'est dit « prévu franc » que s'il dépasse 1,5 fois le seuil
+ * d'entrée ; entre 1 et 1,5 fois, « limite, possible à confirmer
+ * au démarrage ». Même franc, l'écart ne garantit pas la fenêtre
+ * (le besoin HR prévu reste la cause principale d'échec) :
+ * toujours « à confirmer au démarrage ». Calibré le 15/12/2026 en rejouant le
  * profil sur l'export 15/11-15/12 (68 cas où les autres conditions
  * d'entrée prévues étaient remplies) : au seuil simple, 75 % des
  * fenêtres prévues étaient confirmées par le réel ; à 1,25 fois,
@@ -757,7 +759,7 @@ export function dailyProgramme(
       headline: segment.mode >= 2
         ? segment.limit
           ? `Limite : fenêtre mode ${segment.mode} possible, à confirmer au démarrage.`
-          : `Fenêtre mode ${segment.mode} prévue, à confirmer au démarrage.`
+          : `Écart prévu franc : fenêtre mode ${segment.mode} possible, à confirmer au démarrage.`
         : segment.limit
           ? 'Limite, dans le bruit : rester en mode 1.'
           : (HEADLINES[segment.category] ?? 'Rester en mode 1.'),

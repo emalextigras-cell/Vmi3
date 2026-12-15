@@ -233,12 +233,13 @@ describe('programme : moyennes de fenêtre exactes', () => {
     const programme = dailyProgramme(
       rows, varying([7, 8, 9, 10], 80), DEFAULT_THRESHOLDS, base);
     // Rythme 4 h mode 2 / 1 h pause rejoué par la règle, nuit exclue.
-    // Fenêtre ferme puis heures « limite » (écart sous 1,5 fois le
+    // Écart prévu franc puis heures « limite » (écart sous 1,5 fois le
     // seuil) affichées à part : moyennes exactes par fenêtre.
     expect(programme.windows.length).toBeGreaterThan(3);
     expect(programme.windows[0]!.mode).toBe(2);
     expect(programme.windows[0]!.limit).toBe(false);
-    expect(programme.windows[0]!.headline).toContain('prévue');
+    expect(programme.windows[0]!.headline).toContain('Écart prévu franc');
+    expect(programme.windows[0]!.headline).toContain('à confirmer au démarrage');
     expect(programme.windows.some((w) => w.limit)).toBe(true);
     const firstHours = (programme.windows[0]!.end
       - programme.windows[0]!.start) / H;
