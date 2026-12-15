@@ -320,7 +320,7 @@ export class HistoryTransfer {
           this.residualLogged = true;
           this.deps.log('history',
             'flood résiduel : la VMI continue d’émettre son tampon après la fin '
-            + 'anticipée du transfert, polling suspendu jusqu’au silence');
+            + 'anticipée du transfert, polling suspendu jusqu’au silence ou à la borne de drainage');
         }
       }
       return;

@@ -92,6 +92,19 @@ function historyFrame(sequence: number, chunkIndex: number, text: string): Uint8
   return bytes;
 }
 
+class FakeVisibility implements VisibilityLike {
+  visibilityState = 'visible';
+  hidden = false;
+  private listeners = new Set<() => void>();
+  addEventListener(_t: 'visibilitychange', l: () => void): void { this.listeners.add(l); }
+  removeEventListener(_t: 'visibilitychange', l: () => void): void { this.listeners.delete(l); }
+  set(state: 'visible' | 'hidden'): void {
+    this.visibilityState = state;
+    this.hidden = state === 'hidden';
+    for (const l of this.listeners) l();
+  }
+}
+
 interface ExtraSpec {
   service: 'command' | 'telemetry'; uuid: string; label: string;
   hang?: boolean; reject?: boolean; indicateOnly?: boolean; emitOnStart?: boolean;
@@ -532,6 +545,62 @@ describe('mise à l’heure et historique', () => {
     expect(session.snapshot().status).toBe('connected');
     expect(session.snapshot().clockSynced).toBe(false);
     expect(session.snapshot().data.state?.volume).toBe(100);
+    await session.disconnect();
+  });
+
+  it('build 136 : historique demandé dès « connecté » attend le premier polling', async () => {
+    // Diagnostic exact : connecté 13:30:54, historique démarré à
+    // +3,7 s avant tout polling, terminé à +9,3 s, puis flood
+    // résiduel ; à +60 s aucun flux reçu, tous « figés ».
+    const { session, command } = makeWorld({
+      historyResponder: (frame, emit) => {
+        if (frame[5] === 0x2c) queueMicrotask(() => emit(notificationFrame(0x50, new Array(15).fill(0))));
+        if (frame[5] === 0x20) queueMicrotask(() => emit(notificationFrame(0x04, [0x02, 0, 0, 0, 0])));
+        if (frame[5] === 0x22) queueMicrotask(() => emit(historyFrame(0, 0, 'Date;Event;Vol\r')));
+      },
+    });
+    let downloading: Promise<void> | null = null;
+    let readyAtConnected: number | null | undefined;
+    const unsubscribe = session.subscribe((snap) => {
+      if (snap.status === 'connected' && downloading === null) {
+        readyAtConnected = snap.autoHistoryReadyAt;
+        // Simule l'ancien effet UI / un clic immédiat.
+        downloading = session.downloadHistory();
+      }
+    });
+    await session.connect();
+    await downloading;
+    unsubscribe();
+    const snap = session.snapshot();
+    const registers = command.writes.map((f) => f[5]);
+    expect(readyAtConnected).toBeNull();
+    expect(snap.autoHistoryReadyAt).not.toBeNull();
+    expect(snap.autoHistoryReadyAt!).toBeGreaterThanOrEqual(snap.connectedAt!);
+    expect(snap.data.state?.volume).toBe(100);
+    expect(snap.data.stateAt).toBeGreaterThanOrEqual(snap.connectedAt!);
+    // Mesures (registre 3) et horloge (0x1A, frame[2]) avant historique.
+    expect(registers.indexOf(3)).toBeGreaterThanOrEqual(0);
+    expect(registers.indexOf(3)).toBeLessThan(registers.indexOf(0x2c));
+    expect(command.writes.findIndex((f) => f[2] === 0x1a))
+      .toBeLessThan(registers.indexOf(0x2c));
+    expect(snap.diagnostic.some((d) => d.step === 'poll.initial')).toBe(true);
+    expect(snap.diagnostic.some((d) => d.step === 'history.auto')).toBe(true);
+    await session.disconnect();
+    expect(session.snapshot().autoHistoryReadyAt).toBeNull();
+  });
+
+  it('retour page visible : polling immédiat sans attendre le tick bridé', async () => {
+    const visibility = new FakeVisibility();
+    const { session, command } = makeWorld({ visibility, pollIntervalMs: 10_000 });
+    await session.connect();
+    const before = command.writes.filter((f) => f[5] === 3).length;
+    visibility.set('hidden');
+    await sleep(20);
+    expect(command.writes.filter((f) => f[5] === 3).length).toBe(before);
+    visibility.set('visible');
+    await sleep(20);
+    expect(command.writes.filter((f) => f[5] === 3).length).toBeGreaterThan(before);
+    expect(session.snapshot().diagnostic.some((d) => d.step === 'visibility')).toBe(true);
     await session.disconnect();
   });
 

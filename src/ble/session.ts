@@ -148,6 +148,11 @@ export class VmiBleSession {
   private releaseLock: (() => void) | null = null;
   private pollTimer: ReturnType<typeof setInterval> | null = null;
   private polling = false;
+  /** Premier polling de la session en cours (isolation historique). */
+  private initialPollPromise: Promise<void> | null = null;
+  private initialPollGeneration: number | null = null;
+  private autoHistoryReadyAt: number | null = null;
+  private readonly visibility: VisibilityLike | undefined;
   private waiters = new Map<string, (n: VmiNotification) => void>();
   private disconnectWaiter: (() => void) | null = null;
   private lastDisconnectedAt: number | null = null;
@@ -185,6 +190,12 @@ export class VmiBleSession {
         : undefined);
     const visibility = deps.visibility === null ? undefined : deps.visibility
       ?? (typeof document !== 'undefined' ? document : undefined);
+    this.visibility = visibility;
+    // Android/WebView bride setInterval/setTimeout page masquée : au
+    // retour visible, ne pas attendre le prochain tick (potentiellement
+    // très retardé) pour rafraîchir les mesures ou constater la borne
+    // de drainage du flood résiduel.
+    this.visibility?.addEventListener('visibilitychange', this.onVisibilityChange);
     this.wakeLock = new ScreenWakeLock(wakeLockApi, visibility, (_held, event, detail) => {
       const messages = {
         acquired: 'verrou d’écran tenu (écran maintenu allumé pendant la session/transfert)',
@@ -227,7 +238,7 @@ export class VmiBleSession {
         // fragments eux-mêmes (constat 14/12/2026).
         if (this.history.drainingResidual()) {
           this.statusDetail = 'Flood historique résiduel en cours : la VMI vide son tampon, '
-            + 'données directes en pause jusqu’au silence.';
+            + 'données directes en pause jusqu’au silence ou à la borne de drainage.';
         }
         const gen = this.generation;
         setTimeout(() => {
@@ -264,6 +275,7 @@ export class VmiBleSession {
       statusDetail: this.statusDetail,
       hasKnownDevice: this.knownDevice !== null && !this.forceReselect,
       clockSynced: this.clockSynced,
+      autoHistoryReadyAt: this.autoHistoryReadyAt,
       wakeLockHeld: this.wakeLock.held,
       wakeLockSupported: this.wakeLock.supported,
       history: this.history.snapshot(),
@@ -403,6 +415,10 @@ export class VmiBleSession {
       this.statusDetail = null;
       this.connectedAt = this.now();
       this.lastValidFrameAt = this.now();
+      this.clockSynced = null;
+      this.autoHistoryReadyAt = null;
+      this.initialPollPromise = null;
+      this.initialPollGeneration = null;
       this.setStatus(this.degradedReasons.length > 0 ? 'degraded' : 'connected');
       this.successfulSessions++;
       this.log('session', `${this.degradedReasons.length > 0 ? 'connecté en mode dégradé' : 'connecté'}`
@@ -418,12 +434,30 @@ export class VmiBleSession {
           .then((mtu) => this.log('gatt.mtu', `MTU négocié : ${mtu} octets`))
           .catch(() => { /* diagnostic optionnel */ });
       }
+      // Isolation des processus (cas réel build 136) : mesures d'abord.
+      // Le statut « connecté » vient d'être publié ; sans garde, l'effet
+      // UI de téléchargement automatique démarrait l'historique avant le
+      // premier polling, le transfert suspendait ce polling, puis le
+      // flood résiduel gardait tous les flux « non reçus / figés » plus
+      // de 60 s. Ici, premier cycle de polling borné (chaque registre a
+      // son timeout de réponse) avant mise à l'heure et avant le signal
+      // autoHistoryReadyAt qui autorise l'historique automatique.
+      this.log('poll.initial', 'premier polling avant historique automatique');
+      await this.startPolling(gen);
+      if (gen !== this.generation) return;
+      const fresh = [this.data.stateAt, this.data.roomAt, this.data.probesAt]
+        .filter((at): at is number => at !== undefined && at >= (this.connectedAt ?? 0));
+      this.log('poll.initial', fresh.length > 0
+        ? `premier polling terminé : ${fresh.length}/3 flux reçus dans cette session`
+        : 'premier polling terminé sans réponse : session poursuivie, watchdog et ticks suivants prennent le relais');
       // Mise à l'heure comme VMI+ (capture BTSnoop : trame 0x1A après les
       // premières lectures, ack 0x23). Écriture autorisée par Alexis le
       // 2026-12-12 ; attente bornée, un ack absent ne bloque pas la session.
       await this.syncClock(gen);
       if (gen !== this.generation) return;
-      this.startPolling(gen);
+      this.autoHistoryReadyAt = this.now();
+      this.log('history.auto', 'mesures initiales et mise à l’heure terminées : historique automatique autorisé');
+      this.emit();
     } catch (e) {
       if (gen !== this.generation) return;
       this.log('connect', `échec : ${errorMessage(e)}`, { errorName: errorName(e) });
@@ -845,6 +879,18 @@ export class VmiBleSession {
     return values as { [K in keyof T]: number | null };
   }
 
+  private onVisibilityChange = (): void => {
+    const visible = this.visibility?.visibilityState
+      ? this.visibility.visibilityState === 'visible'
+      : this.visibility?.hidden !== true;
+    if (!visible) return;
+    if (this.status !== 'connected' && this.status !== 'degraded') return;
+    this.log('visibility', this.history.active
+      ? 'page visible : transfert en cours, polling toujours suspendu'
+      : 'page visible : polling immédiat (timers éventuellement bridés en arrière-plan)');
+    void this.poll(this.generation);
+  };
+
   private onGattDisconnected = (): void => {
     this.log('gatt', 'événement gattserverdisconnected');
     if (this.disconnectWaiter) {
@@ -863,10 +909,19 @@ export class VmiBleSession {
     }
   };
 
-  private startPolling(gen: number): void {
+  private startPolling(gen: number): Promise<void> {
     const tick = (): void => { void this.poll(gen); };
-    tick();
+    const initial = this.poll(gen);
+    this.initialPollPromise = initial;
+    this.initialPollGeneration = gen;
+    void initial.finally(() => {
+      if (this.initialPollPromise === initial) {
+        this.initialPollPromise = null;
+        this.initialPollGeneration = null;
+      }
+    });
     this.pollTimer = setInterval(tick, this.timeouts.pollIntervalMs);
+    return initial;
   }
 
   private async poll(gen: number): Promise<void> {
@@ -883,7 +938,7 @@ export class VmiBleSession {
     if (this.history.active) return;
     if (this.history.drainingResidual()) {
       const detail = 'Flood historique résiduel en cours : la VMI vide son tampon, '
-        + 'données directes en pause jusqu’au silence.';
+        + 'données directes en pause jusqu’au silence ou à la borne de drainage.';
       if (this.statusDetail !== detail) { this.statusDetail = detail; this.emit(); }
       return;
     }
@@ -1020,6 +1075,13 @@ export class VmiBleSession {
    * `full` = « Tout retélécharger », aucun arrêt anticipé.
    */
   async downloadHistory(full = false): Promise<void> {
+    // Même garde pour un clic manuel très précoce : ne jamais laisser
+    // le transfert suspendre le tout premier polling de la session.
+    // L'attente est bornée par les timeouts de réponse du polling.
+    if (this.initialPollPromise && this.initialPollGeneration === this.generation) {
+      this.log('history', 'démarrage différé jusqu’à la fin du premier polling');
+      await this.initialPollPromise;
+    }
     return this.history.download({ full });
   }
 
@@ -1075,6 +1137,9 @@ export class VmiBleSession {
     this.commandChar = null;
     this.telemetryChar = null;
     this.connectedAt = null;
+    this.autoHistoryReadyAt = null;
+    this.initialPollPromise = null;
+    this.initialPollGeneration = null;
     if (confirmed || !this.device?.gatt?.connected) {
       // knownDevice et son écouteur sont conservés pour reconnecter sans sélecteur.
       this.device = null;
