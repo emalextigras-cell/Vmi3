@@ -80,6 +80,12 @@ export const isNightHour = (t: number): boolean => {
 
 const fmtFr = (v: number, digits = 1): string =>
   v.toFixed(digits).replace('.', ',');
+/** HR prévue (médiane de profil, souvent en ,5) : garder la décimale
+ * pour ne pas afficher « 50 % » arrondi alors que la valeur réelle
+ * est sous le seuil d'entrée de 50 % (bug vu le 15/12, fenêtre
+ * 19 h-22 h : « salon à 50 % HR, entrée à partir de 50 % »). */
+const fmtRh = (v: number): string =>
+  fmtFr(v, Number.isInteger(v) ? 0 : 2).replace(/0$/, '');
 const signed = (v: number, digits = 2): string =>
   `${v >= 0 ? '+' : ''}${fmtFr(v, digits)}`;
 
@@ -127,7 +133,7 @@ function entryBlockers(c: Mode2Conditions, config: Mode2Config): { category: str
   if (c.salonRhPct === null) add('inconnu', 'humidité du salon inconnue');
   else if (c.salonRhPct < MODE2_ENTRY_RH_PCT) {
     add('besoin-faible',
-      `pas assez d’humidité à évacuer : salon à ${fmtFr(c.salonRhPct, 0)} % HR, `
+      `pas assez d’humidité à évacuer : salon à ${fmtRh(c.salonRhPct)} % HR, `
       + `entrée à partir de ${MODE2_ENTRY_RH_PCT} % (sortie à ${MODE2_EXIT_RH_PCT} %)`);
   }
   const salonEntry = config.salonExitTempC + 0.5;

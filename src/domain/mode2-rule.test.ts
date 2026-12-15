@@ -66,6 +66,20 @@ describe('règle mode 2 validée 15/12/2026', () => {
     expect(d.reasons.join(' ')).toContain('seuil d’entrée');
   });
 
+  it('borne HR 50 % : 49,5 prévu bloque et s’affiche 49,5, 50,0 entre', () => {
+    // Médiane de profil horaire en ,5 : l’arrondi à l’entier affichait
+    // « salon à 50 % HR, entrée à partir de 50 % » (15/12, 19 h-22 h).
+    const below = evaluateMode2(mode1, cond({
+      salonTempC: 20, salonRhPct: 49.5, incomingTempC: 10, incomingRhPct: 70,
+    }), config);
+    expect(below.action).toBe('rester-mode1');
+    expect(below.reasons.join(' ')).toContain('salon à 49,5 % HR');
+    const at50 = evaluateMode2(mode1, cond({
+      salonTempC: 20, salonRhPct: 50, incomingTempC: 10, incomingRhPct: 70,
+    }), config);
+    expect(at50.action).toBe('entrer');
+  });
+
   it('hystérésis besoin 50/45 et températures entrée/sortie', () => {
     // HR 48 % : pas d'entrée (besoin), mais pas de sortie si déjà dedans.
     expect(evaluateMode2(mode1, cond({ salonRhPct: 48 }), config).action)
