@@ -31,7 +31,12 @@ import { usableValue, type PreparedRow } from './quality';
 import type { VmiRecord } from './records';
 import { absoluteHumidity } from './psychrometry';
 import { medianOfNullable } from './statistics';
-import { DELTA_HA_THRESHOLD, summarizeByMode, type ModeSummary } from './analysis';
+import { summarizeByMode, type ModeSummary } from './analysis';
+import {
+  deriveMode2State, evaluateMode2, isNightHour,
+  type Mode2Config, type Mode2Decision, type Mode2State,
+} from './mode2-rule';
+export { isNightHour } from './mode2-rule';
 
 // --- Exclusion réversible des relevés mal datés ---------------------------
 
@@ -311,14 +316,14 @@ export async function fetchForecast(
 // --- Programme journalier modes 1/2/3 --------------------------------------
 
 export interface TrialThresholds {
-  /** Aucune montée de mode sous cette température extérieure (°C). */
+  /** Sortie si l'extérieur d'hiver passe sous ce seuil (°C) ;
+   * entrée à seuil + 1 (hystérésis). Nom conservé pour les réglages stockés. */
   minOutdoorTempC: number;
-  /** Aucune montée si le salon est sous cette température (°C). */
+  /** Sortie si le salon passe sous ce seuil (°C) ; entrée à seuil + 0,5. */
   minSalonTempC: number;
-  /** Aucune montée si l'HR salon dépasse déjà ce seuil (%). */
+  /** Alerte HR salon haute au-delà de ce seuil (%), pas un blocage. */
   maxSalonRhPct: number;
-  /** Air entrant saturé défavorable au-delà de cette HR extérieure (%)
-   * quand l'écart ΔHA attendu est faible. */
+  /** Avertissement air entrant saturé dès cette HR (%), pas un blocage. */
   maxIncomingRhPct: number;
   /** Mode 3 seulement si ΔHA attendu au-delà de ce seuil (g/m³). */
   mode3DeltaHa: number;
@@ -404,6 +409,8 @@ export interface DailyProgramme {
   source: 'meteo' | 'historique';
   /** Garde-fous qui bloquent toute montée de mode en ce moment. */
   blockers: string[];
+  /** Alertes non bloquantes (HR salon haute) sur valeurs récentes. */
+  alerts: string[];
   salonTempC: number | null;
   salonRhPct: number | null;
   /** Relevés des 7 derniers jours ayant servi au profil horaire salon. */
@@ -421,6 +428,7 @@ interface HourInput {
   salonRhPct: number | null;
   /** Nuit d'été autorisée (saison 0 ou refroidissement bénéfique). */
   summerNight: boolean;
+  winter: boolean;
 }
 
 // --- Profil horaire salon (7 derniers jours) -------------------------------
@@ -457,53 +465,16 @@ export function salonHourlyProfile(
   });
 }
 
-/** Nuit : pas de fenêtre de montée proposée par défaut (22 h-6 h). */
-export const isNightHour = (t: number): boolean => {
-  const hour = new Date(t).getHours();
-  return hour >= 22 || hour < 6;
-};
-
 const fmtFr = (v: number, digits = 0): string => v.toFixed(digits).replace('.', ',');
 
-/**
- * Mode conseillé pour une heure. Garde-fous d'abord : extérieur froid,
- * salon froid, HR salon haute, air saturé à faible écart → mode 1
- * (jamais de montée). Sinon ΔHA attendu fort → mode 3, favorable →
- * mode 2, neutre/humidifiant → mode 1. Heuristiques étiquetées.
- */
-function adviseHour(
-  hour: HourInput, thresholds: TrialThresholds,
-): { mode: 1 | 2 | 3; reason: string; category: string } {
-  const salonTempC = hour.salonTempC;
-  const salonRhPct = hour.salonRhPct;
-  const delta = hour.expectedDeltaHa;
-  const deltaText = delta === null ? 'écart ΔHA inconnu'
-    : `ΔHA attendu ${delta >= 0 ? '+' : ''}${fmtFr(delta, 1)} g/m³`;
-  const tempText = hour.outdoorTempC === null ? 'température extérieure inconnue'
-    : `extérieur ${fmtFr(hour.outdoorTempC, 1)} °C`;
-  if (isNightHour(hour.t) && !hour.summerNight) {
-    return { mode: 1, category: 'nuit', reason: `nuit (22 h-6 h) : pas de fenêtre de montée proposée par défaut, sommeil et salon qui refroidit (${tempText}, ${deltaText}).` };
-  }
-  if (hour.outdoorTempC !== null && hour.outdoorTempC < thresholds.minOutdoorTempC) {
-    return { mode: 1, category: 'froid-ext', reason: `${tempText}, sous le seuil froid de ${fmtFr(thresholds.minOutdoorTempC)} °C : monter le débit refroidirait la maison (${deltaText}).` };
-  }
-  if (salonTempC !== null && salonTempC < thresholds.minSalonTempC) {
-    return { mode: 1, category: 'salon-froid', reason: `salon à ${fmtFr(salonTempC, 1)} °C, sous le seuil de ${fmtFr(thresholds.minSalonTempC)} °C : pas de montée tant que la maison n'est pas assez chaude (${tempText}, ${deltaText}).` };
-  }
-  if (salonRhPct !== null && salonRhPct > thresholds.maxSalonRhPct) {
-    return { mode: 1, category: 'hr-haute', reason: `HR salon déjà haute (${fmtFr(salonRhPct)} %, seuil ${fmtFr(thresholds.maxSalonRhPct)} %) : pas d'essai de montée, laisser la régulation travailler (${tempText}, ${deltaText}).` };
-  }
-  if (hour.outdoorRhPct !== null && hour.outdoorRhPct >= thresholds.maxIncomingRhPct
-    && (delta === null || delta <= DELTA_HA_THRESHOLD)) {
-    return { mode: 1, category: 'sature', reason: `air entrant saturé (${fmtFr(hour.outdoorRhPct)} % HR) et écart faible : ventiler fort n'assécherait rien (${tempText}, ${deltaText}).` };
-  }
-  if (delta !== null && delta > thresholds.mode3DeltaHa) {
-    return { mode: 3, category: 'mode3', reason: `${hour.summerNight && isNightHour(hour.t) ? 'nuit d’été, refroidissement nocturne : ' : ''}air entrant nettement plus sec, ${deltaText}, ${tempText} : fenêtre d'essai mode 3 pour évacuer l'humidité, bornée à cette plage.` };
-  }
-  if (delta !== null && delta > DELTA_HA_THRESHOLD) {
-    return { mode: 2, category: 'mode2', reason: `${hour.summerNight && isNightHour(hour.t) ? 'nuit d’été, refroidissement nocturne : ' : ''}conditions favorables à l'assèchement, ${deltaText}, ${tempText} : fenêtre d'essai mode 2.` };
-  }
-  return { mode: 1, category: 'ecart-faible', reason: `écart faible ou défavorable, ${deltaText}, ${tempText} : rester en mode 1, monter le débit sécherait peu.` };
+export function mode2Config(thresholds: TrialThresholds): Mode2Config {
+  return {
+    salonExitTempC: thresholds.minSalonTempC,
+    outdoorExitTempC: thresholds.minOutdoorTempC,
+    salonRhAlertPct: thresholds.maxSalonRhPct,
+    incomingSaturationRhPct: thresholds.maxIncomingRhPct,
+    mode3DeltaHa: thresholds.mode3DeltaHa,
+  };
 }
 
 /**
@@ -547,11 +518,12 @@ export function dailyProgramme(
   };
 
   const blockers: string[] = [];
-  if (salonTempC !== null && salonTempC < thresholds.minSalonTempC) {
-    blockers.push(`salon à ${fmtFr(salonTempC, 1)} °C (seuil ${fmtFr(thresholds.minSalonTempC)} °C)`);
+  const alerts: string[] = [];
+  if (salonTempC !== null && salonTempC < thresholds.minSalonTempC + 0.5) {
+    blockers.push(`salon à ${fmtFr(salonTempC, 1)} °C (démarrage à partir de ${fmtFr(thresholds.minSalonTempC + 0.5, 1)} °C)`);
   }
   if (salonRhPct !== null && salonRhPct > thresholds.maxSalonRhPct) {
-    blockers.push(`HR salon à ${fmtFr(salonRhPct)} % (seuil ${fmtFr(thresholds.maxSalonRhPct)} %)`);
+    alerts.push(`alerte humidité haute : HR salon à ${fmtFr(salonRhPct)} % (au-dessus de ${fmtFr(thresholds.maxSalonRhPct)} %) : vérifier chauffe et sources d’humidité, pas un blocage en soi`);
   }
 
   const startHour = new Date(now);
@@ -572,6 +544,7 @@ export function dailyProgramme(
           expectedDeltaHa: salon.ha !== null && outHa !== null ? salon.ha - outHa : null,
           salonTempC: salon.tempC, salonRhPct: salon.rhPct,
           summerNight: summerNight(salon.tempC, h.tempC),
+          winter: latestSeason !== 0,
         });
       }
     }
@@ -591,6 +564,7 @@ export function dailyProgramme(
         salonTempC: salon.tempC, salonRhPct: salon.rhPct,
         summerNight: summerNight(salon.tempC,
           medianOfNullable(sameHour.map((r) => usableValue(r, 'incomingTemp')))),
+        winter: latestSeason !== 0,
       });
     }
   }
@@ -606,47 +580,34 @@ export function dailyProgramme(
     /** Raison de la première heure du segment (conditions réelles). */
     firstReason: string;
     category: string;
-    /** Retour mode 1 après essai borné à 4 h : raison dédiée. */
-    cappedReturn: boolean;
   }
   const segments: Segment[] = [];
+  // Règle mode 2 rejouée heure par heure avec son état explicite,
+  // en partant de l'état réel déduit de l'historique : fenêtre
+  // bornée 4 h, pause 1 h, nouvelle vérification, hystérésis.
+  let ruleState = deriveMode2State(sorted, now);
   for (const hour of hours) {
-    const advice = adviseHour(hour, thresholds);
+    const decision = evaluateMode2(ruleState, {
+      t: hour.t, salonTempC: hour.salonTempC, salonRhPct: hour.salonRhPct,
+      incomingTempC: hour.outdoorTempC, incomingRhPct: hour.outdoorRhPct,
+      deltaHa: hour.expectedDeltaHa, summerNight: hour.summerNight,
+      winter: hour.winter,
+    }, mode2Config(thresholds));
+    ruleState = decision.nextState;
+    const reason = [...decision.reasons, ...decision.warnings].join(' ; ');
     const last = segments[segments.length - 1];
     const lastHour = last?.hours[last.hours.length - 1];
-    // Même mode mais raison différente (matin froid puis air saturé) :
-    // segments séparés, raison de chaque fenêtre juste.
-    if (last && last.mode === advice.mode && last.category === advice.category
+    if (last && last.mode === decision.mode && last.category === decision.category
       && lastHour && lastHour.t + 3_600_000 === hour.t) {
       last.hours.push(hour);
     } else {
-      segments.push({ mode: advice.mode, hours: [hour], firstReason: advice.reason, category: advice.category, cappedReturn: false });
+      segments.push({
+        mode: decision.mode, hours: [hour], firstReason: reason,
+        category: decision.category,
+      });
     }
   }
-  // Fenêtres d'essai réelles : une montée est bornée à 4 h dans
-  // l'affichage même (ex. mode 2 de 18 h à 22 h, puis mode 1), pas une
-  // fenêtre de conditions de 17 h avec un calcul à faire par Alexis.
-  const capped: Segment[] = [];
-  for (const segment of segments) {
-    if (segment.mode !== 1 && segment.hours.length > 4) {
-      capped.push({ ...segment, hours: segment.hours.slice(0, 4), cappedReturn: false });
-      capped.push({ mode: 1, hours: segment.hours.slice(4), firstReason: segment.firstReason, category: 'retour', cappedReturn: true });
-    } else {
-      capped.push(segment);
-    }
-  }
-  const mergedSegments: Segment[] = [];
-  for (const segment of capped) {
-    const last = mergedSegments[mergedSegments.length - 1];
-    const lastHour = last?.hours[last.hours.length - 1];
-    if (last && last.mode === 1 && segment.mode === 1 && lastHour
-      && (last.cappedReturn || last.category === segment.category)
-      && segment.hours[0] && lastHour.t + 3_600_000 === segment.hours[0].t) {
-      last.hours.push(...segment.hours);
-    } else {
-      mergedSegments.push({ ...segment, hours: [...segment.hours] });
-    }
-  }
+  const mergedSegments = segments;
   const meanOf = (values: (number | null)[]): number | null => {
     const present = values.filter((v): v is number => v !== null);
     return present.length
@@ -668,9 +629,7 @@ export function dailyProgramme(
       // Raison de la première heure : régénérer sur les moyennes
       // d'une fenêtre hétérogène donnait une raison fausse (ex.
       // matin froid noyé dans une journée chaude).
-      reason: segment.cappedReturn
-        ? 'retour au mode habituel après l’essai borné à 4 h, puis comparer avant/après sur les relevés.'
-        : segment.mode > 1 && segment.hours.some(
+      reason: segment.mode > 1 && segment.hours.some(
             (h) => h.summerNight && isNightHour(h.t))
           && !segment.firstReason.includes('nuit d’été')
           ? `nuit d’été, refroidissement nocturne : ${segment.firstReason}`
@@ -679,10 +638,12 @@ export function dailyProgramme(
       startConditions: segment.mode === 1 ? null
         : `Démarrer seulement si le verdict de démarrage, calculé par `
           + `l’application sur mesures fraîches, dit « conditions remplies » : `
-          + `salon ≥ ${fmtFr(thresholds.minSalonTempC)} °C, écart ΔHA `
-          + `> ${fmtFr(DELTA_HA_THRESHOLD, 1)} g/m³, extérieur `
-          + `≥ ${fmtFr(thresholds.minOutdoorTempC)} °C, air entrant pas `
-          + `saturé à écart faible. Sinon attendre, par exemple la chauffe.`,
+          + `salon ≥ ${fmtFr(thresholds.minSalonTempC + 0.5, 1)} °C, HR salon `
+          + `≥ 50 %, écart ΔHA au moins max(1,0 ; 0,09 × écart de température) `
+          + `g/m³, extérieur d’hiver ≥ ${fmtFr(thresholds.minOutdoorTempC + 1)} °C. `
+          + `Air entrant saturé ou HR salon au-dessus de `
+          + `${fmtFr(thresholds.maxSalonRhPct)} % : avertissement affiché, pas `
+          + `blocage. Sinon attendre, par exemple la chauffe.`,
       expectedDeltaHa,
       outdoorTempC,
       outdoorRhPct,
@@ -690,7 +651,7 @@ export function dailyProgramme(
       renewalPerHour: airflow !== null && volume ? airflow / volume : null,
     };
   });
-  return { windows: merged, source, blockers, salonTempC, salonRhPct, salonProfileReadings };
+  return { windows: merged, source, blockers, alerts, salonTempC, salonRhPct, salonProfileReadings };
 }
 
 // --- Verdict de démarrage (mesures fraîches, connecté) ---------------------
@@ -703,6 +664,10 @@ export interface StartVerdictInput {
   salonRhPct: number | null;
   incomingTempC: number | null;
   incomingRhPct: number | null;
+  /** État explicite de la règle (déduit de l'historique réel). */
+  state?: Mode2State;
+  /** Saison été : garde-fou extérieur d'hiver inapplicable. */
+  summer?: boolean;
 }
 
 export interface StartVerdict {
@@ -713,6 +678,10 @@ export interface StartVerdict {
   headline: string;
   /** Raisons chiffrées, une par condition vérifiée. */
   reasons: string[];
+  /** Avertissements non bloquants (saturation, HR haute). */
+  warnings: string[];
+  /** Décision complète de la règle, null si indisponible. */
+  decision: Mode2Decision | null;
   deltaHa: number | null;
 }
 
@@ -732,6 +701,7 @@ export function startVerdict(
 ): StartVerdict {
   const unavailable = (why: string): StartVerdict => ({
     status: 'indisponible', mode: 1, deltaHa: null, reasons: [why],
+    warnings: [], decision: null,
     headline: 'Verdict de démarrage indisponible : connecte-toi à la VMI '
       + 'pour que l’application vérifie les conditions réelles.',
   });
@@ -748,50 +718,35 @@ export function startVerdict(
   const incomingHa = absoluteHumidity(incomingTempC, incomingRhPct);
   const deltaHa = salonHa !== null && incomingHa !== null
     ? salonHa - incomingHa : null;
-  const blockers: string[] = [];
   const summerNight = salonTempC >= 24 && incomingTempC >= 15
     && incomingTempC <= salonTempC - 3;
-  if (isNightHour(now) && !summerNight) {
-    blockers.push('nuit (22 h-6 h) : pas de montée proposée par défaut, sauf été chaud');
-  }
-  if (incomingTempC < thresholds.minOutdoorTempC) {
-    blockers.push(`air entrant à ${fmtFr(incomingTempC, 1)} °C, sous le seuil `
-      + `froid de ${fmtFr(thresholds.minOutdoorTempC)} °C : monter refroidirait`);
-  }
-  if (salonTempC < thresholds.minSalonTempC) {
-    blockers.push(`salon à ${fmtFr(salonTempC, 1)} °C, sous le seuil de `
-      + `${fmtFr(thresholds.minSalonTempC)} °C : attendre la chauffe`);
-  }
-  if (salonRhPct > thresholds.maxSalonRhPct) {
-    blockers.push(`HR salon déjà haute (${fmtFr(salonRhPct)} %, seuil `
-      + `${fmtFr(thresholds.maxSalonRhPct)} %)`);
-  }
-  if (deltaHa === null || deltaHa <= DELTA_HA_THRESHOLD) {
-    blockers.push(`écart ΔHA ${deltaHa === null ? 'inconnu'
-      : `${deltaHa >= 0 ? '+' : ''}${fmtFr(deltaHa, 2)} g/m³`} : monter `
-      + `n'assécherait pas${incomingRhPct >= thresholds.maxIncomingRhPct
-        ? `, air entrant saturé à ${fmtFr(incomingRhPct)} % HR` : ''}`);
-  }
+  const decision = evaluateMode2(
+    input.state ?? { phase: 'mode1', since: now },
+    {
+      t: now, salonTempC, salonRhPct, incomingTempC, incomingRhPct,
+      deltaHa, summerNight, winter: !(input.summer ?? summerNight),
+    },
+    mode2Config(thresholds));
   const values = `salon ${fmtFr(salonTempC, 1)} °C / ${fmtFr(salonRhPct)} % HR, `
     + `air entrant ${fmtFr(incomingTempC, 1)} °C / ${fmtFr(incomingRhPct)} % HR, `
     + `ΔHA ${deltaHa === null ? 'inconnu'
       : `${deltaHa >= 0 ? '+' : ''}${fmtFr(deltaHa, 2)} g/m³`}`;
-  if (blockers.length > 0) {
-    return {
-      status: 'pas-encore', mode: 1, deltaHa,
-      headline: `Pas encore : rester en mode 1 (${values}).`,
-      reasons: blockers,
-    };
-  }
-  const mode = deltaHa !== null && deltaHa > thresholds.mode3DeltaHa ? 3 : 2;
+  const headline = decision.action === 'entrer'
+    ? `Conditions remplies : fenêtre mode ${decision.mode} possible, `
+      + `bornée à 4 h, pause de 1 h ensuite (${values}).`
+    : decision.action === 'rester-mode2'
+      ? `Fenêtre mode ${decision.mode} en cours : conditions toujours `
+        + `favorables, retour mode 1 dès qu’elles ne le seront plus (${values}).`
+      : decision.action === 'sortir'
+        ? `Retour mode 1 conseillé maintenant, puis pause de 1 h (${values}).`
+        : decision.action === 'pause'
+          ? `Pause après la fenêtre mode 2 : rester en mode 1, nouvelle `
+            + `vérification ensuite sur mesures fraîches (${values}).`
+          : `Pas encore : rester en mode 1 (${values}).`;
   return {
-    status: 'pret', mode, deltaHa,
-    headline: `Conditions remplies : fenêtre mode ${mode} possible, `
-      + `bornée à 4 h, retour mode 1 ensuite (${values}).`,
-    reasons: [summerNight && isNightHour(now)
-      ? 'nuit d’été : salon chaud et air entrant nettement plus frais, refroidissement nocturne bénéfique'
-      : `salon assez chaud et écart franchement positif : monter `
-        + `asséchera sans refroidir une maison froide`],
+    status: decision.mode >= 2 ? 'pret' : 'pas-encore',
+    mode: decision.mode, deltaHa, headline,
+    reasons: decision.reasons, warnings: decision.warnings, decision,
   };
 }
 

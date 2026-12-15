@@ -11,6 +11,7 @@ import { fmt } from '../common';
 import type { ConditionsSnapshot } from '../../domain/conditions';
 import { modeLabel, seasonLabel, SOURCE_NOTE } from '../../domain/labels';
 import { transitionsPlainConclusion } from '../../domain/conclusions';
+import { deriveMode2State } from '../../domain/mode2-rule';
 
 const dayTime = (t: number): string => new Date(t).toLocaleString('fr-FR', {
   weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit',
@@ -51,6 +52,7 @@ export function RegulationSection({
     salonRhPct: conditions?.indoor.rh ?? null,
     incomingTempC: conditions?.incoming.temp ?? null,
     incomingRhPct: conditions?.incoming.rh ?? null,
+    state: deriveMode2State(recentRows, Date.now()),
   }, thresholds);
   // Un verdict frais remplace le bandeau garde-fou sur valeurs
   // récentes, qui peut contredire la mesure réelle.
@@ -116,9 +118,14 @@ export function RegulationSection({
       <p className={verdict.status === 'pret' ? '' : 'muted'} aria-live="polite">
         <strong>Verdict de démarrage (calculé par l’application) :</strong>{' '}
         {verdict.headline}
-        {verdict.reasons.length > 0 && verdict.status !== 'pret'
+        {verdict.reasons.length > 0
           ? ` ${verdict.reasons.join(' ; ')}.` : ''}
+        {verdict.warnings.length > 0
+          ? ` ${verdict.warnings.join(' ; ')}.` : ''}
       </p>
+      {programme.alerts.map((alert) => (
+        <p key={alert} className="warning" aria-live="polite">{alert}.</p>
+      ))}
       {blockers.length > 0 && (
         <p className="warning" aria-live="polite">
           Garde-fou actif sur les valeurs récentes : aucune montée de mode proposée tant que ça dure ({blockers.join(' ; ')}). Le programme ci-dessous prévoit le salon par heure (profil 7 j).
@@ -159,19 +166,19 @@ export function RegulationSection({
       <details className="fold">
         <summary>Seuils de garde-fou (heuristiques réglables)</summary>
         <div className="actions">
-          <label>Extérieur minimum (°C){' '}
-            <input type="number" inputMode="decimal" value={thresholds.minOutdoorTempC}
+          <label>Extérieur d’hiver, sortie sous (°C){' '}
+            <input type="number" inputMode="decimal" step="0.5" value={thresholds.minOutdoorTempC}
               onChange={(e) => updateThreshold('minOutdoorTempC', e.target.value)} />
           </label>
-          <label>Salon minimum (°C){' '}
-            <input type="number" inputMode="decimal" value={thresholds.minSalonTempC}
+          <label>Salon, sortie sous (°C){' '}
+            <input type="number" inputMode="decimal" step="0.5" value={thresholds.minSalonTempC}
               onChange={(e) => updateThreshold('minSalonTempC', e.target.value)} />
           </label>
-          <label>HR salon maximum (%){' '}
+          <label>Alerte HR salon au-dessus de (%){' '}
             <input type="number" inputMode="decimal" value={thresholds.maxSalonRhPct}
               onChange={(e) => updateThreshold('maxSalonRhPct', e.target.value)} />
           </label>
-          <label>Air entrant saturé dès (% HR){' '}
+          <label>Avertissement air entrant saturé dès (% HR){' '}
             <input type="number" inputMode="decimal" value={thresholds.maxIncomingRhPct}
               onChange={(e) => updateThreshold('maxIncomingRhPct', e.target.value)} />
           </label>
@@ -181,13 +188,20 @@ export function RegulationSection({
           </label>
         </div>
         <p className="muted small">
-          Par défaut : rien sous 5 °C extérieur, salon sous 19 °C
-          (compromis : 18 laissait démarrer trop tôt, 20 bloquerait
-          l’intersaison humide) ou HR salon au-dessus de 65 % ; air
-          entrant saturé à écart faible = mode 1 ; pas de montée la
-          nuit (22 h-6 h) sauf été chaud, refroidissement nocturne. Ton réglage stocké n’est jamais écrasé par
-          un nouveau défaut. Un essai de montée est borné à 4 h dans
-          le programme même, puis retour au mode habituel.
+          Règle mode 2 en langage simple : mode 1 par défaut. Entrée
+          seulement si salon assez chaud (démarrage à seuil + 0,5 °C,
+          soit 19,5 °C par défaut), assez humide (50 % HR ou plus),
+          air entrant plus sec en absolu (écart au moins
+          max(1,0 ; 0,09 × écart de température) g/m³), extérieur
+          d’hiver à 6 °C ou plus, pas de nuit sauf été (non validé).
+          Sortie si l’humidité redescend à 45 %, salon sous 19 °C,
+          extérieur sous 5 °C, nuit, écart retombé sous
+          max(0,5 ; 0,045 × écart de température) après 1 h, ou
+          fenêtre de 4 h écoulée ; pause de 1 h ensuite, puis
+          nouvelle vérification sur mesures fraîches. Air entrant
+          saturé et HR salon au-dessus de 65 % : avertissement et
+          alerte affichés, pas de blocage silencieux. Ton réglage
+          stocké n’est jamais écrasé par un nouveau défaut.
         </p>
       </details>
 

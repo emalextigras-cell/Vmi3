@@ -1,0 +1,144 @@
+import { describe, expect, it } from 'vitest';
+import {
+  deltaHaThresholds, evaluateMode2, simulateMode2,
+  type Mode2Conditions, type Mode2Config, type Mode2State,
+} from './mode2-rule';
+import { absoluteHumidity } from './psychrometry';
+
+const H = 3_600_000;
+const config: Mode2Config = {
+  salonExitTempC: 19, outdoorExitTempC: 5, salonRhAlertPct: 65,
+  incomingSaturationRhPct: 95, mode3DeltaHa: 2.5,
+};
+const at = (hour: number, minute = 0): number =>
+  new Date(2026, 11, 14, hour, minute).getTime();
+
+function cond(partial: Partial<Mode2Conditions>): Mode2Conditions {
+  const salonTempC = partial.salonTempC ?? 22;
+  const salonRhPct = partial.salonRhPct ?? 52;
+  const incomingTempC = partial.incomingTempC ?? 9;
+  const incomingRhPct = partial.incomingRhPct ?? 80;
+  return {
+    t: at(20), salonTempC, salonRhPct, incomingTempC, incomingRhPct,
+    deltaHa: (absoluteHumidity(salonTempC, salonRhPct) ?? 0)
+      - (absoluteHumidity(incomingTempC, incomingRhPct) ?? 0),
+    summerNight: false, winter: true, ...partial,
+  };
+}
+const mode1: Mode2State = { phase: 'mode1', since: at(18) };
+
+describe('règle mode 2 validée 15/12/2026', () => {
+  it('seuils ΔHA proportionnels à |ΔT|, plancher bruit', () => {
+    expect(deltaHaThresholds(20, 9)).toEqual({ entry: 1, exit: 0.5 });
+    expect(deltaHaThresholds(22, 2).entry).toBeCloseTo(1.8);
+    expect(deltaHaThresholds(22, 2).exit).toBeCloseTo(0.9);
+    // Été : air entrant chaud, valeur absolue protège des apports.
+    expect(deltaHaThresholds(24, 34).entry).toBeCloseTo(1);
+    expect(deltaHaThresholds(24, 40).entry).toBeCloseTo(1.44);
+  });
+
+  it('simulation cas réels 14/12 : 18 h refusé, 20 h entrée malgré saturation, 22 h sortie nuit', () => {
+    const decisions = simulateMode2([
+      cond({ t: at(18, 8), salonTempC: 18, salonRhPct: 57, incomingTempC: 10.2, incomingRhPct: 97 }),
+      cond({ t: at(20, 4), salonTempC: 22.3, salonRhPct: 52, incomingTempC: 9.5, incomingRhPct: 100 }),
+      cond({ t: at(21, 4), salonTempC: 23, salonRhPct: 50, incomingTempC: 9, incomingRhPct: 100 }),
+      cond({ t: at(22, 4), salonTempC: 23, salonRhPct: 50, incomingTempC: 9, incomingRhPct: 100 }),
+    ], config, mode1);
+    expect(decisions[0]!.action).toBe('rester-mode1');
+    expect(decisions[0]!.warnings.join(' ')).toContain('saturé');
+    // Entrant 100 % HR : avertissement, pas blocage (ΔHA +1,15 ≥ +1,15).
+    expect(decisions[1]!.action).toBe('entrer');
+    expect(decisions[1]!.mode).toBe(2);
+    expect(decisions[1]!.warnings.join(' ')).toContain('avertissement');
+    expect(decisions[2]!.action).toBe('rester-mode2');
+    expect(decisions[3]!.action).toBe('sortir');
+    expect(decisions[3]!.reasons.join(' ')).toContain('nuit');
+    expect(decisions[3]!.nextState.phase).toBe('pause');
+  });
+
+  it('15/12 matin : ΔHA +1,06 sous le seuil proportionnel +1,17, pas encore', () => {
+    const d = evaluateMode2(mode1, cond({
+      t: new Date(2026, 11, 15, 9, 26).getTime(),
+      salonTempC: 21, salonRhPct: 51, incomingTempC: 8, incomingRhPct: 100,
+    }), config);
+    expect(d.action).toBe('rester-mode1');
+    expect(d.entryDeltaHa).toBeCloseTo(1.17);
+    expect(d.reasons.join(' ')).toContain('seuil d’entrée');
+  });
+
+  it('hystérésis besoin 50/45 et températures entrée/sortie', () => {
+    // HR 48 % : pas d'entrée (besoin), mais pas de sortie si déjà dedans.
+    expect(evaluateMode2(mode1, cond({ salonRhPct: 48 }), config).action)
+      .toBe('rester-mode1');
+    const inside: Mode2State = { phase: 'mode2', since: at(19) };
+    expect(evaluateMode2(inside, cond({ salonRhPct: 48 }), config).action)
+      .toBe('rester-mode2');
+    expect(evaluateMode2(inside, cond({ salonRhPct: 45 }), config).action)
+      .toBe('sortir');
+    // Salon 19,2 °C : pas d'entrée (19,5), pas de sortie (19).
+    expect(evaluateMode2(mode1, cond({ salonTempC: 19.2, salonRhPct: 60 }), config).action)
+      .toBe('rester-mode1');
+    expect(evaluateMode2(inside, cond({ salonTempC: 19.2, salonRhPct: 60 }), config).action)
+      .toBe('rester-mode2');
+    // Extérieur 5,5 °C : pas d'entrée (6), pas de sortie (5).
+    expect(evaluateMode2(mode1, cond({ incomingTempC: 5.5, incomingRhPct: 60 }), config).action)
+      .toBe('rester-mode1');
+    expect(evaluateMode2(inside, cond({ incomingTempC: 5.5, incomingRhPct: 60 }), config).action)
+      .toBe('rester-mode2');
+    expect(evaluateMode2(inside, cond({ incomingTempC: 4.9, incomingRhPct: 60 }), config).action)
+      .toBe('sortir');
+  });
+
+  it('durée min 1 h anti-oscillation ΔHA seulement, confort immédiat', () => {
+    const justStarted: Mode2State = { phase: 'mode2', since: at(20) };
+    const weak = cond({ t: at(20, 30), deltaHa: 0.2 });
+    const held = evaluateMode2(justStarted, weak, config);
+    expect(held.action).toBe('rester-mode2');
+    expect(held.reasons.join(' ')).toContain('bruit des capteurs');
+    // Après 1 h, même écart faible : sortie.
+    expect(evaluateMode2(justStarted, cond({ t: at(21, 1), deltaHa: 0.2 }), config).action)
+      .toBe('sortir');
+    // Confort avant 1 h : salon froid, sortie immédiate.
+    expect(evaluateMode2(justStarted,
+      cond({ t: at(20, 30), salonTempC: 18.5, salonRhPct: 60 }), config).action)
+      .toBe('sortir');
+  });
+
+  it('fenêtre 4 h, pause 1 h, reprise seulement après re-vérification', () => {
+    const samples = [18, 19, 20, 21, 22].map((hour) =>
+      cond({ t: at(hour), salonTempC: 22, salonRhPct: 55, incomingTempC: 10, incomingRhPct: 70 }));
+    // 18 h entrée, 22 h fenêtre écoulée (et nuit) : sortie + pause.
+    const decisions = simulateMode2(samples, config, mode1);
+    expect(decisions.map((d) => d.action)).toEqual([
+      'entrer', 'rester-mode2', 'rester-mode2', 'rester-mode2', 'sortir',
+    ]);
+    const pause = decisions[4]!.nextState;
+    const during = evaluateMode2(pause,
+      cond({ t: at(22, 30), salonRhPct: 55 }), config);
+    expect(during.action).toBe('pause');
+    // Pause écoulée le lendemain matin, conditions réunies : reprise.
+    const next = evaluateMode2(pause, cond({
+      t: new Date(2026, 11, 15, 10).getTime(), salonRhPct: 55,
+      incomingTempC: 10, incomingRhPct: 70,
+    }), config);
+    expect(next.action).toBe('entrer');
+    void H;
+  });
+
+  it('HR salon > 65 % : alerte affichée, pas blocage si écart favorable', () => {
+    const d = evaluateMode2(mode1, cond({
+      salonTempC: 22, salonRhPct: 70, incomingTempC: 10, incomingRhPct: 60,
+    }), config);
+    expect(d.action).toBe('entrer');
+    expect(d.warnings.join(' ')).toContain('alerte humidité haute');
+  });
+
+  it('octobre humide et froid : jamais d’entrée, alerte seule', () => {
+    const d = evaluateMode2(mode1, cond({
+      t: new Date(2026, 9, 23, 18).getTime(),
+      salonTempC: 14.9, salonRhPct: 68, incomingTempC: 12, incomingRhPct: 95,
+    }), config);
+    expect(d.action).toBe('rester-mode1');
+    expect(d.warnings.join(' ')).toContain('alerte humidité haute');
+  });
+});
