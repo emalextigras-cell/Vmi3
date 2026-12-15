@@ -12,7 +12,7 @@ imports, archives inchangés).
 - Conditions intérieur salon / extérieur air entrant : température,
   HR %, HA g/m³ des deux côtés, différences ΔT / ΔHR / ΔHA.
 - Période analysée + bouton Changer dans Analyses.
-- Guide premier lancement (connexion ci-dessous, historique auto).
+- Guide premier lancement (connexion ci-dessus, historique manuel à part).
 - Réglages / état VMI en section séparée, essentiels visibles,
   détails repliés.
 - Bandes par heure et par jour (médianes de la période).
@@ -53,10 +53,10 @@ imports, archives inchangés).
 - Historique : téléchargement manuel, terminer/conserver, Tout
   retélécharger, export CSV brut, progression, message, comment ça
   marche, conservation/plafond, partielles, stockage, relevés
-  exploitables, horloge fausse, relevés futurs. En plus :
-  téléchargement automatique des nouvelles lignes à chaque
-  connexion, une fois par session, progression visible sous les
-  onglets, message lacunaire conservé.
+  exploitables, horloge fausse, relevés futurs. Progression du
+  transfert manuel visible sous les onglets, message lacunaire
+  conservé. (Historique automatique à la connexion retiré le
+  15/12/2026 : voir audit nettoyage historique séparé.)
 - Données : vue d'ensemble, couverture, import CSV/XLSX, archives
   sources, rapports et exports, sauvegarde/restauration,
   conservation historique BLE, effacement. Inchangés.

@@ -839,7 +839,7 @@ export function startVerdict(
     status: 'indisponible', mode: 1, deltaHa: null, reasons: [why],
     warnings: [], decision: null,
     // Connecté mais mesures pas encore fraîches/complètes (juste
-    // après la connexion, pendant le téléchargement automatique
+    // pendant un transfert historique manuel
     // de l'historique qui suspend le polling, ou flux salon/sondes
     // pas encore publiés) : ne jamais dire « connecte-toi » ni
     // « pas de connexion » alors que la bannière dit connecté

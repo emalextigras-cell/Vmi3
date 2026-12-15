@@ -57,7 +57,7 @@ export function RegulationSection({
   // seulement : déconnecté ou valeurs anciennes, indisponible dit.
   // « Connecté » vient de la session Bluetooth, jamais de la
   // source des conditions : juste après la connexion (et pendant
-  // le téléchargement automatique, polling suspendu), les mesures
+  // un transfert historique manuel, polling suspendu), les mesures
   // salon/entrant peuvent ne pas encore être publiées, la source
   // retombe alors sur l'historique et l'ancien code annonçait
   // « pas de connexion » alors que la bannière disait connecté.

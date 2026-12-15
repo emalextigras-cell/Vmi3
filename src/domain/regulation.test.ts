@@ -580,7 +580,7 @@ describe('profil horaire salon, nuit, verdict de démarrage', () => {
     expect(winterNight.reasons.join(' ')).toContain('nuit d’hiver');
 
     // Connecté mais mesures pas encore reçues/complètes (juste
-    // après connexion, téléchargement automatique en cours) :
+    // transfert historique manuel en cours) :
     // indisponible, mais jamais « connecte-toi / pas de connexion »
     // alors que la bannière dit connecté (bug 15/12, build 134).
     for (const input of [

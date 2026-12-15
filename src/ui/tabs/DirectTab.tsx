@@ -3,11 +3,8 @@ import type { SessionSnapshot } from '../../ble/types';
 import {
   STALE_FLUX_MS, formatAge, isFluxStale, type LiveFlux,
 } from '../../domain/live';
-import type { ConditionsSnapshot } from '../../domain/conditions';
 import type { PsychroPair } from '../../domain/psychrometry';
-import type { SettingsSnapshot } from '../../domain/settings';
 import { Card, fmt } from '../common';
-import { ConditionsBlock, SettingsSection } from '../ConditionsSettings';
 
 const FLUX_LABELS: Record<LiveFlux, string> = {
   room: 'Salon', probes: 'Sondes', state: 'État VMI',
@@ -23,17 +20,13 @@ function probeValue(probe: { reading: { temperature: number; humidity: number } 
 }
 
 export function DirectTab({
-  snap, connected, livePsychro, conditions, settings, embedded,
+  snap, connected, livePsychro,
 }: {
-  /** Fusionné dans Accueil : pas de doublon dernières valeurs, déjà au-dessus. */
-  embedded?: boolean;
-  // Pas de boutons de connexion ici : ils vivent dans la bannière
-  // d'état en haut de App.tsx, visible quel que soit l'onglet.
+  // Fusionné dans Accueil : pas de doublon dernières valeurs, déjà
+  // au-dessus. Pas de boutons de connexion ici : ils vivent dans la
+  // bannière d'état en haut de App.tsx, visible quel que soit l'onglet.
   snap: SessionSnapshot; connected: boolean;
   livePsychro: PsychroPair;
-  /** Dernières valeurs connues, affichées déconnecté (datées, pas du direct). */
-  conditions?: ConditionsSnapshot | null;
-  settings?: SettingsSnapshot | null;
 }): React.JSX.Element {
   const { state, room, probes, rejected } = snap.data;
   // Tick local 1 s : les âges de flux vieillissent à l'écran sans
@@ -53,8 +46,8 @@ export function DirectTab({
     connected, suspended, connectedAt: snap.connectedAt,
   });
   return (
-    <section role={embedded ? undefined : "tabpanel"} aria-label="Données en direct">
-      {embedded && <h3>Direct et connexion</h3>}
+    <section aria-label="Données en direct">
+      <h3>Direct et connexion</h3>
       <p className="muted small">
         Connexion manuelle uniquement. Ferme VMI+ pendant l’essai.
         À la connexion, l’horloge de la VMI est mise à l’heure comme VMI+
@@ -63,24 +56,6 @@ export function DirectTab({
       </p>
       {connected && !state && !room && !probes && (
         <p className="muted">Aucune donnée reçue pour le moment.</p>
-      )}
-      {!connected && !embedded && !conditions && !settings && (
-        <p className="muted">
-          Aucune donnée connue pour le moment : connecte-toi à la VMI ou
-          télécharge l’historique pour voir les dernières valeurs ici.
-        </p>
-      )}
-      {!connected && !embedded && (conditions || settings) && (
-        <>
-          <h3>Dernières valeurs connues</h3>
-          <p className="muted small">
-            Non connecté : valeurs du dernier relevé ou de la dernière
-            session, datées sous chaque bloc — ce n’est pas du direct.
-            Connecte-toi pour les valeurs en temps réel.
-          </p>
-          {conditions && <ConditionsBlock conditions={conditions} />}
-          {settings && <SettingsSection settings={settings} />}
-        </>
       )}
       {connected && (
         <p className="muted small">
