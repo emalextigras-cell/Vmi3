@@ -116,7 +116,7 @@ function makeWorld(opts: {
   extras?: ExtraSpec[];
   stopHang?: boolean; telemetryHangFromCall?: number; gattHangTimes?: number;
   clockAck?: boolean; historyInactivityMs?: number; historyNoLineMs?: number; historyMaxMs?: number; historyResponder?: (frame: Uint8Array, emit: (b: Uint8Array) => void) => void;
-  pollIntervalMs?: number; watchdogMs?: number; historyDrainSilenceMs?: number; historyDrainMaxMs?: number;
+  pollIntervalMs?: number; watchdogMs?: number; silentState?: boolean; historyDrainSilenceMs?: number; historyDrainMaxMs?: number;
   wakeLock?: WakeLockLike | null; visibility?: VisibilityLike | null;
 } = {}) {
   const order: string[] = [];
@@ -135,7 +135,9 @@ function makeWorld(opts: {
     onWrite: (frame) => {
       if (frame[2] === 0x1a && opts.clockAck !== false) {
         if (telemetry.notificationsEnabled) queueMicrotask(() => telemetry.emit(notificationFrame(0x23, [0])));
-      } else if (frame[5] === 3 && command.notificationsEnabled) queueMicrotask(() => command.emit(stateFrame()));
+      } else if (frame[5] === 3 && !opts.silentState && command.notificationsEnabled) queueMicrotask(() => command.emit(stateFrame()));
+      else if (frame[5] === 6 && opts.silentState && telemetry.notificationsEnabled) queueMicrotask(() => telemetry.emit(notificationFrame(0x02, [0,0,0,0,0,3,20,0,50])));
+      else if (frame[5] === 7 && opts.silentState && telemetry.notificationsEnabled) queueMicrotask(() => telemetry.emit(notificationFrame(0x03, [0,10,0,40,0,1,12,0,45])));
       opts.historyResponder?.(frame, (b) => telemetry.emit(b));
     },
   });
@@ -587,6 +589,19 @@ describe('mise à l’heure et historique', () => {
     expect(snap.diagnostic.some((d) => d.step === 'history.auto')).toBe(true);
     await session.disconnect();
     expect(session.snapshot().autoHistoryReadyAt).toBeNull();
+  });
+
+  it('isolation polling : état muet n’empêche pas salon et sondes', async () => {
+    const { session, command } = makeWorld({ silentState: true });
+    await session.connect();
+    await sleep(30);
+    const snap = session.snapshot();
+    expect(command.writes.map((f) => f[5])).toEqual(expect.arrayContaining([3, 6, 7]));
+    expect(snap.data.state).toBeUndefined();
+    expect(snap.data.room).not.toBeNull();
+    expect(snap.data.probes).not.toBeNull();
+    expect(snap.diagnostic.some((d) => d.message.includes('pas de réponse state'))).toBe(true);
+    await session.disconnect();
   });
 
   it('retour page visible : polling immédiat sans attendre le tick bridé', async () => {

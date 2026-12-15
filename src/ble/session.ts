@@ -953,14 +953,28 @@ export class VmiBleSession {
       return;
     }
     this.polling = true;
+    let respondedAny = false;
     try {
       for (const { register, kind } of POLL_REGISTERS) {
         if (gen !== this.generation || !this.commandChar) break;
         const responded = await this.writeAndWait(register, 0, kind);
+        if (responded) respondedAny = true;
         if (!responded) {
           this.log('poll', `pas de réponse ${kind} (registre ${register})`);
-          break;
+          // Isolation des flux : un registre muet (cas réel build 137 :
+          // état sans réponse pendant le flood résiduel) ne doit pas
+          // empêcher d'essayer salon et sondes, qui peuvent répondre.
         }
+      }
+      // État honnête après la borne de drainage : connecté ne veut pas
+      // dire mesures fraîches tant que le flood résiduel occupe la VMI.
+      if (!respondedAny && this.history.residualFloodRecent()) {
+        const detail = 'Flood historique résiduel en cours : la VMI vide son tampon, '
+          + 'mesures directes en pause jusqu’à la fin du flood.';
+        if (this.statusDetail !== detail) { this.statusDetail = detail; this.emit(); }
+      } else if (respondedAny && this.statusDetail?.startsWith('Flood historique résiduel')) {
+        this.statusDetail = null;
+        this.emit();
       }
     } finally {
       this.polling = false;
