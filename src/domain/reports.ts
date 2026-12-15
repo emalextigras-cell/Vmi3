@@ -104,7 +104,7 @@ const BACKUP_SOURCE_ARCHIVES_MAX_BASE64 = Math.ceil(BACKUP_SOURCE_ARCHIVES_MAX_B
 const ARCHIVES_NOT_INCLUDED = 'Archives sources originales (fichiers CSV/XLSX importés) '
   + 'non incluses dans cette sauvegarde : les relevés importés en sont extraits et '
   + 'inclus, mais les fichiers d’origine restent uniquement dans l’app '
-  + '(retéléchargeables depuis l’onglet Données tant qu’ils y sont).';
+  + '(retéléchargeables depuis l’onglet Historique et Données tant qu’ils y sont).';
 
 export interface BackupContents {
   importedRecords: number;
@@ -153,7 +153,7 @@ export function makeBackup(
       excluded.push(`Archives sources originales non incluses : ${sourceArchives.length} `
         + `fichier(s), ~${mib} Mio, au-delà du plafond de sauvegarde de `
         + `${BACKUP_SOURCE_ARCHIVES_MAX_BYTES / (1024 * 1024)} Mio. Les relevés importés `
-        + 'sont inclus ; retélécharge les originaux depuis l’onglet Données si besoin.');
+        + 'sont inclus ; retélécharge les originaux depuis l’onglet Historique et Données si besoin.');
     }
   }
   return {

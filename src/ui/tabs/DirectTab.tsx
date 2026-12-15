@@ -24,8 +24,10 @@ function probeValue(probe: { reading: { temperature: number; humidity: number } 
 }
 
 export function DirectTab({
-  session, snap, connected, busy, livePsychro, conditions, settings,
+  session, snap, connected, busy, livePsychro, conditions, settings, embedded,
 }: {
+  /** Fusionné dans Accueil : pas de doublon dernières valeurs, déjà au-dessus. */
+  embedded?: boolean;
   session: VmiBleSession; snap: SessionSnapshot; connected: boolean;
   busy: boolean; livePsychro: PsychroPair;
   /** Dernières valeurs connues, affichées déconnecté (datées, pas du direct). */
@@ -50,7 +52,8 @@ export function DirectTab({
     connected, suspended, connectedAt: snap.connectedAt,
   });
   return (
-    <section role="tabpanel" aria-label="Données en direct">
+    <section role={embedded ? undefined : "tabpanel"} aria-label="Données en direct">
+      {embedded && <h3>Direct et connexion</h3>}
       <div className="actions">
         {!connected && (
           <button type="button" className="primary" disabled={busy}
@@ -78,13 +81,13 @@ export function DirectTab({
       {connected && !state && !room && !probes && (
         <p className="muted">Aucune donnée reçue pour le moment.</p>
       )}
-      {!connected && !conditions && !settings && (
+      {!connected && !embedded && !conditions && !settings && (
         <p className="muted">
           Aucune donnée connue pour le moment : connecte-toi à la VMI ou
           télécharge l’historique pour voir les dernières valeurs ici.
         </p>
       )}
-      {!connected && (conditions || settings) && (
+      {!connected && !embedded && (conditions || settings) && (
         <>
           <h3>Dernières valeurs connues</h3>
           <p className="muted small">

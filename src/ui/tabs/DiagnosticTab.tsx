@@ -6,8 +6,9 @@ import type { CodeAlert } from '../../domain/surveillance';
 
 export function DiagnosticTab({
   snap, copied, copyDiagnostic, runUpdateCheck, update, updateBusy,
-  installUpdate, appInfo, eligibleCount, alerts,
+  installUpdate, appInfo, eligibleCount, alerts, embedded,
 }: {
+  embedded?: boolean;
   snap: SessionSnapshot; copied: boolean; copyDiagnostic: () => Promise<void>;
   runUpdateCheck: () => Promise<void>; update: UpdateCheckResult | null;
   updateBusy: string | null; installUpdate: () => Promise<void>;
@@ -16,7 +17,7 @@ export function DiagnosticTab({
   alerts?: CodeAlert[] | undefined;
 }): React.JSX.Element {
   return (
-    <section role="tabpanel" aria-label="Diagnostic">
+    <section role={embedded ? undefined : "tabpanel"} aria-label="Diagnostic">
       <CodeAlerts alerts={alerts} />
       <div className="actions">
         <button type="button" onClick={() => void copyDiagnostic()}>
