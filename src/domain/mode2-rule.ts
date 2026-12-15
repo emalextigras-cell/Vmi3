@@ -6,15 +6,21 @@
  *
  * Entrée : besoin HR salon ≥ 50 % (sortie 45 %), ΔHA ≥
  * max(1,0 ; 0,09 × |ΔT|), salon ≥ seuil réglable + 0,5 °C,
- * extérieur d'hiver ≥ seuil réglable + 1 °C (6 °C par défaut),
- * pas de nuit sauf été (partie été non validée, données oct.-déc.).
+ * extérieur ≥ seuil réglable + 1 °C (6 °C par défaut).
+ * Nuit (22 h-6 h) bloquante seulement en hiver (Saison 1) ou si
+ * l'extérieur est trop froid (sous le seuil) ; en été (Saison 0)
+ * et en intersaison (Saison 2) douce, une fenêtre nocturne bornée
+ * est possible sous les mêmes garde-fous ΔHA et salon (partie
+ * nuit hors hiver non validée, données oct.-déc. seulement).
+ * Saison inconnue : nuit bloquée par prudence, on ne suppose pas.
  * Saturation entrante et HR salon > 65 % : avertissement/alerte
  * affichés, jamais blocage silencieux (la fenêtre réelle du
  * 14/12 20 h-22 h, entrant 100 % HR et ΔHA +1,15, doit passer).
  * Sortie : ΔHA < max(0,5 ; 0,045 × |ΔT|) après 1 h minimum
  * (anti-oscillation sur le bruit seulement), ou immédiatement si
- * confort : HR ≤ 45 %, salon sous le seuil, extérieur d'hiver
- * sous le seuil, nuit hors été, ou fenêtre de 4 h écoulée.
+ * confort : HR ≤ 45 %, salon sous le seuil, extérieur sous le
+ * seuil, nuit d'hiver (ou nuit trop froide hors hiver), ou
+ * fenêtre de 4 h écoulée.
  * Après toute sortie : pause 1 h, puis nouvelle vérification
  * complète sur mesures fraîches avant reprise éventuelle.
  */
@@ -29,7 +35,7 @@ export const MODE2_PAUSE_MS = 3_600_000;
 export interface Mode2Config {
   /** Seuil salon de sortie, réglable (défaut 19 °C) ; entrée +0,5. */
   salonExitTempC: number;
-  /** Seuil extérieur d'hiver de sortie, réglable (défaut 5 °C) ; entrée +1. */
+  /** Seuil extérieur de sortie, réglable (défaut 5 °C) ; entrée +1. */
   outdoorExitTempC: number;
   /** Alerte HR salon haute (défaut 65 %), pas un blocage. */
   salonRhAlertPct: number;
@@ -46,10 +52,12 @@ export interface Mode2Conditions {
   incomingTempC: number | null;
   incomingRhPct: number | null;
   deltaHa: number | null;
-  /** Nuit d'été autorisée (saison 0 ou refroidissement) ; non validée. */
-  summerNight: boolean;
-  /** Garde-fou extérieur froid applicable (hors saison été). */
-  winter: boolean;
+  /**
+   * Code Saison VMI : 0 été, 1 hiver, 2 intersaison (étiquettes
+   * sourcées documentation publique, non confirmées firmware
+   * 6.4.2) ; null = inconnu, nuit bloquée par prudence.
+   */
+  seasonCode: number | null;
 }
 
 export type Mode2Phase = 'mode1' | 'mode2' | 'pause';
@@ -77,6 +85,16 @@ export const isNightHour = (t: number): boolean => {
   const hour = new Date(t).getHours();
   return hour >= 22 || hour < 6;
 };
+
+/** Nuit hors hiver possible (été/intersaison), étiquetée non validée. */
+export const isMildSeasonNight = (c: Mode2Conditions): boolean =>
+  isNightHour(c.t) && (c.seasonCode === 0 || c.seasonCode === 2);
+
+const nightLabel = (c: Mode2Conditions): string =>
+  c.seasonCode === 0
+    ? 'nuit d’été (non validée) : '
+    : c.seasonCode === 2
+      ? 'nuit d’intersaison (non validée) : ' : '';
 
 const fmtFr = (v: number, digits = 1): string =>
   v.toFixed(digits).replace('.', ',');
@@ -127,8 +145,21 @@ function entryBlockers(c: Mode2Conditions, config: Mode2Config): { category: str
   const blockers: { category: string; text: string }[] = [];
   const add = (category: string, text: string): void => { blockers.push({ category, text }); };
   const { entry } = deltaHaThresholds(c.salonTempC, c.incomingTempC);
-  if (isNightHour(c.t) && !c.summerNight) {
-    add('nuit', 'nuit (22 h-6 h) : pas de montée proposée par défaut, sauf été (non validé)');
+  const outdoorEntry = config.outdoorExitTempC + 1;
+  // Nuit bloquante seulement en hiver (Saison 1), saison inconnue
+  // (prudence), ou extérieur trop froid sous le seuil d'entrée.
+  // Été/intersaison douce : fenêtre nocturne possible, mêmes
+  // garde-fous ΔHA, salon, besoin et fenêtre bornée 4 h.
+  const coldNight = isMildSeasonNight(c) && c.incomingTempC !== null
+    && c.incomingTempC < outdoorEntry;
+  if (isNightHour(c.t) && !isMildSeasonNight(c)) {
+    add('nuit', c.seasonCode === 1
+      ? 'nuit d’hiver (22 h-6 h, Saison 1) : pas de montée proposée'
+      : 'nuit (22 h-6 h), saison VMI inconnue : pas de montée par prudence');
+  } else if (coldNight) {
+    add('nuit',
+      `nuit (22 h-6 h) trop froide : extérieur à ${fmtFr(c.incomingTempC!)} °C, `
+      + `sous le seuil de démarrage de ${fmtFr(outdoorEntry)} °C : pas de montée nocturne`);
   }
   if (c.salonRhPct === null) add('inconnu', 'humidité du salon inconnue');
   else if (c.salonRhPct < MODE2_ENTRY_RH_PCT) {
@@ -144,15 +175,15 @@ function entryBlockers(c: Mode2Conditions, config: Mode2Config): { category: str
       + `${fmtFr(salonEntry)} °C (sortie sous ${fmtFr(config.salonExitTempC)} °C) : `
       + 'attendre la chauffe');
   }
-  if (c.winter) {
-    const outdoorEntry = config.outdoorExitTempC + 1;
-    if (c.incomingTempC === null) add('inconnu', 'température extérieure inconnue');
-    else if (c.incomingTempC < outdoorEntry) {
-      add('froid-ext',
-        `extérieur à ${fmtFr(c.incomingTempC)} °C, sous le seuil de démarrage `
-        + `d’hiver de ${fmtFr(outdoorEntry)} °C (sortie sous `
-        + `${fmtFr(config.outdoorExitTempC)} °C) : monter refroidirait la maison`);
-    }
+  // Garde-fou extérieur froid, toutes saisons : c'est lui qui rend
+  // la nuit bloquante hors hiver quand il fait trop froid. En nuit
+  // froide déjà dite ci-dessus, ne pas répéter la même raison.
+  if (c.incomingTempC === null) add('inconnu', 'température extérieure inconnue');
+  else if (c.incomingTempC < outdoorEntry && !coldNight) {
+    add('froid-ext',
+      `extérieur à ${fmtFr(c.incomingTempC)} °C, sous le seuil de démarrage `
+      + `de ${fmtFr(outdoorEntry)} °C (sortie sous `
+      + `${fmtFr(config.outdoorExitTempC)} °C) : monter refroidirait la maison`);
   }
   if (c.deltaHa === null || entry === null) {
     add('inconnu', 'écart d’humidité absolue inconnu');
@@ -177,14 +208,22 @@ function comfortExits(c: Mode2Conditions, config: Mode2Config): string[] {
       `salon à ${fmtFr(c.salonTempC)} °C, sous le seuil de `
       + `${fmtFr(config.salonExitTempC)} °C : retour mode 1 pour ne pas refroidir`);
   }
-  if (c.winter && c.incomingTempC !== null
-    && c.incomingTempC < config.outdoorExitTempC) {
+  const coldNight = isMildSeasonNight(c) && c.incomingTempC !== null
+    && c.incomingTempC < config.outdoorExitTempC;
+  if (c.incomingTempC !== null
+    && c.incomingTempC < config.outdoorExitTempC && !coldNight) {
     exits.push(
-      `extérieur à ${fmtFr(c.incomingTempC)} °C, sous le seuil d’hiver de `
+      `extérieur à ${fmtFr(c.incomingTempC)} °C, sous le seuil de `
       + `${fmtFr(config.outdoorExitTempC)} °C : retour mode 1`);
   }
-  if (isNightHour(c.t) && !c.summerNight) {
-    exits.push('la nuit tombe (22 h-6 h, hors été) : retour mode 1');
+  if (isNightHour(c.t) && !isMildSeasonNight(c)) {
+    exits.push(c.seasonCode === 1
+      ? 'la nuit d’hiver tombe (22 h-6 h, Saison 1) : retour mode 1'
+      : 'la nuit tombe (22 h-6 h), saison VMI inconnue : retour mode 1 par prudence');
+  } else if (coldNight) {
+    exits.push(
+      `nuit trop froide : extérieur à ${fmtFr(c.incomingTempC!)} °C, sous le `
+      + `seuil de ${fmtFr(config.outdoorExitTempC)} °C : retour mode 1`);
   }
   return exits;
 }
@@ -249,8 +288,7 @@ export function evaluateMode2(
       ...base, phase: 'mode2', action: 'rester-mode2', mode: advisedMode(),
       category: advisedMode() === 3 ? 'mode3' : 'mode2',
       reasons: [
-        `${c.summerNight && isNightHour(c.t)
-          ? 'nuit d’été, refroidissement nocturne (non validé) : ' : ''}`
+        `${nightLabel(c)}`
         + `fenêtre mode ${advisedMode()} en cours, conditions toujours `
         + `favorables (ΔHA ${c.deltaHa === null ? 'inconnu' : `${signed(c.deltaHa)} g/m³`})`],
       nextState: state,
@@ -270,8 +308,7 @@ export function evaluateMode2(
     ...base, phase: 'mode2', action: 'entrer', mode: advisedMode(),
     category: advisedMode() === 3 ? 'mode3' : 'mode2',
     reasons: [
-      `${c.summerNight && isNightHour(c.t)
-        ? 'nuit d’été, refroidissement nocturne (non validé) : ' : ''}`
+      `${nightLabel(c)}`
       + `conditions remplies : salon assez chaud et assez humide, air `
       + `entrant plus sec en absolu (ΔHA ${signed(c.deltaHa!)} g/m³, `
       + `seuil d’entrée ${signed(entry!)} g/m³) : fenêtre mode `

@@ -22,7 +22,7 @@ function cond(partial: Partial<Mode2Conditions>): Mode2Conditions {
     t: at(20), salonTempC, salonRhPct, incomingTempC, incomingRhPct,
     deltaHa: (absoluteHumidity(salonTempC, salonRhPct) ?? 0)
       - (absoluteHumidity(incomingTempC, incomingRhPct) ?? 0),
-    summerNight: false, winter: true, ...partial,
+    seasonCode: 1, ...partial,
   };
 }
 const mode1: Mode2State = { phase: 'mode1', since: at(18) };
@@ -37,7 +37,7 @@ describe('règle mode 2 validée 15/12/2026', () => {
     expect(deltaHaThresholds(24, 40).entry).toBeCloseTo(1.44);
   });
 
-  it('simulation cas réels 14/12 : 18 h refusé, 20 h entrée malgré saturation, 22 h sortie nuit', () => {
+  it('simulation cas réels 14/12 : 18 h refusé, 20 h entrée malgré saturation, 22 h sortie nuit d’hiver', () => {
     const decisions = simulateMode2([
       cond({ t: at(18, 8), salonTempC: 18, salonRhPct: 57, incomingTempC: 10.2, incomingRhPct: 97 }),
       cond({ t: at(20, 4), salonTempC: 22.3, salonRhPct: 52, incomingTempC: 9.5, incomingRhPct: 100 }),
@@ -154,5 +154,58 @@ describe('règle mode 2 validée 15/12/2026', () => {
     }), config);
     expect(d.action).toBe('rester-mode1');
     expect(d.warnings.join(' ')).toContain('alerte humidité haute');
+  });
+
+  it('nuit : bloquante seulement hiver ou extérieur trop froid', () => {
+    const night = (seasonCode: number | null, incomingTempC = 12) =>
+      evaluateMode2(mode1, cond({
+        t: at(23), seasonCode, salonTempC: 21, salonRhPct: 52,
+        incomingTempC, incomingRhPct: 70,
+      }), config);
+    // Hiver Saison 1, même douce : nuit bloquante.
+    const winter = night(1);
+    expect(winter.action).toBe('rester-mode1');
+    expect(winter.category).toBe('nuit');
+    expect(winter.reasons.join(' ')).toContain('nuit d’hiver');
+    // Intersaison douce : fenêtre nocturne bornée possible, étiquetée.
+    const mid = night(2);
+    expect(mid.action).toBe('entrer');
+    expect(mid.reasons.join(' ')).toContain('nuit d’intersaison (non validée)');
+    expect(mid.reasons.join(' ')).toContain('bornée à 4 h');
+    // Été doux : possible aussi, étiqueté non validé.
+    const summer = night(0);
+    expect(summer.action).toBe('entrer');
+    expect(summer.reasons.join(' ')).toContain('nuit d’été (non validée)');
+    // Intersaison mais extérieur trop froid : nuit bloquante, raison unique.
+    const cold = night(2, 4);
+    expect(cold.action).toBe('rester-mode1');
+    expect(cold.category).toBe('nuit');
+    expect(cold.reasons.join(' ')).toContain('trop froide');
+    expect(cold.reasons.filter((r) => r.includes('extérieur'))).toHaveLength(1);
+    // Saison inconnue : prudence, on ne suppose pas l'intersaison.
+    const unknown = night(null);
+    expect(unknown.action).toBe('rester-mode1');
+    expect(unknown.reasons.join(' ')).toContain('saison VMI inconnue');
+    // Garde-fous ΔHA/salon toujours actifs la nuit hors hiver.
+    expect(evaluateMode2(mode1, cond({
+      t: at(23), seasonCode: 2, salonTempC: 21, salonRhPct: 52,
+      incomingTempC: 14, incomingRhPct: 95, deltaHa: 0.2,
+    }), config).action).toBe('rester-mode1');
+  });
+
+  it('sortie nuit : hiver immédiat, intersaison douce non, froid oui', () => {
+    const inside: Mode2State = { phase: 'mode2', since: at(21) };
+    const atNight = (seasonCode: number | null, incomingTempC = 12) =>
+      evaluateMode2(inside, cond({
+        t: at(23), seasonCode, salonTempC: 21, salonRhPct: 52,
+        incomingTempC, incomingRhPct: 70,
+      }), config);
+    expect(atNight(1).action).toBe('sortir');
+    expect(atNight(1).reasons.join(' ')).toContain('nuit d’hiver');
+    expect(atNight(2).action).toBe('rester-mode2');
+    expect(atNight(0).action).toBe('rester-mode2');
+    const cold = atNight(2, 4);
+    expect(cold.action).toBe('sortir');
+    expect(cold.reasons.join(' ')).toContain('nuit trop froide');
   });
 });
