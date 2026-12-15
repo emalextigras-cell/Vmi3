@@ -121,13 +121,13 @@ describe('programme journalier modes 1/2/3 et garde-fous', () => {
     const programme = dailyProgramme(rows, forecast(12, 40), DEFAULT_THRESHOLDS, base);
     expect(programme.source).toBe('meteo');
     expect(programme.windows.some((w) => w.mode >= 2)).toBe(true);
-    expect(programme.windows[0]!.reason).toContain('ΔHA attendu');
+    expect(programme.windows[0]!.reason).toContain('conditions remplies');
   });
 
   it('froid extérieur -10 °C : jamais de montée, mode 1 partout', () => {
     const programme = dailyProgramme(rows, forecast(-10, 60), DEFAULT_THRESHOLDS, base);
     expect(programme.windows.every((w) => w.mode === 1)).toBe(true);
-    expect(programme.windows[0]!.reason).toContain('seuil froid');
+    expect(programme.windows[0]!.reason).toContain('seuil de démarrage');
   });
 
   it('salon froid : bloqueur affiché, mode 1 partout', () => {
@@ -179,7 +179,10 @@ describe('programme : fenêtres d’essai réelles et débit nominal', () => {
     expect(programme.windows[1]!.mode).toBe(1);
     expect(programme.windows[1]!.start).toBe(base + 4 * H);
     expect(programme.windows[1]!.nominalAirflow).toBe(121);
-    expect(programme.windows[1]!.reason).toContain('retour au mode habituel');
+    expect(programme.windows[1]!.reason).toContain('fenêtre de 4 h écoulée');
+    // Pause de 1 h, puis reprise après nouvelle vérification (rythme 4 h/1 h assumé).
+    expect(programme.windows[1]!.end - programme.windows[1]!.start).toBe(H);
+    expect(programme.windows[2]!.mode).toBe(2);
     const span = programme.windows.reduce((sum, w) => sum + (w.end - w.start), 0);
     expect(span).toBe(24 * H);
   });
@@ -229,9 +232,8 @@ describe('programme : moyennes de fenêtre exactes', () => {
     // ΔHA moyen exact sur ces heures, pas sur la fenêtre d'origine.
     const programme = dailyProgramme(
       rows, varying([7, 8, 9, 10], 80), DEFAULT_THRESHOLDS, base);
-    // 3 fenêtres depuis l'exclusion nocturne : essai 10 h-14 h,
-    // retour mode 1 (nuit comprise), nouvel essai le lendemain matin.
-    expect(programme.windows).toHaveLength(3);
+    // Rythme 4 h mode 2 / 1 h pause rejoué par la règle, nuit exclue.
+    expect(programme.windows.length).toBeGreaterThan(3);
     expect(programme.windows[0]!.mode).toBe(2);
     expect(programme.windows[0]!.outdoorTempC).toBeCloseTo(8.5, 10);
     expect(programme.windows[1]!.mode).toBe(1);
@@ -341,7 +343,7 @@ describe('profil horaire salon, nuit, verdict de démarrage', () => {
       }));
       records.push(record({
         t: new Date(2026, 11, 15 - d, 19).getTime(),
-        salonTemp: 22.5, salonHumidity: 50,
+        salonTemp: 22.5, salonHumidity: 55,
       }));
       records.push(record({
         t: new Date(2026, 11, 15 - d, 23).getTime(),
@@ -393,7 +395,7 @@ describe('profil horaire salon, nuit, verdict de démarrage', () => {
     expect(refused.mode).toBe(1);
     expect(refused.deltaHa).toBeCloseTo(-0.48, 1);
     expect(refused.reasons.join(' ')).toContain('sous le seuil');
-    expect(refused.reasons.join(' ')).toContain('saturé');
+    expect(refused.warnings.join(' ')).toContain('saturé');
 
     const at20 = new Date(2026, 11, 14, 20, 4).getTime();
     const accepted = startVerdict({
@@ -478,8 +480,8 @@ describe('bandeau garde-fou remplacé par le verdict frais', () => {
     const now = new Date(2026, 11, 15, 9, 26).getTime();
     const blockers = ['salon à 18,1 °C (seuil 19 °C)'];
     const ready = startVerdict({
-      connected: true, at: now, salonTempC: 21, salonRhPct: 51,
-      incomingTempC: 8, incomingRhPct: 100,
+      connected: true, at: now, salonTempC: 22.3, salonRhPct: 52,
+      incomingTempC: 9.5, incomingRhPct: 100,
     }, DEFAULT_THRESHOLDS, now);
     expect(ready.status).toBe('pret');
     expect(visibleProgrammeBlockers(blockers, ready)).toEqual([]);

@@ -336,6 +336,27 @@ export function App(): React.JSX.Element {
           {snap.statusDetail && (busy || connected) && <div className="muted">{snap.statusDetail}</div>}
           {snap.degradedReasons.map((r) => <div key={r} className="warning">{r}</div>)}
           {snap.lastError && snap.status === 'error' && <div className="error">{snap.lastError}</div>}
+          {/* Actions de connexion dans la bannière, visibles dès
+              l'ouverture quel que soit l'onglet (demande Alexis
+              15/12/2026 : le bouton était tout en bas de l'Accueil). */}
+          <div className="actions">
+            {!connected && (
+              <button type="button" className="primary" disabled={busy}
+                onClick={() => void session.connect()}>
+                {busy ? 'En cours…' : snap.hasKnownDevice ? 'Reconnecter à la VMI' : 'Se connecter à la VMI'}
+              </button>
+            )}
+            {!connected && !busy && snap.hasKnownDevice && (
+              <button type="button" onClick={() => void session.connect({ reselect: true })}>
+                Choisir un autre appareil
+              </button>
+            )}
+            {(connected || snap.status === 'error') && (
+              <button type="button" disabled={busy} onClick={() => void session.disconnect()}>
+                Se déconnecter
+              </button>
+            )}
+          </div>
         </div>
       </section>
 
@@ -412,7 +433,7 @@ export function App(): React.JSX.Element {
             onOpenAnalyses={() => setTab('analyses')}
             onGoHistorique={() => setTab('historique')}
             onGoDonnees={() => setTab('historique')} />
-          <DirectTab embedded session={session} snap={snap} connected={connected} busy={busy}
+          <DirectTab embedded snap={snap} connected={connected}
             livePsychro={livePsychro} conditions={conditions} settings={settings} />
           <details className="fold">
             <summary>Diagnostic, journal et mises à jour</summary>

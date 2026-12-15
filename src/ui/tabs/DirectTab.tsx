@@ -1,5 +1,4 @@
 import { useEffect, useState } from 'react';
-import type { VmiBleSession } from '../../ble/session';
 import type { SessionSnapshot } from '../../ble/types';
 import {
   STALE_FLUX_MS, formatAge, isFluxStale, type LiveFlux,
@@ -24,12 +23,14 @@ function probeValue(probe: { reading: { temperature: number; humidity: number } 
 }
 
 export function DirectTab({
-  session, snap, connected, busy, livePsychro, conditions, settings, embedded,
+  snap, connected, livePsychro, conditions, settings, embedded,
 }: {
   /** Fusionné dans Accueil : pas de doublon dernières valeurs, déjà au-dessus. */
   embedded?: boolean;
-  session: VmiBleSession; snap: SessionSnapshot; connected: boolean;
-  busy: boolean; livePsychro: PsychroPair;
+  // Pas de boutons de connexion ici : ils vivent dans la bannière
+  // d'état en haut de App.tsx, visible quel que soit l'onglet.
+  snap: SessionSnapshot; connected: boolean;
+  livePsychro: PsychroPair;
   /** Dernières valeurs connues, affichées déconnecté (datées, pas du direct). */
   conditions?: ConditionsSnapshot | null;
   settings?: SettingsSnapshot | null;
@@ -54,24 +55,6 @@ export function DirectTab({
   return (
     <section role={embedded ? undefined : "tabpanel"} aria-label="Données en direct">
       {embedded && <h3>Direct et connexion</h3>}
-      <div className="actions">
-        {!connected && (
-          <button type="button" className="primary" disabled={busy}
-            onClick={() => void session.connect()}>
-            {busy ? 'En cours…' : snap.hasKnownDevice ? 'Reconnecter à la VMI' : 'Se connecter à la VMI'}
-          </button>
-        )}
-        {!connected && !busy && snap.hasKnownDevice && (
-          <button type="button" onClick={() => void session.connect({ reselect: true })}>
-            Choisir un autre appareil
-          </button>
-        )}
-        {(connected || snap.status === 'error') && (
-          <button type="button" disabled={busy} onClick={() => void session.disconnect()}>
-            Se déconnecter
-          </button>
-        )}
-      </div>
       <p className="muted small">
         Connexion manuelle uniquement. Ferme VMI+ pendant l’essai.
         À la connexion, l’horloge de la VMI est mise à l’heure comme VMI+
