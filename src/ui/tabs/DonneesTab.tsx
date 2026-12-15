@@ -61,7 +61,7 @@ export function DonneesTab({
     && imported.length === 0 && archives.length === 0;
 
   return (
-    <section role="tabpanel" aria-label="Données">
+    <section aria-label="Données">
       <h3>Vue d’ensemble des données</h3>
       {noLocalData && (
         <p className="muted">

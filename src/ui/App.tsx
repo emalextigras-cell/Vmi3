@@ -40,6 +40,8 @@ import { HistoriqueTab } from './tabs/HistoriqueTab';
 import { AnalysesTab } from './tabs/AnalysesTab';
 import { DonneesTab } from './tabs/DonneesTab';
 import { DiagnosticTab } from './tabs/DiagnosticTab';
+import { GraphiquesTab } from './tabs/GraphiquesTab';
+import { shouldAutoDownload } from './auto-download';
 import { checkForUpdate, type UpdateCheckResult } from '../domain/update';
 import {
   isNative, nativeAppInfo, nativeDownloadAndInstall, nativeHistoryService,
@@ -50,13 +52,15 @@ const BUSY: Record<SessionSnapshot['status'], boolean> = {
   discovering: true, 'enabling-notifications': true, connected: false,
   degraded: false, retrying: true, disconnecting: true, error: false,
 };
+// Navigation 4 onglets (demande Alexis 15/12/2026) : Accueil fusionne
+// Direct + Diagnostic (replié), Historique fusionne Données,
+// Graphiques plein onglet. Aucun bloc supprimé : inventaire dans
+// docs/navigation-4-onglets-inventaire.md.
 const TABS = [
   { id: 'accueil', label: 'Accueil' },
-  { id: 'direct', label: 'Direct' },
-  { id: 'historique', label: 'Historique' },
+  { id: 'graphiques', label: 'Graphiques' },
   { id: 'analyses', label: 'Analyses' },
-  { id: 'donnees', label: 'Données' },
-  { id: 'diagnostic', label: 'Diagnostic' },
+  { id: 'historique', label: 'Historique et Données' },
 ] as const;
 type TabId = (typeof TABS)[number]['id'];
 
@@ -143,6 +147,22 @@ export function App(): React.JSX.Element {
     return () => { void nativeHistoryService(false); };
   }, [downloading]);
 
+  // Téléchargement automatique des nouvelles lignes à chaque
+  // connexion, une fois par session (segment borné, arrêt rapide).
+  // Progression visible sous les onglets, message lacunaire conservé,
+  // « Tout retélécharger » manuel inchangé dans Historique et Données.
+  const autoDownloadAttemptedRef = useRef<number | null>(null);
+  const snapConnected = snap.status === 'connected' || snap.status === 'degraded';
+  useEffect(() => {
+    if (!shouldAutoDownload({
+      connected: snapConnected, connectedAt: snap.connectedAt,
+      lastAttemptedConnectedAt: autoDownloadAttemptedRef.current,
+      historyStatus: snap.history.status,
+    })) return;
+    autoDownloadAttemptedRef.current = snap.connectedAt;
+    void session.downloadHistory();
+  }, [snapConnected, snap.connectedAt, snap.history.status, session]);
+
   const installUpdate = useCallback(async (): Promise<void> => {
     if (update?.status !== 'available') return;
     setUpdateBusy('Téléchargement de la mise à jour… 0 %');
@@ -184,9 +204,9 @@ export function App(): React.JSX.Element {
   const availableRange = useMemo(
     () => recordsTimeRange(allRecords.eligible), [allRecords]);
 
-  const periodAnalysis = useMemo(() => (tab === 'accueil' || tab === 'analyses' || tab === 'donnees' ? analyzePeriods(periodRows.rows) : analyzePeriods([])), [periodRows, tab]);
+  const periodAnalysis = useMemo(() => (tab === 'accueil' || tab === 'analyses' || tab === 'historique' ? analyzePeriods(periodRows.rows) : analyzePeriods([])), [periodRows, tab]);
   const weekly = useMemo(
-    () => (tab === 'accueil' || tab === 'analyses' || tab === 'donnees'
+    () => (tab === 'accueil' || tab === 'analyses' || tab === 'historique'
       ? weeklyDiagnostic(prepareRows(floored.kept).rows)
       : weeklyDiagnostic([])), [floored, tab]);
   const energy = useMemo(() => estimateFanEnergy(tab === 'analyses' ? periodRows.rows : []), [periodRows, tab]);
@@ -203,7 +223,7 @@ export function App(): React.JSX.Element {
     period: periodAnalysis, quality: periodRows.quality, weekly,
     records: allRecords.eligible,
   }), [periodAnalysis, periodRows, weekly, allRecords]);
-  const overview = useMemo(() => (tab === 'donnees' ? buildDataOverview({
+  const overview = useMemo(() => (tab === 'historique' ? buildDataOverview({
     records: allRecords.eligible,
     quality: prepareRows(allRecords.eligible).quality,
     archiveCount: archives.length,
@@ -305,7 +325,7 @@ export function App(): React.JSX.Element {
     <main className="app">
       <header>
         <h1>VMI3</h1>
-        <p className="subtitle">VMI Purevent — direct, historique, analyses</p>
+        <p className="subtitle">VMI Purevent — accueil, graphiques, analyses, historique</p>
       </header>
 
       <section className={`status status-${snap.status}`} aria-live="polite">
@@ -349,6 +369,28 @@ export function App(): React.JSX.Element {
         ))}
       </div>
 
+      {history.status === 'downloading' && (
+        <section className="status" aria-live="polite">
+          <div>
+            <strong>Téléchargement de l’historique en cours</strong>
+            <div className="muted">
+              {history.receivedRows}
+              {history.announced !== null ? `/${history.announced}` : ''} lignes reçues
+              {history.gaps > 0 ? ` · ${history.gaps} incident(s) de réception` : ''}
+              {' '}· garde l’application au premier plan, écran allumé.
+            </div>
+            {history.announced !== null && history.announced > 0 && (
+              <progress value={history.receivedRows} max={history.announced} style={{ width: '100%' }} />
+            )}
+          </div>
+        </section>
+      )}
+      {history.status !== 'downloading' && history.message?.includes('lacunaire') && (
+        <section className="status" aria-live="polite">
+          <div><div className="warning">{history.message}</div></div>
+        </section>
+      )}
+
       {history.storageError && (
         <section className="status" aria-live="polite">
           <div>
@@ -362,24 +404,29 @@ export function App(): React.JSX.Element {
         <p className="muted" aria-live="polite">Chargement des données locales…</p>
       )}
       {tab === 'accueil' && (
-        <AccueilTab summary={assistant} hourly={hourly} daily={daily} alerts={alerts}
-          conditions={conditions} settings={settings}
-          periodText={`${periodLabel(selection)} · ${allRecords.eligible.length} relevé(s) exploitable(s)`}
-          hasData={allRecords.eligible.length > 0}
-          onOpenAnalyses={() => setTab('analyses')}
-          onGoDirect={() => setTab('direct')}
-          onGoHistorique={() => setTab('historique')}
-          onGoDonnees={() => setTab('donnees')} />
+        <>
+          <AccueilTab summary={assistant} hourly={hourly} daily={daily} alerts={alerts}
+            conditions={conditions} settings={settings}
+            periodText={`${periodLabel(selection)} · ${allRecords.eligible.length} relevé(s) exploitable(s)`}
+            hasData={allRecords.eligible.length > 0}
+            onOpenAnalyses={() => setTab('analyses')}
+            onGoHistorique={() => setTab('historique')}
+            onGoDonnees={() => setTab('historique')} />
+          <DirectTab embedded session={session} snap={snap} connected={connected} busy={busy}
+            livePsychro={livePsychro} conditions={conditions} settings={settings} />
+          <details className="fold">
+            <summary>Diagnostic, journal et mises à jour</summary>
+            <DiagnosticTab embedded snap={snap} copied={copied} copyDiagnostic={copyDiagnostic}
+              runUpdateCheck={runUpdateCheck} update={update} updateBusy={updateBusy}
+              installUpdate={installUpdate} appInfo={appInfo}
+              eligibleCount={allRecords.eligible.length} alerts={alerts} />
+          </details>
+        </>
       )}
-      {tab === 'direct' && (
-        <DirectTab session={session} snap={snap} connected={connected} busy={busy}
-          livePsychro={livePsychro} conditions={conditions} settings={settings} />
-      )}
-      {tab === 'historique' && (
-        <HistoriqueTab session={session} history={history} connected={connected}
-          storedRows={storedRows} eligibleCount={allRecords.eligible.length}
-          conflicts={allRecords.conflicts} duplicates={allRecords.duplicates}
-          falseClock={allRecords.falseClock} />
+      {tab === 'graphiques' && (
+        <GraphiquesTab period={period} setPeriod={setPeriod}
+          selection={selection} onSelectionChange={setSelection}
+          availableRange={availableRange} periodRows={periodRows} />
       )}
       {tab === 'analyses' && (
         <AnalysesTab period={period} setPeriod={setPeriod}
@@ -392,20 +439,20 @@ export function App(): React.JSX.Element {
           onAnalysisFloorChange={(floor) => { setAnalysisFloor(floor); saveAnalysisFloor(floor); }}
           forecast={forecast} forecastTried={forecastTried} conditions={conditions} />
       )}
-      {tab === 'donnees' && (
-        <DonneesTab session={session} history={history} storedRows={storedRows}
-          imported={imported} setImported={setImported} archives={archives}
-          importReport={importReport} dataMessage={dataMessage}
-          setDataMessage={setDataMessage} period={period} periodRows={periodRows}
-          periodAnalysis={periodAnalysis} weekly={weekly} fileRef={fileRef}
-          backupRef={backupRef} onImport={onImport} onRestore={onRestore}
-          importing={importing} overview={overview} periodSelection={selection} />
-      )}
-      {tab === 'diagnostic' && (
-        <DiagnosticTab snap={snap} copied={copied} copyDiagnostic={copyDiagnostic}
-          runUpdateCheck={runUpdateCheck} update={update} updateBusy={updateBusy}
-          installUpdate={installUpdate} appInfo={appInfo}
-          eligibleCount={allRecords.eligible.length} alerts={alerts} />
+      {tab === 'historique' && (
+        <>
+          <HistoriqueTab session={session} history={history} connected={connected}
+            storedRows={storedRows} eligibleCount={allRecords.eligible.length}
+            conflicts={allRecords.conflicts} duplicates={allRecords.duplicates}
+            falseClock={allRecords.falseClock} />
+          <DonneesTab session={session} history={history} storedRows={storedRows}
+            imported={imported} setImported={setImported} archives={archives}
+            importReport={importReport} dataMessage={dataMessage}
+            setDataMessage={setDataMessage} period={period} periodRows={periodRows}
+            periodAnalysis={periodAnalysis} weekly={weekly} fileRef={fileRef}
+            backupRef={backupRef} onImport={onImport} onRestore={onRestore}
+            importing={importing} overview={overview} periodSelection={selection} />
+        </>
       )}
     </main>
   );

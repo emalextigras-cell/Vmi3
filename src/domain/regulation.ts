@@ -480,7 +480,7 @@ function adviseHour(
   const deltaText = delta === null ? 'écart ΔHA inconnu'
     : `ΔHA attendu ${delta >= 0 ? '+' : ''}${fmtFr(delta, 1)} g/m³`;
   const tempText = hour.outdoorTempC === null ? 'température extérieure inconnue'
-    : `extérieur ${fmtFr(hour.outdoorTempC)} °C`;
+    : `extérieur ${fmtFr(hour.outdoorTempC, 1)} °C`;
   if (isNightHour(hour.t) && !hour.summerNight) {
     return { mode: 1, category: 'nuit', reason: `nuit (22 h-6 h) : pas de fenêtre de montée proposée par défaut, sommeil et salon qui refroidit (${tempText}, ${deltaText}).` };
   }

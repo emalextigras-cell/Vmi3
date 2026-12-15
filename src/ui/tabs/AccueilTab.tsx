@@ -75,19 +75,21 @@ export function AccueilTab({
             Aucune donnée pour le moment. Trois chemins, dans l’ordre :
           </p>
           <div className="guide-actions">
-            {onGoDirect && (
+            {onGoDirect ? (
               <button type="button" className="primary" onClick={onGoDirect}>
-                1. Se connecter à la VMI (onglet Direct)
+                1. Se connecter à la VMI (section Direct ci-dessous)
               </button>
+            ) : (
+              <p><strong>1. Se connecter à la VMI</strong> dans la section Direct et connexion ci-dessous, l’historique se téléchargera automatiquement.</p>
             )}
             {onGoHistorique && (
               <button type="button" onClick={onGoHistorique}>
-                2. Télécharger l’historique (onglet Historique)
+                2. Télécharger l’historique (onglet Historique et Données, automatique à la connexion)
               </button>
             )}
             {onGoDonnees && (
               <button type="button" onClick={onGoDonnees}>
-                Ou importer un export VMI+ CSV / XLSX (onglet Données)
+                Ou importer un export VMI+ CSV / XLSX (onglet Historique et Données)
               </button>
             )}
           </div>

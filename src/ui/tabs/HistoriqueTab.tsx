@@ -16,11 +16,16 @@ export function HistoriqueTab({
   conflicts: number; duplicates: number; falseClock: FalseClockExcluded;
 }): React.JSX.Element {
   return (
-    <section role="tabpanel" aria-label="Historique">
+    <section aria-label="Historique">
       <p className="muted small">
         <strong>Garde l’application au premier plan, écran allumé</strong>{' '}
-        pendant le transfert (plusieurs minutes) : en arrière-plan, Android
+        pendant le transfert : en arrière-plan, Android
         bride le transfert et crée des lacunes.
+      </p>
+      <p className="muted small">
+        À chaque connexion, les nouvelles lignes se téléchargent
+        automatiquement (segment borné, arrêt rapide à la borne).
+        Boutons manuels ci-dessous si besoin.
       </p>
       <div className="actions">
         <button type="button" className="primary"
@@ -78,12 +83,12 @@ export function HistoriqueTab({
         {HISTORY_WARN_ROWS.toLocaleString('fr-FR')}). Aucune suppression
         automatique, jamais : au plafond, l’app continue d’enregistrer et te
         prévient — exporte le CSV ou une sauvegarde, puis efface manuellement
-        dans Données si tu veux repartir de zéro.
+        ci-dessous si tu veux repartir de zéro.
       </p>
       {historyRetentionLevel(storedRows.length) !== 'ok' && (
         <p className="warning" aria-live="polite">
           {historyRetentionLevel(storedRows.length) === 'full'
-            ? 'Plafond de conservation atteint : exporte l’historique maintenant, puis efface-le manuellement dans Données.'
+            ? 'Plafond de conservation atteint : exporte l’historique maintenant, puis efface-le manuellement ci-dessous.'
             : 'Historique presque plein : pense à exporter une sauvegarde.'}
         </p>
       )}

@@ -10,6 +10,7 @@ import {
 import { fmt } from '../common';
 import type { ConditionsSnapshot } from '../../domain/conditions';
 import { modeLabel, seasonLabel, SOURCE_NOTE } from '../../domain/labels';
+import { transitionsPlainConclusion } from '../../domain/conclusions';
 
 const dayTime = (t: number): string => new Date(t).toLocaleString('fr-FR', {
   weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit',
@@ -97,7 +98,7 @@ export function RegulationSection({
         journées mal datées, et le vrai été ne sera pas écarté.
       </p>
 
-      <h3>1. Programme proposé (prochaines 24 h)</h3>
+      <h3>1. Programme prévu (prochaines 24 h, prévision météo du jour)</h3>
       <p className="muted small">
         {programme.source === 'meteo'
           ? `Basé sur les prévisions Open-Meteo pour ${WEATHER_PLACE.label}, récupérées à l’ouverture (seules les coordonnées de la commune sortent du téléphone), croisées avec le profil horaire du salon des 7 derniers jours (${programme.salonProfileReadings} relevé(s) : température et humidité prévues par heure, signature indirecte des chauffes du poêle, descriptif pas un modèle thermique).`
@@ -226,8 +227,9 @@ export function RegulationSection({
                 </div>
               </div>
             ))}
+            <p><strong>{transitionsPlainConclusion(regulation)}</strong></p>
             <p className="muted small">
-              Conditions typiques des montées ({regulation.up.count}) : HR salon
+              Chiffres : conditions typiques des montées ({regulation.up.count}) : HR salon
               médiane {fmt(regulation.up.salonRh, 0)} %, salon{' '}
               {fmt(regulation.up.salonTemp, 1)} °C, entrant{' '}
               {fmt(regulation.up.incomingTemp, 1)} °C, ΔHA{' '}
