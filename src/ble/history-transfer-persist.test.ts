@@ -53,7 +53,7 @@ function makeTransfer(announced: number, feedFirst: number) {
     now: () => Date.now(),
     timeouts: {
       historyInactivityMs: 60_000, historyNoLineMs: 60_000, historyMaxMs: 60_000,
-      historyDrainSilenceMs: 0, historyDrainMaxMs: 0,
+      historyDrainSilenceMs: 0, historyDrainSafetyMs: 0,
       historyFirstLineMs: 60_000, historyResponseMs: 1_000,
     },
     storage: null,

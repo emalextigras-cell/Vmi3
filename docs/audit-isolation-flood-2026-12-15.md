@@ -74,3 +74,19 @@ connexion = mesures directes et verdict seulement, historique manuel
 dans Historique et Données, mesures en pause annoncées pendant le
 transfert. Ni StopCSV 0x21 ni recyclage automatisé ne sont retenus.
 Détail et nettoyage : `docs/audit-nettoyage-historique-separe-2026-12-15.md`.
+
+## Décision du 15/12/2026, drainage jusqu'au silence
+
+Après le build 141, le transfert manuel restait suivi d'un polling
+repris à la borne de drainage de 20 s, avec registres 3/6/7 muets en
+série tant que le flood durait. Alexis a choisi le retour au
+comportement d'avant le build 132 : drainage jusqu'au silence après
+un transfert manuel, aucun polling pendant le flood, état honnête
+« mesures directes en pause jusqu'à la fin du flood », reprise propre
+au silence. Un plafond de sécurité de 10 minutes subsiste uniquement
+pour ne pas geler indéfiniment si le flood ne s'arrête jamais ; passé
+ce délai anormal, polling et watchdog reprennent et l'état reste
+honnête tant que des fragments récents arrivent sans réponse. Même
+règle avant un nouveau transfert : attendre le silence, renoncer au
+plafond plutôt que démarrer par-dessus le flood. StopCSV 0x21 reste
+en réserve documentée, non essayé.

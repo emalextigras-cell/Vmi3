@@ -33,7 +33,7 @@ export interface HistoryTimeouts {
   historyNoLineMs: number;
   historyMaxMs: number;
   historyDrainSilenceMs: number;
-  historyDrainMaxMs: number;
+  historyDrainSafetyMs: number;
   historyFirstLineMs: number;
   historyResponseMs: number;
 }
@@ -269,36 +269,41 @@ export class HistoryTransfer {
    * suspend polling et watchdog pendant ce drainage ; les fragments
    * résiduels comptent comme trames valides (liaison vivante).
    *
-   * Drainage BORNÉ à `historyDrainMaxMs` depuis la fin du transfert :
-   * le tampon VMI compte 824 lignes, le flood résiduel peut durer des
-   * minutes et chaque fragment repoussait le silence requis — le
-   * polling ne reprenait jamais, aucune mesure fraîche, verdict de
-   * démarrage indisponible alors que la session était connectée
-   * (cas réel 15/12/2026, build 135). Passé la borne, le polling
-   * reprend malgré le flood : les fragments résiduels restent ignorés
-   * et comptent toujours comme liaison vivante (watchdog), les
-   * réponses au polling, quand la VMI les émet, rafraîchissent les
-   * mesures.
+   * Retour au comportement d'avant le build 132, décision Alexis
+   * 15/12/2026 : drainage jusqu'au silence, sans reprise du polling
+   * pendant le flood. La borne de 20 s du build 136 produisait des
+   * « pas de réponse » en série (registres 3/6/7 muets, diagnostics
+   * builds 137-141) : la VMI ne répond pas tant qu'elle vide son
+   * tampon de 824 lignes. L'historique étant manuel et séparé de la
+   * connexion, les mesures directes sont en pause, annoncées comme
+   * telles, jusqu'à la fin du flood (quelques minutes).
+   *
+   * `historyDrainSafetyMs` est un plafond de sécurité, pas une borne
+   * d'usage : il ne sert qu'à ne pas geler indéfiniment si le flood
+   * ne s'arrête jamais. Passé ce délai anormal, le drainage cesse,
+   * polling et watchdog reprennent, et l'état reste honnête tant que
+   * des fragments récents arrivent sans réponse au polling.
    */
   drainingResidual(): boolean {
     if (!this.residualDraining || this.assembler) return false;
     const now = this.deps.now();
     const silenceSince = Math.max(this.residualFinishedAt, this.lastFrameAt);
     const silent = now - silenceSince >= this.deps.timeouts.historyDrainSilenceMs;
-    const bounded = now - this.residualFinishedAt >= this.deps.timeouts.historyDrainMaxMs;
-    if (!silent && !bounded) return true;
+    const safety = now - this.residualFinishedAt >= this.deps.timeouts.historyDrainSafetyMs;
+    if (!silent && !safety) return true;
     this.residualDraining = false;
     if (this.residualLogged) {
       this.deps.log('history', silent
         ? `flood résiduel terminé (${this.residualFragments} fragment(s) ignoré(s)) : reprise du polling`
-        : `drainage du flood résiduel borné atteint (${Math.round(this.deps.timeouts.historyDrainMaxMs / 1000)} s, `
-          + `${this.residualFragments} fragment(s) ignoré(s)) : reprise du polling malgré le flood, `
-          + 'les fragments restants sont ignorés');
+        : `flood résiduel anormalement long : plafond de sécurité de drainage atteint `
+          + `(${Math.round(this.deps.timeouts.historyDrainSafetyMs / 1000)} s, `
+          + `${this.residualFragments} fragment(s) ignoré(s)) : reprise du polling et du watchdog, `
+          + 'mesures directes toujours en pause tant que la VMI ne répond pas');
     }
     return false;
   }
 
-  /** Flood résiduel encore actif après la borne de drainage. */
+  /** Flood résiduel encore actif après le plafond de sécurité. */
   residualFloodRecent(withinMs = 2_000): boolean {
     return !this.assembler && this.residualFragments > 0
       && this.deps.now() - this.lastFrameAt < withinMs;
@@ -317,16 +322,17 @@ export class HistoryTransfer {
     if (!this.assembler) {
       this.residualFragments++;
       // La liaison est vivante, la VMI vide son tampon : ce n'est ni
-      // un silence ni une panne, le watchdog ne doit pas couper — y
-      // compris après la borne de drainage, quand le polling a repris
-      // malgré le flood et peut rester sans réponse tant qu'il dure.
+      // un silence ni une panne, le watchdog ne doit pas couper pendant
+      // le drainage jusqu'au silence. Après le plafond de sécurité, les
+      // fragments continuent de prouver la liaison, mais le polling
+      // repris peut rester sans réponse tant que le flood dure.
       this.deps.markValidFrame();
       if (this.residualDraining) {
         if (!this.residualLogged) {
           this.residualLogged = true;
           this.deps.log('history',
             'flood résiduel : la VMI continue d’émettre son tampon après la fin '
-            + 'anticipée du transfert, polling suspendu jusqu’au silence ou à la borne de drainage');
+            + 'anticipée du transfert, polling suspendu jusqu’au silence (mesures directes en pause)');
         }
       }
       return;
@@ -522,18 +528,26 @@ export class HistoryTransfer {
     // Drainage : après une annulation, la VMI continue d'émettre le flood
     // précédent ; démarrer par-dessus désynchronise séquences et en-tête
     // (cas réel : compteur non reçu, 2 400 fragments, 0 ligne). On attend
-    // un silence borné avant la séquence 0x2C/0x20/0x22.
+    // le silence avant la séquence 0x2C/0x20/0x22, avec le même plafond
+    // de sécurité qu'après un transfert : passé ce délai anormal, on
+    // renonce plutôt que de démarrer par-dessus le flood.
     if (this.residualFragments > 0 || this.deps.now() - this.lastFrameAt < this.deps.timeouts.historyDrainSilenceMs) {
       this.deps.log('history', `drainage du flood précédent (${this.residualFragments} fragment(s) résiduel(s)) : attente de silence…`);
       const drainStart = this.deps.now();
       while (gen === this.deps.generation() && this.assembler
         && this.deps.now() - this.lastFrameAt < this.deps.timeouts.historyDrainSilenceMs
-        && this.deps.now() - drainStart < this.deps.timeouts.historyDrainMaxMs) {
+        && this.deps.now() - drainStart < this.deps.timeouts.historyDrainSafetyMs) {
         await sleep(50);
       }
-      this.deps.log('history', this.deps.now() - this.lastFrameAt >= this.deps.timeouts.historyDrainSilenceMs
-        ? 'silence obtenu, démarrage du transfert'
-        : 'drainage borné atteint, démarrage malgré le flood résiduel (resynchronisation active)');
+      if (this.deps.now() - this.lastFrameAt < this.deps.timeouts.historyDrainSilenceMs) {
+        if (gen === this.deps.generation() && this.assembler) {
+          this.deps.log('history', 'flood précédent toujours actif au plafond de sécurité : '
+            + 'transfert renoncé, réessaie quand la VMI se sera tue');
+          this.finish('flood précédent toujours actif, transfert renoncé', false, true);
+        }
+        return;
+      }
+      this.deps.log('history', 'silence obtenu, démarrage du transfert');
     }
     this.residualFragments = 0;
     if (gen !== this.deps.generation() || !this.assembler) return;

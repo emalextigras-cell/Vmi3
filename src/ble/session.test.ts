@@ -116,7 +116,7 @@ function makeWorld(opts: {
   extras?: ExtraSpec[];
   stopHang?: boolean; telemetryHangFromCall?: number; gattHangTimes?: number;
   clockAck?: boolean; historyInactivityMs?: number; historyNoLineMs?: number; historyMaxMs?: number; historyResponder?: (frame: Uint8Array, emit: (b: Uint8Array) => void) => void;
-  pollIntervalMs?: number; watchdogMs?: number; silentState?: boolean; historyDrainSilenceMs?: number; historyDrainMaxMs?: number;
+  pollIntervalMs?: number; watchdogMs?: number; silentState?: boolean; historyDrainSilenceMs?: number; historyDrainSafetyMs?: number; silentPoll?: boolean;
   wakeLock?: WakeLockLike | null; visibility?: VisibilityLike | null;
 } = {}) {
   const order: string[] = [];
@@ -135,9 +135,9 @@ function makeWorld(opts: {
     onWrite: (frame) => {
       if (frame[2] === 0x1a && opts.clockAck !== false) {
         if (telemetry.notificationsEnabled) queueMicrotask(() => telemetry.emit(notificationFrame(0x23, [0])));
-      } else if (frame[5] === 3 && !opts.silentState && command.notificationsEnabled) queueMicrotask(() => command.emit(stateFrame()));
-      else if (frame[5] === 6 && opts.silentState && telemetry.notificationsEnabled) queueMicrotask(() => telemetry.emit(notificationFrame(0x02, [0,0,0,0,0,3,20,0,50])));
-      else if (frame[5] === 7 && opts.silentState && telemetry.notificationsEnabled) queueMicrotask(() => telemetry.emit(notificationFrame(0x03, [0,10,0,40,0,1,12,0,45])));
+      } else if (frame[5] === 3 && !opts.silentState && !opts.silentPoll && command.notificationsEnabled) queueMicrotask(() => command.emit(stateFrame()));
+      else if (frame[5] === 6 && opts.silentState && !opts.silentPoll && telemetry.notificationsEnabled) queueMicrotask(() => telemetry.emit(notificationFrame(0x02, [0,0,0,0,0,3,20,0,50])));
+      else if (frame[5] === 7 && opts.silentState && !opts.silentPoll && telemetry.notificationsEnabled) queueMicrotask(() => telemetry.emit(notificationFrame(0x03, [0,10,0,40,0,1,12,0,45])));
       opts.historyResponder?.(frame, (b) => telemetry.emit(b));
     },
   });
@@ -225,7 +225,7 @@ function makeWorld(opts: {
       clockAckMs: 30, historyInactivityMs: opts.historyInactivityMs ?? 60, historyResponseMs: 50,
       historyNoLineMs: opts.historyNoLineMs ?? 60_000, historyMaxMs: opts.historyMaxMs ?? 60_000,
       historyDrainSilenceMs: opts.historyDrainSilenceMs ?? 30,
-      historyDrainMaxMs: opts.historyDrainMaxMs ?? 500, historyFirstLineMs: 60_000,
+      historyDrainSafetyMs: opts.historyDrainSafetyMs ?? 500, historyFirstLineMs: 60_000,
     },
     storage: memoryStorage,
     wakeLock: opts.wakeLock ?? null,
@@ -742,14 +742,16 @@ describe('mise à l’heure et historique', () => {
     await session.disconnect();
   });
 
-  it('flood résiduel long : drainage borné, polling repris malgré le flood, mesures fraîches', async () => {
-    // Cas réel 15/12/2026 (build 135) : transfert borné terminé en 8 s,
-    // puis le flood résiduel du tampon (824 lignes) repoussait sans fin
-    // le silence requis : polling jamais repris, « Dernière donnée :
-    // aucune », verdict indisponible alors que connecté.
+  it('flood résiduel long : drainage jusqu’au silence, aucun polling pendant le flood', async () => {
+    // Régression diagnostics Alexis 15/12/2026 builds 137-141 : après
+    // un transfert manuel, la borne de drainage de 20 s relançait le
+    // polling pendant le flood et les registres 3/6/7 restaient muets
+    // en série. Retour au comportement d’avant le build 132 : on
+    // attend le silence, mesures en pause annoncées, watchdog suspendu
+    // par les fragments, reprise propre ensuite.
     const { session, command, telemetry } = makeWorld({
       pollIntervalMs: 30, watchdogMs: 300, historyInactivityMs: 5_000,
-      historyDrainSilenceMs: 90, historyDrainMaxMs: 150,
+      historyDrainSilenceMs: 90, historyDrainSafetyMs: 60_000,
       historyResponder: (frame, emit) => {
         if (frame[5] === 0x2c) queueMicrotask(() => emit(notificationFrame(0x50, new Array(15).fill(0))));
         if (frame[5] === 0x20) queueMicrotask(() => emit(notificationFrame(0x04, [0x02, 100, 0, 0, 0])));
@@ -768,24 +770,59 @@ describe('mise à l’heure et historique', () => {
     await sleep(100);
     session.cancelHistory();
     await downloading;
-    const pollWritesAtCancel = command.writes.filter((f) => f[5] === 3).length;
-    const dataAtCancel = session.snapshot().data.updatedAt;
-    // Flood résiduel en continu, bien au-delà de la borne de drainage
-    // et du watchdog : le polling doit reprendre malgré tout, la
-    // session rester connectée (fragments = liaison vivante) et les
-    // mesures se rafraîchir.
+    const pollWritesAtCancel = command.writes.filter((f) => [3, 6, 7].includes(f[5] ?? -1)).length;
+    const diagnosticAtCancel = session.snapshot().diagnostic.length;
     const residual = setInterval(() => {
       telemetry.emit(historyFrame(50, 0, '\n01/01/2026 10:00:00;1;'));
     }, 15);
     await sleep(600);
+    const during = session.snapshot();
+    expect(during.status).toBe('connected');
+    expect(during.statusDetail).toContain('mesures directes en pause');
+    expect(command.writes.filter((f) => [3, 6, 7].includes(f[5] ?? -1)).length)
+      .toBe(pollWritesAtCancel);
+    expect(during.diagnostic.slice(diagnosticAtCancel).some((d) => d.message.includes('pas de réponse'))).toBe(false);
+    expect(during.diagnostic.some((d) => d.step === 'watchdog')).toBe(false);
+    clearInterval(residual);
+    await sleep(300);
+    const after = session.snapshot();
+    expect(after.status).toBe('connected');
+    expect(command.writes.filter((f) => f[5] === 3).length)
+      .toBeGreaterThan(0);
+    expect(after.diagnostic.some((d) => d.message.includes('flood résiduel terminé'))).toBe(true);
+    await session.disconnect();
+  });
+
+  it('flood résiduel sans fin : plafond de sécurité, pas de gel infini, état honnête', async () => {
+    const { session, command, telemetry } = makeWorld({
+      pollIntervalMs: 30, watchdogMs: 300, historyInactivityMs: 5_000,
+      historyDrainSilenceMs: 90, historyDrainSafetyMs: 150, silentPoll: true,
+      historyResponder: (frame, emit) => {
+        if (frame[5] === 0x2c) queueMicrotask(() => emit(notificationFrame(0x50, new Array(15).fill(0))));
+        if (frame[5] === 0x20) queueMicrotask(() => emit(notificationFrame(0x04, [0x02, 100, 0, 0, 0])));
+        if (frame[5] === 0x22) queueMicrotask(() => {
+          emit(historyFrame(0, 0, 'Date;Event;Vol\r'));
+          emit(historyFrame(1, 0, '\n02/01/2026 10:00:00;1;2;3;4;5;6;7;8;9;10;43;'));
+        });
+      },
+    });
+    await session.connect();
+    await sleep(20);
+    const downloading = session.downloadHistory();
+    await sleep(100);
+    session.cancelHistory();
+    await downloading;
+    const pollWritesAtCancel = command.writes.filter((f) => [3, 6, 7].includes(f[5] ?? -1)).length;
+    const residual = setInterval(() => {
+      telemetry.emit(historyFrame(50, 0, '\n01/01/2026 10:00:00;1;'));
+    }, 15);
+    await sleep(500);
     clearInterval(residual);
     const snap = session.snapshot();
-    expect(snap.status).toBe('connected');
-    expect(command.writes.filter((f) => f[5] === 3).length)
+    expect(command.writes.filter((f) => [3, 6, 7].includes(f[5] ?? -1)).length)
       .toBeGreaterThan(pollWritesAtCancel);
-    expect(snap.data.updatedAt).not.toBe(dataAtCancel);
-    expect(snap.diagnostic.some((d) => d.message.includes('drainage du flood résiduel borné'))).toBe(true);
-    expect(snap.diagnostic.some((d) => d.step === 'watchdog')).toBe(false);
+    expect(snap.diagnostic.some((d) => d.message.includes('plafond de sécurité de drainage'))).toBe(true);
+    expect(snap.statusDetail).toContain('mesures directes en pause');
     await session.disconnect();
   });
 
