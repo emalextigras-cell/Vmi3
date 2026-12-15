@@ -30,7 +30,7 @@
 import { usableValue, type PreparedRow } from './quality';
 import type { VmiRecord } from './records';
 import { absoluteHumidity } from './psychrometry';
-import { medianOfNullable } from './statistics';
+import { medianOfNullable, weightedMedian, weightedQuantile } from './statistics';
 import { summarizeByMode, type ModeSummary } from './analysis';
 import {
   deriveMode2State, evaluateMode2, isNightHour,
@@ -387,8 +387,14 @@ export interface ProgrammeWindow {
   start: number;
   end: number;
   mode: 1 | 2 | 3;
-  /** Pourquoi : conditions, ΔHA attendu, température. */
+  /** Pourquoi, détail complet (replié dans l'interface). */
   reason: string;
+  /** Phrase principale en langage simple, seule affichée d'emblée. */
+  headline: string;
+  /** Raisons détaillées, une par condition, pour le détail replié. */
+  details: string[];
+  /** Cas limite : dans le bruit des capteurs / de la prévision. */
+  limit: boolean;
   expectedDeltaHa: number | null;
   outdoorTempC: number | null;
   outdoorRhPct: number | null;
@@ -423,8 +429,10 @@ interface HourInput {
   outdoorRhPct: number | null;
   /** ΔHA attendu pour cette heure (g/m³), null si inconnu. */
   expectedDeltaHa: number | null;
-  /** Salon prévu à cette heure (profil 7 j, repli récent). */
+  /** Salon prévu à cette heure (profil 7 j, repli récent) : affichage. */
   salonTempC: number | null;
+  /** Température de décision d'entrée (quantile bas, voir profil). */
+  salonDecisionTempC: number | null;
   salonRhPct: number | null;
   /** Nuit d'été autorisée (saison 0 ou refroidissement bénéfique). */
   summerNight: boolean;
@@ -436,33 +444,88 @@ interface HourInput {
 export interface SalonHourProfile {
   hour: number;
   count: number;
+  /** Médiane pondérée lissée : affichage « salon prévu ». */
   tempC: number | null;
+  /**
+   * Température de décision d'entrée du planning : min(quantile
+   * bas 25 % brut pondéré, médiane lissée). La médiane est
+   * optimiste une fois sur deux et le lissage décale le
+   * franchissement du seuil de démarrage ; décider sur la valeur
+   * basse évite d'annoncer une fenêtre sur un salon trop froid,
+   * que le mode 2 refroidirait encore. Le verdict sur mesures
+   * fraîches, lui, ne change pas.
+   */
+  decisionTempC: number | null;
   rhPct: number | null;
   ha: number | null;
 }
 
 /**
- * Médianes salon par heure civile sur les 7 derniers jours (relevés
- * exploitables seulement, placeholders exclus). Repère indirectement
- * les chauffes du poêle : montée du matin, pic du soir, chute
- * nocturne. Descriptif : un jour d'absence ou de chauffe décalée
+ * Profil salon par heure civile sur les 7 derniers jours (relevés
+ * exploitables seulement, placeholders exclus) : médiane pondérée
+ * par la récence, poids modeste (hier ×2, le reste ×1 : avec
+ * 7 valeurs, une journée sans feu ne doit pas faire bouger le
+ * profil comme le ferait une moyenne), puis lissage léger entre
+ * heures voisines (25/50/25) pour l'affichage seulement, éviter
+ * les sauts brutaux 18,9 -> 21,8. La décision d'entrée utilise
+ * decisionTempC (quantile bas, non lissé), car le lissage décale
+ * le franchissement du seuil de démarrage d'environ une heure.
+ * Repère indirectement les chauffes du poêle. Descriptif, pas un
+ * modèle thermique : un jour d'absence ou de chauffe décalée
  * trompera la prévision, d'où le verdict sur mesures fraîches.
+ * Rejoué le 15/12/2026 sur l'export 15/11-15/12 (605 prévisions
+ * horaires, profil construit sur les seuls jours précédents) :
+ * erreur moyenne température médiane simple 1,37 °C, décroissance
+ * (poids /2 tous les 3 j) + lissage 1,27, modeste hier ×2 +
+ * lissage 1,28 ; HR 3,43 / 2,75 / 2,84 points ; humidité
+ * absolue 0,77 / 0,61 / 0,64 g/m³. La décroissance est à peine
+ * meilleure, la pondération modeste est gardée, plus prudente.
+ * Décision au quantile bas 25 % : faux franchissements de
+ * 19,5 °C annoncés 62 contre 96 pour la médiane lissée (au prix
+ * de fenêtres manquées au planning, que le verdict frais peut
+ * encore rattraper).
  */
 export function salonHourlyProfile(
   rows: PreparedRow[], now = Date.now(),
 ): SalonHourProfile[] {
   const from = now - 7 * 24 * 3_600_000;
   const recent = rows.filter((r) => r.record.t >= from && r.record.t <= now);
-  return Array.from({ length: 24 }, (_, hour) => {
+  const raw = Array.from({ length: 24 }, (_, hour) => {
     const same = recent.filter((r) => new Date(r.record.t).getHours() === hour);
+    const pairs = (pick: (r: PreparedRow) => number | null) =>
+      same.flatMap((r) => {
+        const value = pick(r);
+        if (value === null) return [];
+        const ageDays = (now - r.record.t) / 86_400_000;
+        return [{ value, weight: ageDays < 2 ? 2 : 1 }];
+      });
     return {
       hour,
       count: same.length,
-      tempC: medianOfNullable(same.map((r) => usableValue(r, 'salonTemp'))),
-      rhPct: medianOfNullable(same.map((r) => usableValue(r, 'salonHumidity'))),
-      ha: medianOfNullable(same.map((r) => r.psychro.haIn)),
+      tempC: weightedMedian(pairs((r) => usableValue(r, 'salonTemp'))),
+      tempQ25: weightedQuantile(
+        pairs((r) => usableValue(r, 'salonTemp')), 0.25),
+      rhPct: weightedMedian(pairs((r) => usableValue(r, 'salonHumidity'))),
+      ha: weightedMedian(pairs((r) => r.psychro.haIn)),
     };
   });
+  const smooth = (values: (number | null)[]): (number | null)[] =>
+    values.map((v, h) => {
+      const prev = values[(h + 23) % 24]!;
+      const next = values[(h + 1) % 24]!;
+      return v !== null && prev !== null && next !== null
+        ? 0.25 * prev + 0.5 * v + 0.25 * next : v;
+    });
+  const temps = smooth(raw.map((h) => h.tempC));
+  const rhs = smooth(raw.map((h) => h.rhPct));
+  const has = smooth(raw.map((h) => h.ha));
+  return raw.map((h, i) => ({
+    hour: h.hour, count: h.count,
+    tempC: temps[i]!,
+    decisionTempC: h.tempQ25 !== null && temps[i] !== null
+      ? Math.min(h.tempQ25, temps[i]!) : h.tempQ25 ?? temps[i]!,
+    rhPct: rhs[i]!, ha: has[i]!,
+  }));
 }
 
 const fmtFr = (v: number, digits = 0): string => v.toFixed(digits).replace('.', ',');
@@ -476,6 +539,33 @@ export function mode2Config(thresholds: TrialThresholds): Mode2Config {
     mode3DeltaHa: thresholds.mode3DeltaHa,
   };
 }
+
+/**
+ * Seuil de planning plus strict que le verdict frais : l'écart
+ * n'est dit « prévu franc » que s'il dépasse 1,5 fois le seuil
+ * d'entrée ; entre 1 et 1,5 fois, « limite, possible à confirmer
+ * au démarrage ». Même franc, l'écart ne garantit pas la fenêtre
+ * (le besoin HR prévu reste la cause principale d'échec) :
+ * toujours « à confirmer au démarrage ». Calibré le 15/12/2026 en rejouant le
+ * profil sur l'export 15/11-15/12 (68 cas où les autres conditions
+ * d'entrée prévues étaient remplies) : au seuil simple, 75 % des
+ * fenêtres prévues étaient confirmées par le réel ; à 1,25 fois,
+ * 80 % ; à 1,5 fois, 92 % (au prix de fenêtres manquées, que le
+ * verdict frais peut encore rattraper). Le planning anticipe, le
+ * verdict sur mesures fraîches tranche.
+ */
+export const PLANNING_FIRM_FACTOR = 1.5;
+
+const HEADLINES: Record<string, string> = {
+  nuit: 'Nuit : rester en mode 1.',
+  'besoin-faible': 'Pas assez d’humidité à évacuer : rester en mode 1.',
+  'salon-froid': 'Attendre la chauffe : rester en mode 1.',
+  'froid-ext': 'Trop froid dehors : rester en mode 1.',
+  'ecart-faible': 'Monter sécherait peu : rester en mode 1.',
+  pause: 'Pause après la fenêtre : rester en mode 1.',
+  sortie: 'Retour mode 1, puis pause.',
+  inconnu: 'Conditions inconnues : rester en mode 1.',
+};
 
 /**
  * Programme des prochaines 24 h à partir de l'heure courante, fenêtres
@@ -512,6 +602,8 @@ export function dailyProgramme(
     const usable = slot.count >= 2;
     return {
       tempC: usable && slot.tempC !== null ? slot.tempC : salonTempC,
+      decisionTempC: usable && slot.decisionTempC !== null
+        ? slot.decisionTempC : salonTempC,
       rhPct: usable && slot.rhPct !== null ? slot.rhPct : salonRhPct,
       ha: usable && slot.ha !== null ? slot.ha : salonHa,
     };
@@ -542,7 +634,8 @@ export function dailyProgramme(
         hours.push({
           t: h.t, outdoorTempC: h.tempC, outdoorRhPct: h.rhPct,
           expectedDeltaHa: salon.ha !== null && outHa !== null ? salon.ha - outHa : null,
-          salonTempC: salon.tempC, salonRhPct: salon.rhPct,
+          salonTempC: salon.tempC, salonDecisionTempC: salon.decisionTempC,
+          salonRhPct: salon.rhPct,
           summerNight: summerNight(salon.tempC, h.tempC),
           winter: latestSeason !== 0,
         });
@@ -561,7 +654,8 @@ export function dailyProgramme(
         outdoorTempC: medianOfNullable(sameHour.map((r) => usableValue(r, 'incomingTemp'))),
         outdoorRhPct: medianOfNullable(sameHour.map((r) => usableValue(r, 'incomingHumidity'))),
         expectedDeltaHa: medianOfNullable(sameHour.map((r) => r.psychro.deltaHa)),
-        salonTempC: salon.tempC, salonRhPct: salon.rhPct,
+        salonTempC: salon.tempC, salonDecisionTempC: salon.decisionTempC,
+        salonRhPct: salon.rhPct,
         summerNight: summerNight(salon.tempC,
           medianOfNullable(sameHour.map((r) => usableValue(r, 'incomingTemp')))),
         winter: latestSeason !== 0,
@@ -579,7 +673,9 @@ export function dailyProgramme(
     hours: HourInput[];
     /** Raison de la première heure du segment (conditions réelles). */
     firstReason: string;
+    details: string[];
     category: string;
+    limit: boolean;
   }
   const segments: Segment[] = [];
   // Règle mode 2 rejouée heure par heure avec son état explicite,
@@ -587,23 +683,54 @@ export function dailyProgramme(
   // bornée 4 h, pause 1 h, nouvelle vérification, hystérésis.
   let ruleState = deriveMode2State(sorted, now);
   for (const hour of hours) {
+    // Entrée du planning décidée sur la température prudente
+    // (quantile bas, non lissée) ; une fenêtre déjà ouverte sort
+    // sur la médiane prévue, et le verdict frais reste inchangé.
+    const decisionTempC = ruleState.phase === 'mode2'
+      ? hour.salonTempC : hour.salonDecisionTempC ?? hour.salonTempC;
     const decision = evaluateMode2(ruleState, {
-      t: hour.t, salonTempC: hour.salonTempC, salonRhPct: hour.salonRhPct,
+      t: hour.t, salonTempC: decisionTempC, salonRhPct: hour.salonRhPct,
       incomingTempC: hour.outdoorTempC, incomingRhPct: hour.outdoorRhPct,
       deltaHa: hour.expectedDeltaHa, summerNight: hour.summerNight,
       winter: hour.winter,
     }, mode2Config(thresholds));
     ruleState = decision.nextState;
-    const reason = [...decision.reasons, ...decision.warnings].join(' ; ');
+    const details = [...decision.reasons, ...decision.warnings];
+    if (decisionTempC !== null && hour.salonTempC !== null
+      && hour.salonTempC - decisionTempC > 0.05) {
+      details.push(`décision prudente sur ${fmtFr(decisionTempC, 1)} °C `
+        + `(quantile bas 25 % des 7 derniers jours, lissage pour `
+        + `l’affichage seulement), salon prévu médiane `
+        + `${fmtFr(hour.salonTempC, 1)} °C`);
+    }
+    const reason = details.join(' ; ');
+    // Cas limite : dans le bruit des capteurs ou de la prévision.
+    // Mode 1 bloqué de justesse (HR 48-50 %, écart à moins de 20 %
+    // sous le seuil, salon ou extérieur à moins d'un pas sous le
+    // démarrage) ou fenêtre prévue sous 1,5 fois le seuil d'écart.
+    const ratio = hour.expectedDeltaHa !== null && decision.entryDeltaHa
+      ? hour.expectedDeltaHa / decision.entryDeltaHa : null;
+    const limit = decision.mode >= 2
+      ? ratio !== null && ratio < PLANNING_FIRM_FACTOR
+      : (hour.salonRhPct !== null && hour.salonRhPct >= 48
+          && hour.salonRhPct < 50)
+        || (ratio !== null && ratio >= 0.8 && ratio < 1)
+        || (decisionTempC !== null
+          && decisionTempC >= thresholds.minSalonTempC
+          && decisionTempC < thresholds.minSalonTempC + 0.5)
+        || (hour.winter && hour.outdoorTempC !== null
+          && hour.outdoorTempC >= thresholds.minOutdoorTempC
+          && hour.outdoorTempC < thresholds.minOutdoorTempC + 1);
     const last = segments[segments.length - 1];
     const lastHour = last?.hours[last.hours.length - 1];
     if (last && last.mode === decision.mode && last.category === decision.category
+      && last.limit === limit
       && lastHour && lastHour.t + 3_600_000 === hour.t) {
       last.hours.push(hour);
     } else {
       segments.push({
-        mode: decision.mode, hours: [hour], firstReason: reason,
-        category: decision.category,
+        mode: decision.mode, hours: [hour], firstReason: reason, details,
+        category: decision.category, limit,
       });
     }
   }
@@ -629,6 +756,15 @@ export function dailyProgramme(
       // Raison de la première heure : régénérer sur les moyennes
       // d'une fenêtre hétérogène donnait une raison fausse (ex.
       // matin froid noyé dans une journée chaude).
+      headline: segment.mode >= 2
+        ? segment.limit
+          ? `Limite : fenêtre mode ${segment.mode} possible, à confirmer au démarrage.`
+          : `Écart prévu franc : fenêtre mode ${segment.mode} possible, à confirmer au démarrage.`
+        : segment.limit
+          ? 'Limite, dans le bruit : rester en mode 1.'
+          : (HEADLINES[segment.category] ?? 'Rester en mode 1.'),
+      details: segment.details,
+      limit: segment.limit,
       reason: segment.mode > 1 && segment.hours.some(
             (h) => h.summerNight && isNightHour(h.t))
           && !segment.firstReason.includes('nuit d’été')

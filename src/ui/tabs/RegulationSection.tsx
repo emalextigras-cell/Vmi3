@@ -103,17 +103,16 @@ export function RegulationSection({
       <h3>1. Programme prévu (prochaines 24 h, prévision météo du jour)</h3>
       <p className="muted small">
         {programme.source === 'meteo'
-          ? `Basé sur les prévisions Open-Meteo pour ${WEATHER_PLACE.label}, récupérées à l’ouverture (seules les coordonnées de la commune sortent du téléphone), croisées avec le profil horaire du salon des 7 derniers jours (${programme.salonProfileReadings} relevé(s) : température et humidité prévues par heure, signature indirecte des chauffes du poêle, descriptif pas un modèle thermique).`
+          ? `Météo Open-Meteo pour ${WEATHER_PLACE.label} (seules les coordonnées de la commune sortent du téléphone), croisée avec ton salon prévu d’après tes 7 derniers jours à la même heure (${programme.salonProfileReadings} relevé(s), hier comptant double, chauffe habituelle supposée ; l’entrée d’une fenêtre est décidée prudemment, sur un salon atteint au moins trois jours sur quatre : si ce soir tu ne chauffes pas comme d’habitude, le verdict de démarrage corrigera).`
           : forecastTried
             ? 'Sans réseau ou prévisions indisponibles : programme basé sur l’historique seul (profil par heure), dit explicitement. Il ne connaît pas la météo à venir.'
             : 'Prévisions météo en cours de récupération ; en attendant, programme basé sur l’historique seul.'}
-        {' '}Fenêtres d’essai réelles, montée bornée à 4 h, aucune
-        fenêtre de montée la nuit (22 h-6 h) par défaut, sauf en été
-        (saison 0 ou salon chaud et air entrant plus frais :
-        refroidissement nocturne étiqueté) : sommeil et salon qui refroidit. Conseil
-        seulement, jamais automatique : tu changes les modes à la main,
-        l’application ne touche pas à la VMI. Débit nominal théorique
-        rapporté par la VMI au palier habituel, pas mesuré dans les gaines.
+        {' '}Conseil seulement, jamais automatique : tu changes les
+        modes à la main. « Écart prévu franc » veut dire que l’écart
+        prévu dépasse nettement le seuil, pas que la fenêtre est
+        garantie ; « limite » veut dire dans le bruit, mode 1 par
+        défaut. Dans les deux cas, à confirmer au démarrage sur
+        mesures fraîches.
       </p>
       <p className={verdict.status === 'pret' ? '' : 'muted'} aria-live="polite">
         <strong>Verdict de démarrage (calculé par l’application) :</strong>{' '}
@@ -151,12 +150,17 @@ export function RegulationSection({
                         ? `, +${fmt((window.nominalAirflow / mode1Airflow - 1) * 100, 0)} % vs mode 1`
                         : '')}
                 </td>
-                <td>{window.reason}
-                  {window.salonTempC !== null
-                    ? ` Salon prévu ~${fmt(window.salonTempC, 1)} °C.` : ''}
-                  {window.startConditions
-                    ? <><br /><span className="muted small">{window.startConditions}</span></>
-                    : null}
+                <td>
+                  <strong>{window.headline}</strong>
+                  <details className="fold">
+                    <summary className="muted small">Détail</summary>
+                    <span className="muted small">
+                      {window.details.join(' ; ')}.
+                      {window.salonTempC !== null
+                        ? ` Salon prévu ~${fmt(window.salonTempC, 1)} °C (d’après tes 7 derniers jours à cette heure).` : ''}
+                      {window.startConditions ? ` ${window.startConditions}` : ''}
+                    </span>
+                  </details>
                 </td>
               </tr>
             ))}

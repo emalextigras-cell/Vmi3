@@ -233,11 +233,20 @@ describe('programme : moyennes de fenêtre exactes', () => {
     const programme = dailyProgramme(
       rows, varying([7, 8, 9, 10], 80), DEFAULT_THRESHOLDS, base);
     // Rythme 4 h mode 2 / 1 h pause rejoué par la règle, nuit exclue.
+    // Écart prévu franc puis heures « limite » (écart sous 1,5 fois le
+    // seuil) affichées à part : moyennes exactes par fenêtre.
     expect(programme.windows.length).toBeGreaterThan(3);
     expect(programme.windows[0]!.mode).toBe(2);
-    expect(programme.windows[0]!.outdoorTempC).toBeCloseTo(8.5, 10);
-    expect(programme.windows[1]!.mode).toBe(1);
-    expect(programme.windows[2]!.mode).toBe(2);
+    expect(programme.windows[0]!.limit).toBe(false);
+    expect(programme.windows[0]!.headline).toContain('Écart prévu franc');
+    expect(programme.windows[0]!.headline).toContain('à confirmer au démarrage');
+    expect(programme.windows.some((w) => w.limit)).toBe(true);
+    const firstHours = (programme.windows[0]!.end
+      - programme.windows[0]!.start) / H;
+    const expectedMean = [7, 8, 9, 10].slice(0, firstHours)
+      .reduce((sum, v) => sum + v, 0) / firstHours;
+    expect(programme.windows[0]!.outdoorTempC).toBeCloseTo(expectedMean, 10);
+    expect(programme.windows.some((w) => w.mode === 1)).toBe(true);
   });
 });
 
@@ -331,6 +340,118 @@ describe('profil horaire salon, nuit, verdict de démarrage', () => {
     const profile = salonHourlyProfile(prepareRows(records).rows, now);
     expect(profile[19]!.count).toBe(4);
     expect(profile[19]!.tempC).toBe(23);
+  });
+
+  it('profil pondéré récent et lissé : hier compte plus, sauts adoucis', async () => {
+    const { salonHourlyProfile } = await import('./regulation');
+    const now = new Date(2026, 11, 15, 9).getTime();
+    const records: VmiRecord[] = [];
+    // 19 h : froid il y a 6-7 j, chaud hier et avant-hier.
+    for (const [d, temp] of [[7, 16], [6, 16], [2, 22], [1, 22]] as const) {
+      records.push(record({
+        t: new Date(2026, 11, 15 - d, 19).getTime(),
+        salonTemp: temp, salonHumidity: 55,
+      }));
+    }
+    // Heures voisines connues pour le lissage.
+    for (const hour of [18, 20]) {
+      records.push(record({
+        t: new Date(2026, 11, 14, hour).getTime(),
+        salonTemp: 20, salonHumidity: 55,
+      }));
+      records.push(record({
+        t: new Date(2026, 11, 13, hour).getTime(),
+        salonTemp: 20, salonHumidity: 55,
+      }));
+    }
+    const profile = salonHourlyProfile(prepareRows(records).rows, now);
+    // Médiane simple vaudrait 19, pondérée modeste (hier ×2) 22,
+    // lissée 0,25x20 + 0,5x22 + 0,25x20 = 21 pour l'affichage.
+    expect(profile[19]!.tempC).toBeCloseTo(21, 10);
+    // Décision d'entrée : quantile bas 25 % brut = 16 (deux jours
+    // froids sur quatre), jamais la valeur lissée optimiste.
+    expect(profile[19]!.decisionTempC).toBe(16);
+  });
+
+  it('décision = min(lissée, quantile bas) : pic lissé vers le bas', async () => {
+    const { salonHourlyProfile } = await import('./regulation');
+    const now = new Date(2026, 11, 15, 9).getTime();
+    const records: VmiRecord[] = [];
+    for (let d = 1; d <= 7; d++) {
+      records.push(record({
+        t: new Date(2026, 11, 15 - d, 19).getTime(),
+        salonTemp: 22, salonHumidity: 55,
+      }));
+      for (const hour of [18, 20]) {
+        records.push(record({
+          t: new Date(2026, 11, 15 - d, hour).getTime(),
+          salonTemp: 16, salonHumidity: 55,
+        }));
+      }
+    }
+    const profile = salonHourlyProfile(prepareRows(records).rows, now);
+    // Affichage lissé 0,25x16 + 0,5x22 + 0,25x16 = 19, quantile
+    // bas brut 22 : la décision prend la plus basse des deux.
+    expect(profile[19]!.tempC).toBeCloseTo(19, 10);
+    expect(profile[19]!.decisionTempC).toBeCloseTo(19, 10);
+  });
+
+  it('planning : médiane chaude mais quantile bas froid, pas d’entrée', () => {
+    // 12 h sur 7 j : 3 jours froids anciens, 4 jours chauds.
+    // Médiane prévue 22 °C, quantile bas 17 °C : le planning ne
+    // doit pas annoncer de fenêtre sur une médiane optimiste.
+    const records: VmiRecord[] = [];
+    for (let d = 1; d <= 7; d++) {
+      records.push(record({
+        t: new Date(2026, 11, 15 - d, 12).getTime(),
+        salonTemp: d >= 5 ? 17 : 22, salonHumidity: 55,
+      }));
+    }
+    const now = new Date(2026, 11, 15, 12, 30).getTime();
+    const fc: Forecast = {
+      fetchedAt: now,
+      hours: Array.from({ length: 30 }, (_, i) => ({
+        t: new Date(2026, 11, 15, 12).getTime() + i * H,
+        tempC: 10, rhPct: 70,
+      })),
+    };
+    const programme = dailyProgramme(
+      prepareRows(records).rows, fc, DEFAULT_THRESHOLDS, now);
+    const noon = programme.windows.find((w) =>
+      w.start <= new Date(2026, 11, 15, 12).getTime()
+      && w.end > new Date(2026, 11, 15, 12).getTime());
+    expect(noon!.mode).toBe(1);
+    expect(noon!.salonTempC).toBeCloseTo(22, 10);
+    expect(noon!.details.join(' ')).toContain('quantile bas 25 %');
+  });
+
+  it('créneau limite étiqueté, raison principale seule en langage simple', () => {
+    // Salon prévu HR 49 % (dans le bruit sous l'entrée 50 %) :
+    // fenêtre mode 1 « limite », détail chiffré conservé à part.
+    const records: VmiRecord[] = [];
+    for (let d = 1; d <= 7; d++) {
+      records.push(record({
+        t: new Date(2026, 11, 15 - d, 12).getTime(),
+        salonTemp: 21, salonHumidity: 49,
+      }));
+    }
+    const now = new Date(2026, 11, 15, 11, 30).getTime();
+    const fc: Forecast = {
+      fetchedAt: now,
+      hours: Array.from({ length: 30 }, (_, i) => ({
+        t: new Date(2026, 11, 15, 11).getTime() + i * H,
+        tempC: 10, rhPct: 70,
+      })),
+    };
+    const programme = dailyProgramme(
+      prepareRows(records).rows, fc, DEFAULT_THRESHOLDS, now);
+    const noon = programme.windows.find((w) =>
+      w.start <= new Date(2026, 11, 15, 12).getTime()
+      && w.end > new Date(2026, 11, 15, 12).getTime());
+    expect(noon!.mode).toBe(1);
+    expect(noon!.limit).toBe(true);
+    expect(noon!.headline).toBe('Limite, dans le bruit : rester en mode 1.');
+    expect(noon!.details.join(' ')).toContain('49');
   });
 
   it('programme : salon prévu chaud le soir, froid le matin, nuit exclue', () => {
