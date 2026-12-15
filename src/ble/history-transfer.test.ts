@@ -26,6 +26,8 @@ interface FloodSpec {
   announced: number;
   /** Lignes émises par la VMI, ordre décroissant (plus récente d'abord). */
   rows: { date: string; counter: number }[];
+  /** Trame invalide injectée juste avant la ligne d'index donné. */
+  invalidBeforeRow?: number;
 }
 
 function makeTransfer(seed: HistoryRow[], flood: FloodSpec) {
@@ -62,6 +64,7 @@ function makeTransfer(seed: HistoryRow[], flood: FloodSpec) {
       if (kind === 'history') {
         feed(0, 0, 'Date;Event;Vol\r');
         flood.rows.forEach((row, i) => {
+          if (flood.invalidBeforeRow === i) transfer.handleInvalid('checksum', 182);
           for (let chunk = 0; chunk < 50; chunk += 10) {
             feed(i + 1, chunk, chunk === 0 ? `\n${line(row.date, row.counter)}` : ';');
           }
@@ -163,8 +166,8 @@ describe('transfert historique : lignes manquées après coupure (audit point 1)
     expect(snap.receivedRows).toBe(flood.length);
     expect(snap.newRows).toBe(2);
     expect(snap.store.rows).toHaveLength(7);
-    expect(logs.some((l) => l.includes('arrêt anticipé désarmé'))).toBe(true);
-    expect(logs.some((l) => l.includes('arrêt à la date déjà connue'))).toBe(false);
+    expect(logs.some((l) => l.includes('pas de borne fiable'))).toBe(true);
+    expect(logs.some((l) => l.includes('arrêt à la borne'))).toBe(false);
     expect(snap.message).toContain('tampon VMI annoncé : 824 emplacements');
     expect(snap.message).not.toContain('non reçue(s)');
   });
@@ -185,9 +188,12 @@ describe('transfert historique : lignes manquées après coupure (audit point 1)
     expect(transfer.snapshot().receivedRows).toBe(flood.length);
   });
 
-  it('partielle absente d’une traversée propre : abandonnée, conservée, arrêt rapide réarmé ensuite', async () => {
+  it('partielle absente d’une traversée complète propre : abandonnée, conservée, arrêt rapide ensuite', async () => {
     // Cas réel 14/12/2026 : 24 partielles après une traversée 0 incident
     // (800 certifiées) — plus dans le tampon, jamais certifiables.
+    // Depuis le segment borné, seul « Tout retélécharger » traverse
+    // tout et peut prouver l'absence ; le transfert normal s'arrête
+    // à la borne et conserve la partielle sous la borne.
     const seed = [
       ...DATES_10.slice(0, 3).map(([date, counter]) => seedRow(date, counter, false)),
       seedRow('01/11/2025 10:00:00', 10, true),
@@ -195,7 +201,7 @@ describe('transfert historique : lignes manquées après coupure (audit point 1)
     const { transfer, logs } = makeTransfer(seed, {
       announced: 824, rows: rows10.slice(0, 3),
     });
-    await transfer.download();
+    await transfer.download({ full: true });
     let snap = transfer.snapshot();
     expect(snap.receivedRows).toBe(3);
     expect(snap.store.rows).toHaveLength(4); // abandonnée conservée
@@ -203,13 +209,104 @@ describe('transfert historique : lignes manquées après coupure (audit point 1)
     expect(old?.partial).toBe(true);
     expect(old?.abandoned).toBe(true);
     expect(snap.message).toContain('1 partielle(s) abandonnée(s)');
-    expect(logs.some((l) => l.includes('arrêt anticipé réarmé'))).toBe(true);
 
-    // Transfert suivant : seule l'abandonnée subsiste, arrêt rapide armé.
+    // Transfert suivant : arrêt rapide à la borne.
     await transfer.download();
     snap = transfer.snapshot();
     expect(snap.receivedRows).toBe(3); // 3 certifiées consécutives, arrêt
-    expect(logs.some((l) => l.includes('arrêt à la date déjà connue'))).toBe(true);
+    expect(logs.some((l) => l.includes('arrêt à la borne'))).toBe(true);
+  });
+
+  it('cas réel 15/12/2026 : 803 certifiées / 43 partielles, arrêt à la borne, segment certifié', async () => {
+    // Réduit fidèlement : 803 certifiées plausibles, 43 partielles
+    // anciennes sous la borne. Avant : traversée complète lacunaire,
+    // partielles 30 → 43. Maintenant : arrêt après 2 nouvelles +
+    // 3 certifiées de borne, partielles conservées sans bloquer.
+    const fmtDate = (d: Date): string => {
+      const p = (n: number): string => String(n).padStart(2, '0');
+      return `${p(d.getDate())}/${p(d.getMonth() + 1)}/${d.getFullYear()} `
+        + `${p(d.getHours())}:${p(d.getMinutes())}:00`;
+    };
+    const top = new Date(2026, 11, 1, 10, 0, 0);
+    const certified = Array.from({ length: 803 }, (_, i) => {
+      const d = new Date(top.getTime() - i * 3_600_000);
+      return seedRow(fmtDate(d), 220, false);
+    });
+    const partials = Array.from({ length: 43 }, (_, i) => {
+      const d = new Date(top.getTime() - (900 + i) * 3_600_000);
+      return seedRow(fmtDate(d), 180, true);
+    });
+    const flood = [
+      { date: fmtDate(new Date(top.getTime() + 2 * 3_600_000)), counter: 220 },
+      { date: fmtDate(new Date(top.getTime() + 3_600_000)), counter: 220 },
+      ...certified.slice(0, 3).map((r) => ({ date: r.date, counter: 220 })),
+      { date: certified[10]!.date, counter: 220 },
+    ];
+    const { transfer, logs } = makeTransfer([...certified, ...partials],
+      { announced: 824, rows: flood });
+    await transfer.download();
+    const snap = transfer.snapshot();
+    expect(snap.receivedRows).toBe(5); // 2 nouvelles + borne de 3, arrêt
+    expect(snap.newRows).toBe(2);
+    expect(snap.store.rows).toHaveLength(848);
+    expect(snap.store.rows.filter((r) => r.partial)).toHaveLength(43);
+    expect(snap.message).toContain('segment jusqu’à la borne certifié');
+    expect(snap.message).toContain('43 partielle(s) ancienne(s) conservée(s) sous la borne');
+    expect(logs.some((l) => l.includes('arrêt dès la borne fiable'))).toBe(true);
+  });
+
+  it('segment lacunaire avant la borne : non certifié, reprise courte certifie', async () => {
+    const seed = [
+      seedRow('05/01/2026 10:00:00', 45, true),
+      ...DATES_10.slice(0, 3).map(([date, counter]) => seedRow(date, counter, false)),
+    ];
+    const flood = [
+      { date: '06/01/2026 10:00:00', counter: 46 },
+      { date: '05/01/2026 10:00:00', counter: 45 },
+      ...rows10.slice(0, 4),
+    ];
+    const { transfer, logs } = makeTransfer(seed,
+      { announced: 824, rows: flood, invalidBeforeRow: 1 });
+    await transfer.download();
+    let snap = transfer.snapshot();
+    // Arrêt à la borne malgré la lacune, sans traverser sous la borne.
+    expect(snap.receivedRows).toBe(5);
+    expect(snap.message).toContain('segment lacunaire non certifié');
+    expect(snap.store.rows.find((r) => r.date.startsWith('06/01'))?.partial).toBe(true);
+    expect(snap.store.rows.find((r) => r.date.startsWith('05/01'))?.partial).toBe(true);
+    // Les certifiées de borne ne sont pas rétrogradées.
+    expect(snap.store.rows.find((r) => r.date.startsWith('04/01'))?.partial).toBe(false);
+
+    // Reprise : même segment court, propre cette fois, certifié.
+    const clean = makeTransfer(snap.store.rows, { announced: 824, rows: flood });
+    await clean.transfer.download();
+    snap = clean.transfer.snapshot();
+    expect(snap.receivedRows).toBe(5);
+    expect(snap.message).toContain('segment jusqu’à la borne certifié');
+    expect(snap.store.rows.every((r) => !r.partial)).toBe(true);
+    expect(logs.some((l) => l.includes('segment lacunaire'))).toBe(true);
+  });
+
+  it('partielle sous la borne : conservée, comptée, ne bloque pas l’arrêt', async () => {
+    const seed = [
+      ...DATES_10.slice(0, 3).map(([date, counter]) => seedRow(date, counter, false)),
+      seedRow('01/11/2025 10:00:00', 10, true),
+    ];
+    const { transfer } = makeTransfer(seed, {
+      announced: 824,
+      rows: [
+        { date: '05/01/2026 10:00:00', counter: 45 },
+        ...rows10.slice(0, 4),
+        { date: '01/11/2025 10:00:00', counter: 10 },
+      ],
+    });
+    await transfer.download();
+    const snap = transfer.snapshot();
+    expect(snap.receivedRows).toBe(4); // 1 nouvelle + borne de 3
+    const old = snap.store.rows.find((r) => r.date.startsWith('01/11'));
+    expect(old?.partial).toBe(true);
+    expect(old?.abandoned).toBeUndefined(); // absence non prouvée, pas abandonnée
+    expect(snap.message).toContain('1 partielle(s) ancienne(s) conservée(s) sous la borne');
   });
 
   it('annulation : aucune partielle abandonnée (absence non prouvée)', async () => {

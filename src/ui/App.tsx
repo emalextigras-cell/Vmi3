@@ -190,7 +190,7 @@ export function App(): React.JSX.Element {
       ? weeklyDiagnostic(prepareRows(floored.kept).rows)
       : weeklyDiagnostic([])), [floored, tab]);
   const energy = useMemo(() => estimateFanEnergy(tab === 'analyses' ? periodRows.rows : []), [periodRows, tab]);
-  const daily = useMemo(() => (tab === 'historique' || tab === 'accueil' ? dailyMedians(periodRows.rows) : []), [periodRows, tab]);
+  const daily = useMemo(() => (tab === 'accueil' ? dailyMedians(periodRows.rows) : []), [periodRows, tab]);
   const hourly = useMemo(() => (tab === 'analyses' || tab === 'accueil' ? hourlyProfile(periodRows.rows) : []), [periodRows, tab]);
   const rapids = useMemo(() => (tab === 'analyses' ? rapidChanges(periodRows.rows) : []), [periodRows, tab]);
   const drying = useMemo(() => (tab === 'analyses' ? dryingHours(periodRows.rows) : undefined), [periodRows, tab]);
@@ -379,8 +379,7 @@ export function App(): React.JSX.Element {
         <HistoriqueTab session={session} history={history} connected={connected}
           storedRows={storedRows} eligibleCount={allRecords.eligible.length}
           conflicts={allRecords.conflicts} duplicates={allRecords.duplicates}
-          falseClock={allRecords.falseClock}
-          daily={daily} periodLabel={periodLabel(selection)} />
+          falseClock={allRecords.falseClock} />
       )}
       {tab === 'analyses' && (
         <AnalysesTab period={period} setPeriod={setPeriod}

@@ -109,6 +109,13 @@ export function DirectTab({
           <br />
           « Figé » = plus de {STALE_FLUX_MS / 1000} s sans trame du flux alors
           que connecté (seuil heuristique ; polling environ toutes les 12 s).
+          Le polling interroge le caisson (débit, sondes internes,
+          pression, régime : frais à ~12 s) ; la valeur salon, elle, est
+          la dernière émission de l’assistant mural, environ toutes les
+          10 minutes selon la documentation publique EnOcean (non
+          confirmé sur firmware 6.4.2), transmise en degrés entiers
+          (résolution Bluetooth 1 °C) : la télécommande peut afficher
+          un autre entier, plus récent.
         </p>
       )}
       {connected && rejected && rejected.length > 0 && (
@@ -129,7 +136,7 @@ export function DirectTab({
       {connected && (
       <div className="grid">
         {room && <>
-          <Card label="Salon (télécommande)" value={`${room.temperature} °C · ${room.humidity} %`} />
+          <Card label="Salon (télécommande, résolution Bluetooth 1 °C)" value={`${room.temperature} °C · ${room.humidity} %`} />
           <Card label="Humidité absolue salon" value={`${fmt(livePsychro.haIn, 2)} g/m³`} />
           <Card label="Point de rosée salon" value={`${fmt(livePsychro.dewIn)} °C`} />
         </>}
@@ -144,7 +151,7 @@ export function DirectTab({
           <Card label="Renouvellement" value={`${state.airChangesPerHour.toFixed(2)} vol/h`} />
           <Card label="Code vitesse brut" value={String(state.rawSpeed)} />
           <Card label="Volume logement" value={`${state.volume} m³`} />
-          <Card label="Filtre" value={`${state.filter} j`} />
+          <Card label="Filtre (programme, décompte de jours)" value={`${state.filter} j`} />
           <Card label="Jours de fonctionnement" value={`${state.days} j`} />
           <Card label="Boost" value={state.boost ? 'Oui' : 'Non'} />
           <Card label="Surventilation" value={state.surventilation ? 'Active' : 'Inactive'} />

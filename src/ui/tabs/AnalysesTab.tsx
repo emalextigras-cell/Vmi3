@@ -217,8 +217,9 @@ export function AnalysesTab({
                 À débit égal, un PWM ou un régime qui monte dans le temps
                 signale une résistance qui augmente (filtre en tête) ; une
                 baisse après changement de filtre est le signe attendu.
-                L'indice d'encrassement rapporté par la VMI peut rester figé :
-                ce suivi est le témoin réel. Descriptif : vent, température
+                Le programme filtre de la VMI est un décompte de jours
+                programmable, pas une mesure d'encrassement : ce suivi
+                moteur est le témoin réel. Descriptif : vent, température
                 et état des bouches non neutralisés.
               </p>
             </>
