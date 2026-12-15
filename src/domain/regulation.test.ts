@@ -470,3 +470,35 @@ describe('nuit d’été autorisée, étiquetée', () => {
     expect(cool.status).toBe('pas-encore');
   });
 });
+
+describe('bandeau garde-fou remplacé par le verdict frais', () => {
+  it('cas 15/12 : verdict frais prêt, bandeau récent contradictoire masqué', async () => {
+    const { startVerdict, visibleProgrammeBlockers } =
+      await import('./regulation');
+    const now = new Date(2026, 11, 15, 9, 26).getTime();
+    const blockers = ['salon à 18,1 °C (seuil 19 °C)'];
+    const ready = startVerdict({
+      connected: true, at: now, salonTempC: 21, salonRhPct: 51,
+      incomingTempC: 8, incomingRhPct: 100,
+    }, DEFAULT_THRESHOLDS, now);
+    expect(ready.status).toBe('pret');
+    expect(visibleProgrammeBlockers(blockers, ready)).toEqual([]);
+
+    // Verdict frais « pas encore » : il remplace aussi le bandeau,
+    // ses raisons fraîches sont l'information qui compte.
+    const notYet = startVerdict({
+      connected: true, at: now, salonTempC: 18.1, salonRhPct: 56,
+      incomingTempC: 8, incomingRhPct: 100,
+    }, DEFAULT_THRESHOLDS, now);
+    expect(notYet.status).toBe('pas-encore');
+    expect(visibleProgrammeBlockers(blockers, notYet)).toEqual([]);
+
+    // Sans verdict frais : le bandeau reste affiché.
+    const unavailable = startVerdict({
+      connected: false, at: now, salonTempC: 21, salonRhPct: 51,
+      incomingTempC: 8, incomingRhPct: 100,
+    }, DEFAULT_THRESHOLDS, now);
+    expect(unavailable.status).toBe('indisponible');
+    expect(visibleProgrammeBlockers(blockers, unavailable)).toEqual(blockers);
+  });
+});

@@ -795,6 +795,22 @@ export function startVerdict(
   };
 }
 
+/**
+ * Bandeau garde-fou du programme, calculé sur les valeurs récentes
+ * de l'historique : dès qu'un verdict frais existe (« pret » ou
+ * « pas-encore », mesures live de moins de 15 min), il remplace le
+ * bandeau, qui peut contredire la mesure réelle (cas 15/12/2026 :
+ * salon récent 18,1 °C affiché bloquant alors que le verdict frais
+ * lisait 21,0 °C et disait conditions remplies). Le bandeau ne
+ * s'affiche que sans verdict frais, quand il est la seule
+ * information disponible.
+ */
+export function visibleProgrammeBlockers(
+  blockers: string[], verdict: StartVerdict,
+): string[] {
+  return verdict.status === 'indisponible' ? blockers : [];
+}
+
 // --- Comparaison par saison, puis par mode --------------------------------
 
 /**
