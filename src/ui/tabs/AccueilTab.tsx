@@ -77,10 +77,10 @@ export function AccueilTab({
           <div className="guide-actions">
             {onGoDirect ? (
               <button type="button" className="primary" onClick={onGoDirect}>
-                1. Se connecter à la VMI (section Direct ci-dessous)
+                1. Se connecter à la VMI (bouton en haut de la page)
               </button>
             ) : (
-              <p><strong>1. Se connecter à la VMI</strong> dans la section Direct et connexion ci-dessous, l’historique se téléchargera automatiquement.</p>
+              <p><strong>1. Se connecter à la VMI</strong> avec le bouton en haut de la page, l’historique se téléchargera automatiquement.</p>
             )}
             {onGoHistorique && (
               <button type="button" onClick={onGoHistorique}>
