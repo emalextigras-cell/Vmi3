@@ -268,17 +268,32 @@ export class HistoryTransfer {
    * résiduel (ou après la fin si aucun fragment ne suit). La session
    * suspend polling et watchdog pendant ce drainage ; les fragments
    * résiduels comptent comme trames valides (liaison vivante).
+   *
+   * Drainage BORNÉ à `historyDrainMaxMs` depuis la fin du transfert :
+   * le tampon VMI compte 824 lignes, le flood résiduel peut durer des
+   * minutes et chaque fragment repoussait le silence requis — le
+   * polling ne reprenait jamais, aucune mesure fraîche, verdict de
+   * démarrage indisponible alors que la session était connectée
+   * (cas réel 15/12/2026, build 135). Passé la borne, le polling
+   * reprend malgré le flood : les fragments résiduels restent ignorés
+   * et comptent toujours comme liaison vivante (watchdog), les
+   * réponses au polling, quand la VMI les émet, rafraîchissent les
+   * mesures.
    */
   drainingResidual(): boolean {
     if (!this.residualDraining || this.assembler) return false;
+    const now = this.deps.now();
     const silenceSince = Math.max(this.residualFinishedAt, this.lastFrameAt);
-    if (this.deps.now() - silenceSince < this.deps.timeouts.historyDrainSilenceMs) {
-      return true;
-    }
+    const silent = now - silenceSince >= this.deps.timeouts.historyDrainSilenceMs;
+    const bounded = now - this.residualFinishedAt >= this.deps.timeouts.historyDrainMaxMs;
+    if (!silent && !bounded) return true;
     this.residualDraining = false;
     if (this.residualLogged) {
-      this.deps.log('history',
-        `flood résiduel terminé (${this.residualFragments} fragment(s) ignoré(s)) : reprise du polling`);
+      this.deps.log('history', silent
+        ? `flood résiduel terminé (${this.residualFragments} fragment(s) ignoré(s)) : reprise du polling`
+        : `drainage du flood résiduel borné atteint (${Math.round(this.deps.timeouts.historyDrainMaxMs / 1000)} s, `
+          + `${this.residualFragments} fragment(s) ignoré(s)) : reprise du polling malgré le flood, `
+          + 'les fragments restants sont ignorés');
     }
     return false;
   }
@@ -295,10 +310,12 @@ export class HistoryTransfer {
     this.lastFrameAt = this.deps.now();
     if (!this.assembler) {
       this.residualFragments++;
+      // La liaison est vivante, la VMI vide son tampon : ce n'est ni
+      // un silence ni une panne, le watchdog ne doit pas couper — y
+      // compris après la borne de drainage, quand le polling a repris
+      // malgré le flood et peut rester sans réponse tant qu'il dure.
+      this.deps.markValidFrame();
       if (this.residualDraining) {
-        // La liaison est vivante, la VMI vide son tampon : ce n'est ni
-        // un silence ni une panne, le watchdog ne doit pas couper.
-        this.deps.markValidFrame();
         if (!this.residualLogged) {
           this.residualLogged = true;
           this.deps.log('history',

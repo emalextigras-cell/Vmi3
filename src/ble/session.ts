@@ -69,6 +69,8 @@ export const DEFAULT_TIMEOUTS = {
   historyMaxMs: 12 * 60_000,
   /** Silence requis avant un transfert (drainage du flood précédent). */
   historyDrainSilenceMs: 1_500,
+  /** Borne du drainage du flood résiduel après un transfert : passé ce
+   * délai, le polling reprend malgré le flood (mesures fraîches). */
   historyDrainMaxMs: 20_000,
   /** Échec rapide si aucune ligne assemblée après le début du flood. */
   historyFirstLineMs: 30_000,
@@ -231,6 +233,15 @@ export class VmiBleSession {
         setTimeout(() => {
           if (gen === this.generation && !this.history.active) void this.poll(gen);
         }, 3_000);
+        // Reprise bornée : si le flood résiduel dure (tampon de 824
+        // lignes), le drainage s'arrête à historyDrainMaxMs et le
+        // polling reprend même sans silence — ce minuteur garantit la
+        // reprise à la borne sans attendre le tick périodique suivant
+        // (cas réel 15/12/2026 : aucune mesure fraîche, verdict
+        // indisponible alors que connecté).
+        setTimeout(() => {
+          if (gen === this.generation && !this.history.active) void this.poll(gen);
+        }, this.timeouts.historyDrainMaxMs + 500);
       },
     });
   }
