@@ -298,6 +298,12 @@ export class HistoryTransfer {
     return false;
   }
 
+  /** Flood résiduel encore actif après la borne de drainage. */
+  residualFloodRecent(withinMs = 2_000): boolean {
+    return !this.assembler && this.residualFragments > 0
+      && this.deps.now() - this.lastFrameAt < withinMs;
+  }
+
   /** Copie défensive : le snapshot n'expose plus le store vivant (audit). */
   snapshot(): HistorySnapshot {
     return { ...this.state, clockJournal: [...this.clockJournal], store: { ...this.store, rows: [...this.store.rows] } };
