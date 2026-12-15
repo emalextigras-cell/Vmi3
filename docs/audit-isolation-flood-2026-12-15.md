@@ -64,3 +64,13 @@ session automatisé après historique automatique et essai encadré de
 `StopCSV` 0x21. En parallèle, envisager l'espacement horaire de
 l'historique automatique. Ne pas publier de recyclage automatique ni
 d'écriture 0x21 sur la seule base de cet audit.
+
+## Décision du 15/12/2026 après essai manuel
+
+L'essai déconnexion/reconnexion a montré la boucle : chaque
+reconnexion relançait l'historique automatique et recréait un flood.
+Alexis a décidé de mettre le téléchargement d'historique à part :
+connexion = mesures directes et verdict seulement, historique manuel
+dans Historique et Données, mesures en pause annoncées pendant le
+transfert. Ni StopCSV 0x21 ni recyclage automatisé ne sont retenus.
+Détail et nettoyage : `docs/audit-nettoyage-historique-separe-2026-12-15.md`.

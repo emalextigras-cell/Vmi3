@@ -23,9 +23,10 @@ export function HistoriqueTab({
         bride le transfert et crée des lacunes.
       </p>
       <p className="muted small">
-        À chaque connexion, les nouvelles lignes se téléchargent
-        automatiquement (segment borné, arrêt rapide à la borne).
-        Boutons manuels ci-dessous si besoin.
+        Historique à part : rien ne se télécharge à la connexion.
+        Lance le transfert ici quand tu veux analyser ; pendant le
+        transfert et le flood résiduel, les mesures directes sont en
+        pause.
       </p>
       <div className="actions">
         <button type="button" className="primary"

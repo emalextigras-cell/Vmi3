@@ -127,15 +127,6 @@ export interface SessionSnapshot {
   hasKnownDevice: boolean;
   /** Mise à l'heure envoyée à la connexion (comme VMI+) : ack reçu ou non. */
   clockSynced: boolean | null;
-  /**
-   * Instant où le premier polling borné de cette session et la mise à
-   * l'heure sont terminés. L'historique automatique attend ce signal :
-   * sinon il démarre dès le statut « connecté », suspend le premier
-   * polling, puis son flood résiduel laisse l'écran sans aucune mesure
-   * (cas réel build 136, flux figés > 60 s). Null avant ce point et
-   * après déconnexion.
-   */
-  autoHistoryReadyAt: number | null;
   /** Screen Wake Lock actuellement tenu (écran maintenu allumé). */
   wakeLockHeld: boolean;
   /** Screen Wake Lock supporté par ce navigateur. */

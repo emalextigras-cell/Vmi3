@@ -19,6 +19,9 @@ import {
   sleep, strategyFor, withTimeout, type AttemptStrategy,
 } from './session-helpers';
 
+const RESIDUAL_FLOOD_DETAIL = 'Flood historique résiduel en cours : la VMI vide son tampon, '
+  + 'mesures directes en pause jusqu’à la fin du flood.';
+
 export interface SessionDeps {
   bluetooth?: BluetoothLike | null;
   locks?: LockManagerLike | null;
@@ -151,7 +154,6 @@ export class VmiBleSession {
   /** Premier polling de la session en cours (isolation historique). */
   private initialPollPromise: Promise<void> | null = null;
   private initialPollGeneration: number | null = null;
-  private autoHistoryReadyAt: number | null = null;
   private readonly visibility: VisibilityLike | undefined;
   private waiters = new Map<string, (n: VmiNotification) => void>();
   private disconnectWaiter: (() => void) | null = null;
@@ -237,8 +239,7 @@ export class VmiBleSession {
         // périodique reprendra au silence, watchdog repoussé par les
         // fragments eux-mêmes (constat 14/12/2026).
         if (this.history.drainingResidual()) {
-          this.statusDetail = 'Flood historique résiduel en cours : la VMI vide son tampon, '
-            + 'données directes en pause jusqu’au silence ou à la borne de drainage.';
+          this.statusDetail = RESIDUAL_FLOOD_DETAIL;
         }
         const gen = this.generation;
         setTimeout(() => {
@@ -275,7 +276,6 @@ export class VmiBleSession {
       statusDetail: this.statusDetail,
       hasKnownDevice: this.knownDevice !== null && !this.forceReselect,
       clockSynced: this.clockSynced,
-      autoHistoryReadyAt: this.autoHistoryReadyAt,
       wakeLockHeld: this.wakeLock.held,
       wakeLockSupported: this.wakeLock.supported,
       history: this.history.snapshot(),
@@ -416,16 +416,15 @@ export class VmiBleSession {
       this.connectedAt = this.now();
       this.lastValidFrameAt = this.now();
       this.clockSynced = null;
-      this.autoHistoryReadyAt = null;
       this.initialPollPromise = null;
       this.initialPollGeneration = null;
       this.setStatus(this.degradedReasons.length > 0 ? 'degraded' : 'connected');
       this.successfulSessions++;
       this.log('session', `${this.degradedReasons.length > 0 ? 'connecté en mode dégradé' : 'connecté'}`
         + ` — session réussie n°${this.successfulSessions} dans cette page`);
-      // Écran maintenu allumé dès la connexion (transfert d'historique de
-      // plusieurs minutes sans acquittement : un écran éteint peut faire
-      // suspendre la page). Échec silencieux si refusé/non supporté.
+      // Écran maintenu allumé pendant la session directe ; le transfert
+      // manuel historique le réacquiert aussi de son côté. Échec
+      // silencieux si refusé/non supporté.
       this.wakeLock.acquire();
       // MTU négocié (natif uniquement) : piste d'investigation du taux de
       // trames corrompues en transfert (audit §6), journalisé sans bloquer.
@@ -434,15 +433,13 @@ export class VmiBleSession {
           .then((mtu) => this.log('gatt.mtu', `MTU négocié : ${mtu} octets`))
           .catch(() => { /* diagnostic optionnel */ });
       }
-      // Isolation des processus (cas réel build 136) : mesures d'abord.
-      // Le statut « connecté » vient d'être publié ; sans garde, l'effet
-      // UI de téléchargement automatique démarrait l'historique avant le
-      // premier polling, le transfert suspendait ce polling, puis le
-      // flood résiduel gardait tous les flux « non reçus / figés » plus
-      // de 60 s. Ici, premier cycle de polling borné (chaque registre a
-      // son timeout de réponse) avant mise à l'heure et avant le signal
-      // autoHistoryReadyAt qui autorise l'historique automatique.
-      this.log('poll.initial', 'premier polling avant historique automatique');
+      // Isolation des processus : connexion = mesures directes et
+      // verdict seulement. L'historique est manuel et séparé (décision
+      // Alexis 15/12/2026) car son flood résiduel occupe le canal et
+      // fige les flux. Premier polling borné avant mise à l'heure ;
+      // la garde initialPollPromise protège aussi un clic manuel
+      // historique trop précoce.
+      this.log('poll.initial', 'premier polling de la session, mesures directes seulement');
       await this.startPolling(gen);
       if (gen !== this.generation) return;
       const fresh = [this.data.stateAt, this.data.roomAt, this.data.probesAt]
@@ -455,9 +452,6 @@ export class VmiBleSession {
       // 2026-12-12 ; attente bornée, un ack absent ne bloque pas la session.
       await this.syncClock(gen);
       if (gen !== this.generation) return;
-      this.autoHistoryReadyAt = this.now();
-      this.log('history.auto', 'mesures initiales et mise à l’heure terminées : historique automatique autorisé');
-      this.emit();
     } catch (e) {
       if (gen !== this.generation) return;
       this.log('connect', `échec : ${errorMessage(e)}`, { errorName: errorName(e) });
@@ -937,9 +931,7 @@ export class VmiBleSession {
     // watchdog via markValidFrame ; le polling reprend au silence.
     if (this.history.active) return;
     if (this.history.drainingResidual()) {
-      const detail = 'Flood historique résiduel en cours : la VMI vide son tampon, '
-        + 'données directes en pause jusqu’au silence ou à la borne de drainage.';
-      if (this.statusDetail !== detail) { this.statusDetail = detail; this.emit(); }
+      if (this.statusDetail !== RESIDUAL_FLOOD_DETAIL) { this.statusDetail = RESIDUAL_FLOOD_DETAIL; this.emit(); }
       return;
     }
     if (this.statusDetail?.startsWith('Flood historique résiduel')) {
@@ -969,9 +961,7 @@ export class VmiBleSession {
       // État honnête après la borne de drainage : connecté ne veut pas
       // dire mesures fraîches tant que le flood résiduel occupe la VMI.
       if (!respondedAny && this.history.residualFloodRecent()) {
-        const detail = 'Flood historique résiduel en cours : la VMI vide son tampon, '
-          + 'mesures directes en pause jusqu’à la fin du flood.';
-        if (this.statusDetail !== detail) { this.statusDetail = detail; this.emit(); }
+        if (this.statusDetail !== RESIDUAL_FLOOD_DETAIL) { this.statusDetail = RESIDUAL_FLOOD_DETAIL; this.emit(); }
       } else if (respondedAny && this.statusDetail?.startsWith('Flood historique résiduel')) {
         this.statusDetail = null;
         this.emit();
@@ -1151,7 +1141,6 @@ export class VmiBleSession {
     this.commandChar = null;
     this.telemetryChar = null;
     this.connectedAt = null;
-    this.autoHistoryReadyAt = null;
     this.initialPollPromise = null;
     this.initialPollGeneration = null;
     if (confirmed || !this.device?.gatt?.connected) {

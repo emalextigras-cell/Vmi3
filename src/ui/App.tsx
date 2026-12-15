@@ -41,7 +41,6 @@ import { AnalysesTab } from './tabs/AnalysesTab';
 import { DonneesTab } from './tabs/DonneesTab';
 import { DiagnosticTab } from './tabs/DiagnosticTab';
 import { GraphiquesTab } from './tabs/GraphiquesTab';
-import { shouldAutoDownload } from './auto-download';
 import { checkForUpdate, type UpdateCheckResult } from '../domain/update';
 import {
   isNative, nativeAppInfo, nativeDownloadAndInstall, nativeHistoryService,
@@ -147,27 +146,10 @@ export function App(): React.JSX.Element {
     return () => { void nativeHistoryService(false); };
   }, [downloading]);
 
-  // Téléchargement automatique des nouvelles lignes à chaque
-  // connexion, une fois par session (segment borné, arrêt rapide),
-  // mais seulement après le premier polling et la mise à l'heure :
-  // mesures d'abord, historique ensuite (build 136 : historique dès
-  // « connecté » = aucun flux reçu, figés > 60 s). La dépendance
-  // autoHistoryReadyAt est indispensable pour réévaluer l'effet
-  // quand le signal arrive, sans attendre un autre changement.
-  // Progression visible sous les onglets, message lacunaire conservé,
-  // « Tout retélécharger » manuel inchangé dans Historique et Données.
-  const autoDownloadAttemptedRef = useRef<number | null>(null);
-  const snapConnected = snap.status === 'connected' || snap.status === 'degraded';
-  useEffect(() => {
-    if (!shouldAutoDownload({
-      connected: snapConnected, connectedAt: snap.connectedAt,
-      autoHistoryReadyAt: snap.autoHistoryReadyAt,
-      lastAttemptedConnectedAt: autoDownloadAttemptedRef.current,
-      historyStatus: snap.history.status,
-    })) return;
-    autoDownloadAttemptedRef.current = snap.connectedAt;
-    void session.downloadHistory();
-  }, [snapConnected, snap.connectedAt, snap.autoHistoryReadyAt, snap.history.status, session]);
+  // Historique à part (décision Alexis 15/12/2026) : la connexion
+  // sert uniquement aux mesures directes et au verdict. Le transfert
+  // historique est manuel, dans Historique et Données, car son flood
+  // résiduel occupe le canal commande et met les mesures en pause.
 
   const installUpdate = useCallback(async (): Promise<void> => {
     if (update?.status !== 'available') return;
@@ -404,7 +386,7 @@ export function App(): React.JSX.Element {
               {history.receivedRows}
               {history.announced !== null ? `/${history.announced}` : ''} lignes reçues
               {history.gaps > 0 ? ` · ${history.gaps} incident(s) de réception` : ''}
-              {' '}· garde l’application au premier plan, écran allumé.
+              {' '}· mesures directes en pause pendant le transfert et le flood résiduel ; garde l’application au premier plan, écran allumé.
             </div>
             {history.announced !== null && history.announced > 0 && (
               <progress value={history.receivedRows} max={history.announced} style={{ width: '100%' }} />
@@ -438,12 +420,11 @@ export function App(): React.JSX.Element {
             hasData={allRecords.eligible.length > 0}
             onOpenAnalyses={() => setTab('analyses')}
             onGoHistorique={() => setTab('historique')}
-            onGoDonnees={() => setTab('historique')} />
-          <DirectTab embedded snap={snap} connected={connected}
-            livePsychro={livePsychro} conditions={conditions} settings={settings} />
+ />
+          <DirectTab snap={snap} connected={connected} livePsychro={livePsychro} />
           <details className="fold">
             <summary>Diagnostic, journal et mises à jour</summary>
-            <DiagnosticTab embedded snap={snap} copied={copied} copyDiagnostic={copyDiagnostic}
+            <DiagnosticTab snap={snap} copied={copied} copyDiagnostic={copyDiagnostic}
               runUpdateCheck={runUpdateCheck} update={update} updateBusy={updateBusy}
               installUpdate={installUpdate} appInfo={appInfo}
               eligibleCount={allRecords.eligible.length} alerts={alerts} />

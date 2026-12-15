@@ -28,7 +28,7 @@ const LEVEL_LABEL: Record<AssistantFindingLevel, string> = {
 
 export function AccueilTab({
   summary, conditions, settings, hourly, daily,
-  periodText, hasData, onOpenAnalyses, onGoDirect, onGoHistorique, onGoDonnees, alerts,
+  periodText, hasData, onOpenAnalyses, onGoHistorique, alerts,
 }: {
   summary: AssistantSummary;
   conditions?: ConditionsSnapshot | null;
@@ -41,9 +41,7 @@ export function AccueilTab({
   /** false au premier lancement : chemin guidé au lieu d'un verdict vide. */
   hasData?: boolean;
   onOpenAnalyses?: () => void;
-  onGoDirect?: () => void;
   onGoHistorique?: () => void;
-  onGoDonnees?: () => void;
   alerts?: CodeAlert[] | undefined;
 }): React.JSX.Element {
   return (
@@ -75,20 +73,14 @@ export function AccueilTab({
             Aucune donnée pour le moment. Trois chemins, dans l’ordre :
           </p>
           <div className="guide-actions">
-            {onGoDirect ? (
-              <button type="button" className="primary" onClick={onGoDirect}>
-                1. Se connecter à la VMI (bouton en haut de la page)
+            <p><strong>1. Se connecter à la VMI</strong> avec le bouton en haut de la page, les mesures directes arrivent ; l’historique se télécharge à part, manuellement.</p>
+            {onGoHistorique && (
+              <button type="button" onClick={onGoHistorique}>
+                2. Télécharger l’historique à part (onglet Historique et Données, manuel)
               </button>
-            ) : (
-              <p><strong>1. Se connecter à la VMI</strong> avec le bouton en haut de la page, l’historique se téléchargera automatiquement.</p>
             )}
             {onGoHistorique && (
               <button type="button" onClick={onGoHistorique}>
-                2. Télécharger l’historique (onglet Historique et Données, automatique à la connexion)
-              </button>
-            )}
-            {onGoDonnees && (
-              <button type="button" onClick={onGoDonnees}>
                 Ou importer un export VMI+ CSV / XLSX (onglet Historique et Données)
               </button>
             )}

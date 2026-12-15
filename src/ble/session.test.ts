@@ -550,7 +550,21 @@ describe('mise à l’heure et historique', () => {
     await session.disconnect();
   });
 
-  it('build 136 : historique demandé dès « connecté » attend le premier polling', async () => {
+  it('connexion seule : mesures et horloge, aucune trame historique', async () => {
+    const { session, command } = makeWorld();
+    await session.connect();
+    await sleep(60);
+    const registers = command.writes.map((f) => f[5]);
+    expect(registers).toEqual(expect.arrayContaining([3, 6, 7]));
+    expect(registers).not.toContain(0x2c);
+    expect(registers).not.toContain(0x20);
+    expect(registers).not.toContain(0x22);
+    expect(session.snapshot().history.status).toBe('idle');
+    expect(session.snapshot().diagnostic.some((d) => d.step === 'history.auto')).toBe(false);
+    await session.disconnect();
+  });
+
+  it('historique manuel demandé dès « connecté » attend le premier polling', async () => {
     // Diagnostic exact : connecté 13:30:54, historique démarré à
     // +3,7 s avant tout polling, terminé à +9,3 s, puis flood
     // résiduel ; à +60 s aucun flux reçu, tous « figés ».
@@ -562,11 +576,9 @@ describe('mise à l’heure et historique', () => {
       },
     });
     let downloading: Promise<void> | null = null;
-    let readyAtConnected: number | null | undefined;
     const unsubscribe = session.subscribe((snap) => {
       if (snap.status === 'connected' && downloading === null) {
-        readyAtConnected = snap.autoHistoryReadyAt;
-        // Simule l'ancien effet UI / un clic immédiat.
+        // Clic manuel immédiat, avant la fin du premier polling.
         downloading = session.downloadHistory();
       }
     });
@@ -575,9 +587,6 @@ describe('mise à l’heure et historique', () => {
     unsubscribe();
     const snap = session.snapshot();
     const registers = command.writes.map((f) => f[5]);
-    expect(readyAtConnected).toBeNull();
-    expect(snap.autoHistoryReadyAt).not.toBeNull();
-    expect(snap.autoHistoryReadyAt!).toBeGreaterThanOrEqual(snap.connectedAt!);
     expect(snap.data.state?.volume).toBe(100);
     expect(snap.data.stateAt).toBeGreaterThanOrEqual(snap.connectedAt!);
     // Mesures (registre 3) et horloge (0x1A, frame[2]) avant historique.
@@ -586,9 +595,8 @@ describe('mise à l’heure et historique', () => {
     expect(command.writes.findIndex((f) => f[2] === 0x1a))
       .toBeLessThan(registers.indexOf(0x2c));
     expect(snap.diagnostic.some((d) => d.step === 'poll.initial')).toBe(true);
-    expect(snap.diagnostic.some((d) => d.step === 'history.auto')).toBe(true);
+    expect(snap.diagnostic.some((d) => d.step === 'history.auto')).toBe(false);
     await session.disconnect();
-    expect(session.snapshot().autoHistoryReadyAt).toBeNull();
   });
 
   it('isolation polling : état muet n’empêche pas salon et sondes', async () => {
