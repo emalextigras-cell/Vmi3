@@ -87,12 +87,11 @@ export class HistoryTransfer {
   private partialOverlapLogged = false;
   private knownStreak = 0;
   /**
-   * Arrêt anticipé armé pour ce transfert : seulement si aucune ligne
-   * locale n'est partielle (voir download). Une série de 3 lignes
-   * certifiées éparses ne prouve pas qu'il ne manque rien dessous
-   * quand 798 lignes partielles coexistent (cas réel 14/12/2026 :
-   * arrêt sur une date 2018 après 6 lignes, récentes partielles
-   * jamais retraversées).
+   * Arrêt anticipé armé pour ce transfert : dès qu'il existe au moins
+   * 3 lignes locales certifiées à date plausible pouvant former une
+   * borne (voir download), indépendamment du nombre total de
+   * partielles. Les dates d'horloge fausse (2018) ne comptent pas :
+   * cas réel 14/12/2026, arrêt sur une date 2018 après 6 lignes.
    */
   private earlyStopArmed = false;
   /**
@@ -125,9 +124,9 @@ export class HistoryTransfer {
    * transfert) : toutes les INCREMENTAL_PERSIST_EVERY lignes reçues, le
    * lot est upserté dans IndexedDB en partial=true, sans attendre la
    * fin. Si l'app est tuée, ces lignes survivent ; partielles, elles
-   * n'arment pas l'arrêt anticipé du transfert suivant, qui les
-   * traverse pour récupérer les manquantes (même marqueur que
-   * l'annulation). Perte bornée à < 50 lignes, les plus récentes,
+   * seront recollectées dans le segment jusqu'à la borne du transfert
+   * suivant, qui les certifiera si ce segment est propre (même
+   * marqueur que l'annulation). Perte bornée à < 50 lignes, les plus récentes,
    * encore dans le tampon VMI. La chaîne sérialise les lots et la
    * sauvegarde finale l'attend (pendingPersist) : un lot tardif ne
    * peut ni rétrograder une ligne certifiée (règle d'upsert) ni
@@ -335,17 +334,23 @@ export class HistoryTransfer {
    * borne déjà connue CERTIFIÉE, inactivité 20 s ou annulation.
    * Session longue recommandée : ne pas déconnecter.
    *
-   * Borne (audit 13/12/2026, point 1 ; durcie le 14/12/2026) : l'arrêt
-   * anticipé n'est armé que si AUCUNE ligne locale n'est partielle et
-   * sur des dates plausibles. Une ligne partielle prouve qu'un
-   * transfert précédent a été coupé ou lacunaire : des lignes peuvent
-   * manquer n'importe où dessous, et une série de 3 lignes certifiées
-   * éparses (cas réel : 18 certifiées, 798 partielles, arrêt sur une
-   * date 2018 d'horloge fausse après 6 lignes) ne prouve rien. Le
-   * flood traverse donc tout jusqu'à une fin propre qui certifie
-   * l'ensemble ; ensuite seulement l'arrêt rapide redevient possible.
+   * Borne / segment (adapté de Vmi2 le 15/12/2026, sans copie aveugle) :
+   * l'arrêt anticipé est armé dès qu'au moins 3 lignes locales
+   * certifiées à date plausible peuvent former une borne, quel que
+   * soit le nombre total de partielles. Le flood (ordre décroissant)
+   * collecte les lignes nouvelles et partielles situées AVANT la
+   * borne ; 3 certifiées plausibles consécutives ferment le segment,
+   * certifié seulement s'il est propre (aucune lacune ni trame
+   * invalide). Un segment lacunaire reste partiel et le transfert
+   * suivant réessaie ce segment court, pas tout le tampon. Les
+   * partielles situées SOUS la borne sont conservées, comptées et
+   * étiquetées, mais ne bloquent plus la synchronisation : exiger une
+   * traversée complète propre les rendait inatteignables (cas réel
+   * 15/12/2026 : 803 certifiées, partielles 30 → 43, chaque traversée
+   * lacunaire en ajoutait). Sans borne fiable (bootstrap, certifiées
+   * trop éparses ou dates 2018 d'horloge fausse), traversée complète.
    * `full: true` (« Tout retélécharger ») désarme tout arrêt anticipé :
-   * échappatoire manuelle si un doute subsiste.
+   * échappatoire manuelle pour tenter les anciennes partielles.
    */
   async download(options: { full?: boolean } = {}): Promise<void> {
     if (!this.deps.isConnected()) {
@@ -378,29 +383,28 @@ export class HistoryTransfer {
     this.knownStreak = 0;
     this.residualDraining = false;
     this.residualLogged = false;
-    // Arrêt anticipé seulement si l'historique local est entièrement
-    // certifié. Sinon, une série de lignes certifiées éparses (18 sur
-    // 816 le 14/12/2026, dont des dates 2018 d'horloge fausse) arrête
-    // le transfert avant d'avoir retraversé les partielles récentes,
-    // et les lignes manquantes ne sont jamais récupérées.
-    // Seules les partielles encore récupérables désarment l'arrêt :
-    // les abandonnées (prouvées absentes du tampon, conservées en
-    // local) ne se certifieront jamais, les attendre retraverserait
-    // tout le tampon à chaque transfert (cas réel 14/12/2026, 24
-    // partielles après une traversée propre).
+    // Segment borné : l'arrêt est armé dès qu'une borne fiable peut
+    // exister (≥ 3 certifiées à date plausible), indépendamment des
+    // partielles totales. La borne elle-même exige 3 certifiées
+    // plausibles CONSÉCUTIVES dans le flood (voir plus bas) : des
+    // certifiées éparses ou datées 2018 ne ferment rien. Sans borne
+    // possible (bootstrap), traversée complète.
     const partialCount = activePartialCount(this.store);
     const abandonedCount = abandonedPartialCount(this.store);
-    this.earlyStopArmed = !this.fullDownload && partialCount === 0;
+    const plausibleCertified = this.store.rows.filter((r) => !r.partial
+      && r.timestamp >= Date.UTC(2020, 0, 1)
+      && r.timestamp <= this.deps.now() + 2 * 86_400_000).length;
+    this.earlyStopArmed = !this.fullDownload && plausibleCertified >= 3;
     if (this.fullDownload) {
       this.deps.log('history', 'tout retélécharger : aucun arrêt anticipé, relecture complète du tampon VMI');
     } else if (this.baseline.size > 0) {
       this.deps.log('history', `${this.baseline.size} ligne(s) déjà connue(s) localement`
         + ` (${this.baselineCertified.size} certifiée(s), ${partialCount} partielle(s)`
         + `${abandonedCount > 0 ? `, ${abandonedCount} abandonnée(s) conservée(s)` : ''}) : `
-        + (partialCount > 0
-          ? 'arrêt anticipé désarmé tant qu’il reste des partielles récupérables, '
-            + 'traversée complète pour récupérer les lignes manquantes'
-          : 'arrêt dès recouvrement confirmé'));
+        + (this.earlyStopArmed
+          ? 'arrêt dès la borne fiable (3 certifiées consécutives, dates plausibles) ; '
+            + 'les partielles sous la borne sont conservées sans bloquer la synchronisation'
+          : 'pas de borne fiable (moins de 3 certifiées à date plausible), traversée complète'));
     }
     this.state = {
       ...this.state,
@@ -451,20 +455,27 @@ export class HistoryTransfer {
         // déjà téléchargées sans lacune connue en dessous — arrêt rapide.
         this.knownStreak++;
         if (this.knownStreak >= 3) {
-          this.deps.log('history', `arrêt à la date déjà connue (${parsed.date}) : `
-            + `${this.knownStreak} lignes certifiées consécutives déjà présentes localement`);
-          this.finish('date déjà connue atteinte', this.state.gaps === 0, true);
+          const segmentClean = this.state.gaps === 0 && this.state.invalidFrames === 0;
+          this.deps.log('history', `arrêt à la borne (${parsed.date}) : `
+            + `${this.knownStreak} lignes certifiées consécutives déjà présentes localement, `
+            + (segmentClean
+              ? 'segment propre jusqu’à la borne, lignes du segment certifiées'
+              : 'segment lacunaire, lignes du segment non certifiées, '
+                + 'prochain transfert réessaiera ce segment court'));
+          this.finish('borne déjà connue atteinte', segmentClean, true, false, true);
           return;
         }
       } else {
         this.knownStreak = 0;
         if (!this.fullDownload && this.baseline.has(parsed.key)
+          && !this.baselineCertified.has(parsed.key)
           && !this.partialOverlapLogged) {
-          // Ligne connue mais partielle : le transfert précédent était
-          // incomplet, des lignes peuvent manquer plus bas — on traverse.
+          // Ligne connue mais partielle, avant la borne : collectée
+          // dans le segment, certifiée si le segment jusqu'à la borne
+          // est propre ; sans borne, la traversée complète la couvre.
           this.partialOverlapLogged = true;
           this.deps.log('history', `ligne déjà connue mais partielle (${parsed.date}) : `
-            + 'transfert précédent incomplet, poursuite pour récupérer les lignes manquantes');
+            + 'collectée dans le segment, certification si le segment est propre');
         }
       }
       this.rows.push({ ...parsed, partial: true });
@@ -472,7 +483,8 @@ export class HistoryTransfer {
         this.queueIncrementalPersist();
       }
       if (this.state.announced !== null && this.state.receivedRows >= this.state.announced) {
-        this.finish('compteur annoncé atteint', this.state.gaps === 0, false, this.state.gaps === 0);
+        const clean = this.state.gaps === 0 && this.state.invalidFrames === 0;
+        this.finish('compteur annoncé atteint', clean, false, clean);
       }
       this.deps.emit();
     }, { knownHeader: this.store.header !== null });
@@ -621,9 +633,8 @@ export class HistoryTransfer {
    * une ligne reçue. Le compteur annoncé ne peut pas être le seul
    * critère de complétude : c'est la taille du tampon VMI (824), pas
    * le nombre de lignes occupées (800 constatées) — exiger
-   * received >= announced laisserait toutes les lignes partielles et
-   * forcerait un transfert complet à chaque fois, puisque les
-   * partielles n'arment plus l'arrêt anticipé. Un flood contigu en
+   * received >= announced laisserait toutes les lignes partielles.
+   * Un flood contigu en
    * séquences qui se tait liaison vivante est donc certifié ; une
    * coupure (déconnexion/annulation) ou des lacunes ne le sont jamais.
    * Risque résiduel assumé : une VMI qui se figerait en plein flood
@@ -708,7 +719,7 @@ export class HistoryTransfer {
 
   private finish(
     reason: string, certified: boolean, floodMayContinue = false,
-    completeTraversal = false,
+    completeTraversal = false, boundaryStop = false,
   ): void {
     if (!this.assembler || this.finishing) return;
     this.finishing = true;
@@ -727,8 +738,8 @@ export class HistoryTransfer {
     const added = mergeHistoryRows(this.store, rows);
     // Traversée complète propre : une partielle préexistante non reçue
     // n'est plus dans le tampon (il a tourné), elle ne se certifiera
-    // jamais. On la marque abandonnée — conservée en local, affichée,
-    // mais elle ne désarmera plus l'arrêt anticipé. Jamais après un
+    // jamais. On la marque abandonnée — conservée en local, affichée.
+    // Jamais après un
     // arrêt anticipé/annulation/lacune : l'absence n'y prouve rien.
     const abandonedNow = completeTraversal && certified
       ? abandonAbsentPartials(this.store, new Set(rows.map((r) => r.key)))
@@ -737,15 +748,22 @@ export class HistoryTransfer {
       this.deps.log('history',
         `${abandonedNow.length} ligne(s) partielle(s) absente(s) de cette traversée `
         + 'complète propre : plus dans le tampon VMI, marquée(s) abandonnée(s), '
-        + 'conservée(s) en local, arrêt anticipé réarmé au prochain transfert');
+        + 'conservée(s) en local');
     }
     // Le compteur annoncé est la taille du tampon VMI (824), pas un
     // nombre de lignes à recevoir : ne jamais afficher la différence
     // comme des « lignes non reçues » (cas réel 14/12/2026 : arrêt
     // anticipé à 6 lignes, message « ~818 non reçues » trompeur).
+    const remainingPartials = activePartialCount(this.store);
     const baseMessage = `Terminé (${reason}) : ${this.state.receivedRows} lignes reçues, `
       + `${added} nouvelles, ${this.store.rows.length} au total en local`
       + `${stats.gaps > 0 ? ` · ${stats.gaps} incident(s) de réception` : ''}`
+      + `${boundaryStop && certified ? ' · segment jusqu’à la borne certifié' : ''}`
+      + `${boundaryStop && !certified
+        ? ' · segment lacunaire non certifié, prochain transfert réessaiera ce segment court' : ''}`
+      + `${boundaryStop && certified && remainingPartials > 0
+        ? ` · ${remainingPartials} partielle(s) ancienne(s) conservée(s) sous la borne, `
+          + 'sans bloquer la synchronisation (« Tout retélécharger » pour tenter leur récupération)' : ''}`
       + `${abandonedNow.length > 0
         ? ` · ${abandonedNow.length} partielle(s) abandonnée(s) (plus dans le tampon, conservée(s) en local)` : ''}`
       + `${this.state.announced !== null

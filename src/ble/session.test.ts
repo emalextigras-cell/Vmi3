@@ -684,7 +684,7 @@ describe('mise à l’heure et historique', () => {
     await session.disconnect();
   });
 
-  it('arrêt à la date déjà connue : 3 lignes connues certifiées consécutives', async () => {
+  it('arrêt à la borne : 3 lignes connues certifiées consécutives', async () => {
     const line = (date: string, counter: number) =>
       `${date};1;2;3;4;5;6;7;8;9;10;${counter};`;
     const known = [
@@ -715,8 +715,8 @@ describe('mise à l’heure et historique', () => {
     await session.connect();
     await sleep(20);
     // Historique local préexistant certifié (restauration = partial
-    // false) : la borne s'arme. Le cas partiel — traversée pour
-    // récupérer les manquantes — est couvert dans history-transfer.test.
+    // false) : la borne s'arme. Le segment borné avec partielles est
+    // couvert dans history-transfer.test.
     await session.restoreHistoryLines(known, 'Date;Event;Vol');
     await session.downloadHistory();
     const snap = session.snapshot();
@@ -724,7 +724,7 @@ describe('mise à l’heure et historique', () => {
     expect(snap.history.receivedRows).toBe(4); // 1 nouvelle + 3 connues, arrêt
     expect(snap.history.newRows).toBe(1);
     expect(snap.history.store.rows).toHaveLength(4);
-    expect(snap.diagnostic.some((d) => d.message.includes('arrêt à la date déjà connue'))).toBe(true);
+    expect(snap.diagnostic.some((d) => d.message.includes('arrêt à la borne'))).toBe(true);
     await session.disconnect();
   });
 

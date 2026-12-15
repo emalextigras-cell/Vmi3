@@ -42,8 +42,8 @@ export interface AssistantInput {
   /** HR salon récente (%, médiane conseillée sur ~24 h, valeurs nettoyées) ;
    * dérivée de `records` si absente. */
   recentSalonRh?: number | null;
-  /** Indice d'encrassement du filtre rapporté (%), champ brut VMI ;
-   * dérivé de `records` si absent. */
+  /** Indice brut du programme filtre (%), décompte programmé rapporté
+   * par la VMI, pas un encrassement mesuré ; dérivé de `records` si absent. */
   filterIndexPct?: number | null;
   /** Derniers relevés (ou historique) pour dériver les trois stats ci-dessus
    * quand elles ne sont pas fournies explicitement. */
@@ -319,15 +319,16 @@ export function buildAssistantSummary(input: AssistantInput): AssistantSummary {
     }
   }
 
-  // --- Filtre (champ brut, sémantique non documentée) -------------------------
+  // --- Filtre (programme en décompte de jours, pas une mesure) --------------
   if (filterIndexPct !== null) {
     findings.push({
       level: 'info',
-      title: 'Indice d’encrassement du filtre rapporté',
-      detail: `${fmt(filterIndexPct, 0)} % (champ brut de l’historique VMI). `
-        + 'Aucun seuil d’intervention n’est documenté dans l’application : '
-        + 'valeur rapportée sans verdict, à confronter à la notice et à '
-        + 'l’état visuel du filtre.',
+      title: 'Programme filtre (décompte, pas une mesure)',
+      detail: `${fmt(filterIndexPct, 0)} % (indice brut de l’historique VMI). `
+        + 'Le programme filtre est un décompte de jours programmable '
+        + '(6 mois ou 1 an selon le jugement sur la pollution de l’air), '
+        + 'pas un encrassement mesuré : valeur sans verdict, à confronter '
+        + 'à l’état visuel du filtre et à la tendance PWM/régime/pression.',
     });
   }
 

@@ -12,8 +12,9 @@
  * null et ne sont pas affichés, jamais inventés.
  *
  * Sémantique honnête : le code mode et le code vitesse sont bruts (pas
- * la vitesse manuelle), l'indice d'encrassement est rapporté tel quel
- * sans verdict, et les consignes/codes dont la signification n'est pas
+ * la vitesse manuelle), le programme filtre est un décompte de jours
+ * (pas un encrassement mesuré, indice brut sans verdict), et les
+ * consignes/codes dont la signification n'est pas
  * documentée (Cons Res, Cons HydroR, Saison, État système, Panne) sont
  * étiquetés « brut, signification non documentée » dans l'UI.
  */
@@ -31,9 +32,9 @@ export interface SettingsSnapshot {
   /** Code vitesse brut (live rawSpeed ou colonne Vitesse historique). */
   speedCode: number | null;
   volumeM3: number | null;
-  /** Live uniquement : compteur filtre en jours (sémantique supposée). */
+  /** Compteur du programme filtre en jours (décompte programmé). */
   filterDays: number | null;
-  /** Historique uniquement : indice d'encrassement brut, sans verdict. */
+  /** Historique uniquement : indice brut du programme filtre, sans verdict. */
   filterIndexPct: number | null;
   operatingDays: number | null;
   boost: boolean | null;

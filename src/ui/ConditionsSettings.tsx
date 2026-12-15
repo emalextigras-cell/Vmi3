@@ -29,7 +29,7 @@ export function ConditionsBlock({ conditions }: {
       <div className="conditions-grid">
         <div className="conditions-side">
           <div className="hero-label"><Icon name="home" /> Intérieur (salon supposé)</div>
-          <div className="hero-value">{fmt(conditions.indoor.temp)}<small> °C</small></div>
+          <div className="hero-value">{fmt(conditions.indoor.temp, conditions.source === 'live' ? 0 : 1)}<small> °C</small></div>
           <p className="conditions-line">
             <Icon name="drop" /> HR {fmt(conditions.indoor.rh, 0)} %
             {' · '}HA {fmt(conditions.indoor.ha, 2)} g/m³
@@ -59,7 +59,13 @@ export function ConditionsBlock({ conditions }: {
         {sourceLabel(conditions.source, 'Valeurs en direct',
           'Dernier relevé historique valide (non connecté)')}
         {' : '}{new Date(conditions.at).toLocaleString('fr-FR')}.
-        Humidité absolue calculée (Magnus) ; sondes P0/P1 documentées
+        {conditions.source === 'live'
+          && ' Salon en direct : résolution Bluetooth 1 °C, dernière '
+            + 'émission de l’assistant mural (environ toutes les '
+            + '10 minutes selon la documentation publique EnOcean, non '
+            + 'confirmé sur firmware 6.4.2) ; le polling ~12 s '
+            + 'rafraîchit les données du caisson, pas la mesure salon.'}
+        {' '}Humidité absolue calculée (Magnus) ; sondes P0/P1 documentées
         selon documentation publique EnOcean, non confirmé sur
         firmware 6.4.2 ; salon supposé.
       </p>
@@ -88,10 +94,10 @@ export function SettingsSection({ settings }: {
     essential.push({ label: 'Débit théorique', value: `${fmt(settings.airflowM3h, 0)} m³/h` });
   }
   if (settings.filterDays !== null) {
-    essential.push({ label: 'Filtre (compteur)', value: `${fmt(settings.filterDays, 0)} j` });
+    essential.push({ label: 'Filtre (programme, décompte de jours)', value: `${fmt(settings.filterDays, 0)} j` });
   } else if (settings.filterIndexPct !== null) {
     essential.push({
-      label: 'Indice encrassement filtre (brut, sans verdict)',
+      label: 'Programme filtre, indice brut (décompte programmé, pas un encrassement mesuré)',
       value: `${fmt(settings.filterIndexPct, 0)} %`,
     });
   }
@@ -99,7 +105,7 @@ export function SettingsSection({ settings }: {
   text('Mode (pas la vitesse manuelle)', settings.modeCode !== null ? modeLabel(settings.modeCode) : null);
   num('Code vitesse brut', settings.speedCode, '');
   num('Volume logement', settings.volumeM3, 'm³');
-  if (settings.filterDays !== null) num('Indice encrassement filtre (brut, sans verdict)', settings.filterIndexPct, '%');
+  if (settings.filterDays !== null) num('Programme filtre, indice brut (décompte programmé, pas un encrassement mesuré)', settings.filterIndexPct, '%');
   num('Jours de fonctionnement', settings.operatingDays, 'j');
   bool('Boost', settings.boost, 'Oui', 'Non');
   bool('Surventilation', settings.surventilation, 'Active', 'Inactive');
@@ -158,8 +164,12 @@ export function SettingsSection({ settings }: {
         {sourceLabel(settings.source, 'Trame d’état en direct',
           'Dernier relevé historique porteur de l’état (non connecté)')}
         {' : '}{new Date(settings.at).toLocaleString('fr-FR')}.
-        Le code mode n’est pas la vitesse manuelle, l’indice
-        d’encrassement est sans verdict. {SOURCE_NOTE} Event et TRMN
+        Le code mode n’est pas la vitesse manuelle. Le programme
+        filtre est un décompte de jours programmable (6 mois ou 1 an
+        selon le jugement sur la pollution de l’air), pas une mesure
+        d’encrassement : l’indice brut est sans verdict, l’état réel se
+        juge à l’inspection et à la tendance PWM/régime/pression.
+        {' '}{SOURCE_NOTE} Event et TRMN
         restent bruts, non renommés. Aucun réglage n’est modifié par
         l’application.
       </p>

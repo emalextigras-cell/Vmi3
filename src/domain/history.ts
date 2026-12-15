@@ -17,14 +17,15 @@ export interface HistoryRow {
   timestamp: number;
   /** Ligne CSV brute complète. */
   line: string;
-  /** true si reçue pendant un transfert non certifié complet (lacunes). */
+  /** true si reçue pendant un transfert/segment non certifié (lacunes). */
   partial: boolean;
   /**
    * Partielle prouvée absente du tampon VMI par une traversée complète
    * propre (14/12/2026 : 24 partielles après un transfert 0 incident,
    * 800 certifiées) : elle ne se certifiera jamais, le tampon a tourné.
-   * Conservée en local comme relevé, mais elle ne désarme plus l'arrêt
-   * anticipé. Absent/false = partielle encore récupérable.
+   * Conservée en local comme relevé. Absent/false = partielle encore
+   * récupérable (dans le segment avant la borne, ou sous la borne :
+   * conservée et comptée, sans bloquer la synchronisation).
    */
   abandoned?: boolean;
 }
@@ -272,8 +273,7 @@ export function removeLegacyHistory(
  * Marque abandonnées les lignes partielles absentes d'une traversée
  * complète propre du tampon (flood terminé sans lacune) : si elles
  * étaient encore dans le tampon, elles auraient été reçues. Elles sont
- * conservées en local, jamais supprimées ; seul leur pouvoir de
- * désarmer l'arrêt anticipé disparaît. Retourne les lignes marquées
+ * conservées en local, jamais supprimées. Retourne les lignes marquées
  * (à persister). Ne jamais appeler après un arrêt anticipé, une
  * annulation ou un transfert lacunaire : l'absence n'y prouve rien.
  */
@@ -290,7 +290,7 @@ export function abandonAbsentPartials(
   return marked;
 }
 
-/** Partielles encore récupérables (non abandonnées) : seules elles désarment l'arrêt. */
+/** Partielles encore récupérables (non abandonnées), conservées et comptées. */
 export function activePartialCount(store: HistoryStore): number {
   return store.rows.filter((r) => r.partial && !r.abandoned).length;
 }

@@ -4,18 +4,16 @@ import {
   abandonedPartialCount, activePartialCount, historyRetentionLevel,
   historyToCsv, HISTORY_MAX_ROWS, HISTORY_WARN_ROWS,
 } from '../../domain/history';
-import type { DailyMedian } from '../../domain/analysis';
 import type { FalseClockExcluded } from '../../domain/records';
-import { DayPills, download, fmt } from '../common';
+import { download } from '../common';
 
 export function HistoriqueTab({
   session, history, connected, storedRows, eligibleCount, conflicts, duplicates,
-  falseClock, daily, periodLabel,
+  falseClock,
 }: {
   session: VmiBleSession; history: HistorySnapshot; connected: boolean;
   storedRows: HistorySnapshot['store']['rows']; eligibleCount: number;
   conflicts: number; duplicates: number; falseClock: FalseClockExcluded;
-  daily: DailyMedian[]; periodLabel: string;
 }): React.JSX.Element {
   return (
     <section role="tabpanel" aria-label="Historique">
@@ -65,11 +63,13 @@ export function HistoriqueTab({
           Ne déconnecte pas ; le polling est suspendu pendant le transfert.
           Le compteur annoncé (824) est la taille du tampon VMI, pas
           forcément le nombre de lignes occupées : la fin peut arriver par
-          inactivité, lignes conservées. Après un transfert interrompu ou
-          lacunaire, le téléchargement suivant traverse les lignes déjà
-          connues pour récupérer celles qui manquent ; « Tout
-          retélécharger » relit tout le tampon sans arrêt anticipé, si tu
-          soupçonnes encore des lignes manquantes.
+          inactivité, lignes conservées. Le téléchargement s’arrête dès
+          la borne fiable (3 lignes certifiées consécutives déjà connues,
+          dates plausibles) : le segment jusqu’à la borne est certifié
+          s’il est propre, sinon le transfert suivant réessaie ce segment
+          court. « Tout retélécharger » relit tout le tampon sans arrêt
+          anticipé, pour tenter les anciennes lignes partielles situées
+          sous la borne.
         </p>
       </details>
       <p className="muted small">
@@ -90,15 +90,17 @@ export function HistoriqueTab({
       {(activePartialCount(history.store) > 0
         || abandonedPartialCount(history.store) > 0) && (
         <p className="muted small">
-          Lignes partielles : {activePartialCount(history.store)} récupérable(s)
+          Lignes partielles : {activePartialCount(history.store)} conservée(s)
           {abandonedPartialCount(history.store) > 0
-            && `, ${abandonedPartialCount(history.store)} abandonnée(s)`}.
-          Une partielle vient d’un transfert interrompu ou lacunaire ; le
-          téléchargement suivant traverse tout le tampon pour récupérer les
-          lignes manquantes. Si une traversée complète propre ne la reçoit
-          plus, elle n’est plus dans le tampon VMI : elle est marquée
-          abandonnée, conservée en local et dans l’export, mais elle ne
-          force plus une traversée complète à chaque transfert.
+            && `, ${abandonedPartialCount(history.store)} abandonnée(s) conservée(s)`}.
+          Une partielle vient d’un transfert interrompu ou lacunaire.
+          Celles situées avant la borne sont recollectées et certifiées
+          si le segment est propre ; celles situées sous la borne sont
+          conservées en local et dans l’export, comptées ici, et ne
+          bloquent pas la synchronisation. « Tout retélécharger » tente
+          leur récupération ; si une traversée complète propre ne les
+          reçoit plus, elles sont marquées abandonnées (plus dans le
+          tampon VMI), toujours conservées.
         </p>
       )}
       {history.storageState === 'loading' && (
@@ -133,41 +135,6 @@ export function HistoriqueTab({
           réelle rattrapera leur horodatage ; l’heure des relevés
           reconstruits reste approximative.
         </p>
-      )}
-      {daily.length > 0 && (
-        <>
-          <h3>Chronologie par journée (médianes, période : {periodLabel})</h3>
-          <DayPills label="Résumés quotidiens"
-            days={daily.slice(-31).map((d) => {
-              const date = new Date(`${d.day}T12:00:00`);
-              return {
-                key: d.day,
-                name: date.toLocaleDateString('fr-FR', { weekday: 'short' }),
-                date: date.toLocaleDateString('fr-FR', { day: 'numeric', month: 'short' }),
-                main: d.salonTemp === null ? '—' : `${fmt(d.salonTemp)}°`,
-                sub: d.salonRh === null ? 'HR —' : `HR ${fmt(d.salonRh, 0)} %`,
-              };
-            })} />
-          <details className="fold">
-            <summary>Tableau par journée</summary>
-          <div className="table-wrap">
-            <table>
-              <thead>
-                <tr><th>Jour</th><th>Relevés</th><th>HR salon</th><th>T salon</th><th>ΔHA</th></tr>
-              </thead>
-              <tbody>
-                {daily.slice(-31).reverse().map((d) => (
-                  <tr key={d.day}>
-                    <td>{d.day}</td><td>{d.count}</td>
-                    <td>{fmt(d.salonRh, 0)} %</td><td>{fmt(d.salonTemp)} °C</td>
-                    <td>{fmt(d.deltaHa, 2)}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-          </details>
-        </>
       )}
     </section>
   );
