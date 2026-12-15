@@ -148,7 +148,12 @@ export function App(): React.JSX.Element {
   }, [downloading]);
 
   // Téléchargement automatique des nouvelles lignes à chaque
-  // connexion, une fois par session (segment borné, arrêt rapide).
+  // connexion, une fois par session (segment borné, arrêt rapide),
+  // mais seulement après le premier polling et la mise à l'heure :
+  // mesures d'abord, historique ensuite (build 136 : historique dès
+  // « connecté » = aucun flux reçu, figés > 60 s). La dépendance
+  // autoHistoryReadyAt est indispensable pour réévaluer l'effet
+  // quand le signal arrive, sans attendre un autre changement.
   // Progression visible sous les onglets, message lacunaire conservé,
   // « Tout retélécharger » manuel inchangé dans Historique et Données.
   const autoDownloadAttemptedRef = useRef<number | null>(null);
@@ -156,12 +161,13 @@ export function App(): React.JSX.Element {
   useEffect(() => {
     if (!shouldAutoDownload({
       connected: snapConnected, connectedAt: snap.connectedAt,
+      autoHistoryReadyAt: snap.autoHistoryReadyAt,
       lastAttemptedConnectedAt: autoDownloadAttemptedRef.current,
       historyStatus: snap.history.status,
     })) return;
     autoDownloadAttemptedRef.current = snap.connectedAt;
     void session.downloadHistory();
-  }, [snapConnected, snap.connectedAt, snap.history.status, session]);
+  }, [snapConnected, snap.connectedAt, snap.autoHistoryReadyAt, snap.history.status, session]);
 
   const installUpdate = useCallback(async (): Promise<void> => {
     if (update?.status !== 'available') return;
