@@ -2,7 +2,8 @@ import { useMemo, useState } from 'react';
 import type { PreparedRow } from '../../domain/quality';
 import {
   dailyProgramme, loadThresholds, nominalAirflow, saveThresholds,
-  startVerdict, summarizeBySeasonMode, WEATHER_PLACE,
+  startVerdict, summarizeBySeasonMode, visibleProgrammeBlockers,
+  WEATHER_PLACE,
   type AnalysisFloor, type Forecast, type RegulationSummary,
   type TrialThresholds,
 } from '../../domain/regulation';
@@ -50,6 +51,9 @@ export function RegulationSection({
     incomingTempC: conditions?.incoming.temp ?? null,
     incomingRhPct: conditions?.incoming.rh ?? null,
   }, thresholds);
+  // Un verdict frais remplace le bandeau garde-fou sur valeurs
+  // récentes, qui peut contredire la mesure réelle.
+  const blockers = visibleProgrammeBlockers(programme.blockers, verdict);
   const seasonComparison = useMemo(
     () => summarizeBySeasonMode(recentRows), [recentRows]);
   const mode1Airflow = nominalAirflow(1);
@@ -114,9 +118,9 @@ export function RegulationSection({
         {verdict.reasons.length > 0 && verdict.status !== 'pret'
           ? ` ${verdict.reasons.join(' ; ')}.` : ''}
       </p>
-      {programme.blockers.length > 0 && (
+      {blockers.length > 0 && (
         <p className="warning" aria-live="polite">
-          Garde-fou actif sur les valeurs récentes : aucune montée de mode proposée tant que ça dure ({programme.blockers.join(' ; ')}). Le programme ci-dessous prévoit le salon par heure (profil 7 j).
+          Garde-fou actif sur les valeurs récentes : aucune montée de mode proposée tant que ça dure ({blockers.join(' ; ')}). Le programme ci-dessous prévoit le salon par heure (profil 7 j).
         </p>
       )}
       <div className="table-wrap">
