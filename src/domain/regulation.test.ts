@@ -454,6 +454,43 @@ describe('profil horaire salon, nuit, verdict de démarrage', () => {
     expect(noon!.details.join(' ')).toContain('49');
   });
 
+  it('nuit fusionnée 22 h-6 h, jamais étiquetée « limite » (bug 15/12)', () => {
+    // HR prévue 49 % à 0 h-2 h (cas limite de bruit), 47 % le reste
+    // de la nuit : la nuit, garde-fou catégorique, doit rester la
+    // raison principale et fusionner en un seul créneau.
+    const records: VmiRecord[] = [];
+    const rhByHour: Record<number, number> = {
+      22: 47, 23: 47, 0: 49, 1: 49, 2: 47, 3: 47, 4: 47, 5: 47,
+    };
+    for (let d = 1; d <= 7; d++) {
+      for (const [hour, rh] of Object.entries(rhByHour)) {
+        records.push(record({
+          t: new Date(2026, 11, 15 - d, Number(hour)).getTime(),
+          salonTemp: 20, salonHumidity: rh,
+        }));
+      }
+    }
+    const now = new Date(2026, 11, 15, 21, 30).getTime();
+    const fc: Forecast = {
+      fetchedAt: now,
+      hours: Array.from({ length: 30 }, (_, i) => ({
+        t: new Date(2026, 11, 15, 21).getTime() + i * H,
+        tempC: 10, rhPct: 70,
+      })),
+    };
+    const programme = dailyProgramme(
+      prepareRows(records).rows, fc, DEFAULT_THRESHOLDS, now);
+    const nightStart = new Date(2026, 11, 15, 22).getTime();
+    const nightEnd = new Date(2026, 11, 16, 6).getTime();
+    const night = programme.windows.filter((w) =>
+      w.start < nightEnd && w.end > nightStart);
+    expect(night).toHaveLength(1);
+    expect(night[0]!.start).toBe(nightStart);
+    expect(night[0]!.end).toBe(nightEnd);
+    expect(night[0]!.headline).toBe('Nuit : rester en mode 1.');
+    expect(night[0]!.limit).toBe(false);
+  });
+
   it('programme : salon prévu chaud le soir, froid le matin, nuit exclue', () => {
     // 7 jours de profil : 7 h salon 17 °C, 19 h salon 22,5 °C.
     const records: VmiRecord[] = [];
@@ -539,6 +576,26 @@ describe('profil horaire salon, nuit, verdict de démarrage', () => {
       connected: true, at: night, salonTempC: 22, salonRhPct: 50,
       incomingTempC: 7, incomingRhPct: 80,
     }, DEFAULT_THRESHOLDS, night).status).toBe('pas-encore');
+
+    // Connecté mais mesures pas encore reçues/complètes (juste
+    // après connexion, téléchargement automatique en cours) :
+    // indisponible, mais jamais « connecte-toi / pas de connexion »
+    // alors que la bannière dit connecté (bug 15/12, build 134).
+    for (const input of [
+      { connected: true, at: undefined, salonTempC: null,
+        salonRhPct: null, incomingTempC: null, incomingRhPct: null },
+      { connected: true, at: at20, salonTempC: 22, salonRhPct: 50,
+        incomingTempC: null, incomingRhPct: null },
+      { connected: true, at: at20 - 60 * 60_000, salonTempC: 22,
+        salonRhPct: 50, incomingTempC: 7, incomingRhPct: 80 },
+    ]) {
+      const waiting = startVerdict(input, DEFAULT_THRESHOLDS, at20);
+      expect(waiting.status).toBe('indisponible');
+      expect(waiting.headline).toContain('connexion Bluetooth active');
+      expect(waiting.headline).not.toContain('connecte-toi');
+      expect(waiting.reasons.join(' '))
+        .not.toContain('Pas de connexion Bluetooth');
+    }
 
     // Déconnecté ou périmé : indisponible, jamais de verdict deviné.
     expect(startVerdict({

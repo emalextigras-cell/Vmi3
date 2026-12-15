@@ -710,7 +710,14 @@ export function dailyProgramme(
     // démarrage) ou fenêtre prévue sous 1,5 fois le seuil d'écart.
     const ratio = hour.expectedDeltaHa !== null && decision.entryDeltaHa
       ? hour.expectedDeltaHa / decision.entryDeltaHa : null;
-    const limit = decision.mode >= 2
+    // La nuit est un garde-fou catégorique (horaire), pas un cas
+    // limite de bruit : elle doit rester la raison principale et
+    // fusionner 22 h-6 h en un seul créneau, même si une heure de
+    // nuit est par ailleurs proche d'un seuil (bug 15/12 : nuit
+    // découpée 22 h-0 h « nuit », 0 h-2 h « limite », 2 h-6 h
+    // « nuit »).
+    const limit = decision.category === 'nuit' ? false
+      : decision.mode >= 2
       ? ratio !== null && ratio < PLANNING_FIRM_FACTOR
       : (hour.salonRhPct !== null && hour.salonRhPct >= 48
           && hour.salonRhPct < 50)
@@ -760,9 +767,11 @@ export function dailyProgramme(
         ? segment.limit
           ? `Limite : fenêtre mode ${segment.mode} possible, à confirmer au démarrage.`
           : `Écart prévu franc : fenêtre mode ${segment.mode} possible, à confirmer au démarrage.`
-        : segment.limit
-          ? 'Limite, dans le bruit : rester en mode 1.'
-          : (HEADLINES[segment.category] ?? 'Rester en mode 1.'),
+        : segment.category === 'nuit'
+          ? HEADLINES.nuit!
+          : segment.limit
+            ? 'Limite, dans le bruit : rester en mode 1.'
+            : (HEADLINES[segment.category] ?? 'Rester en mode 1.'),
       details: segment.details,
       limit: segment.limit,
       reason: segment.mode > 1 && segment.hours.some(
@@ -838,8 +847,18 @@ export function startVerdict(
   const unavailable = (why: string): StartVerdict => ({
     status: 'indisponible', mode: 1, deltaHa: null, reasons: [why],
     warnings: [], decision: null,
-    headline: 'Verdict de démarrage indisponible : connecte-toi à la VMI '
-      + 'pour que l’application vérifie les conditions réelles.',
+    // Connecté mais mesures pas encore fraîches/complètes (juste
+    // après la connexion, pendant le téléchargement automatique
+    // de l'historique qui suspend le polling, ou flux salon/sondes
+    // pas encore publiés) : ne jamais dire « connecte-toi » ni
+    // « pas de connexion » alors que la bannière dit connecté
+    // (bug 15/12, build 134).
+    headline: input.connected
+      ? 'Verdict de démarrage indisponible pour l’instant : connexion '
+        + 'Bluetooth active, en attente de mesures fraîches complètes '
+        + 'du salon et de l’air entrant.'
+      : 'Verdict de démarrage indisponible : connecte-toi à la VMI '
+        + 'pour que l’application vérifie les conditions réelles.',
   });
   if (!input.connected) return unavailable('Pas de connexion Bluetooth en cours.');
   if (input.at === undefined || now - input.at > VERDICT_MAX_AGE_MS) {
