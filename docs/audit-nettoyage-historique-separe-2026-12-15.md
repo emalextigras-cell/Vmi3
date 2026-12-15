@@ -26,7 +26,7 @@ connexion ni à chaque reconnexion.
   `initialPollPromise` : un clic historique manuel trop précoce attend
   la fin du premier polling au lieu de le suspendre.
 - Isolation des registres de polling (état muet n'empêche pas salon et
-  sondes), drainage résiduel borné, état honnête « mesures directes en
+  sondes), drainage résiduel jusqu’au silence (plafond de sécurité 10 min), état honnête « mesures directes en
   pause », reprise du polling après transfert.
 - Segment borné, certification, partielles, « Tout retélécharger »,
   service de premier plan et verrou d'écran pendant le transfert

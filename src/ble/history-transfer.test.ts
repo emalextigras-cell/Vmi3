@@ -47,7 +47,7 @@ function makeTransfer(seed: HistoryRow[], flood: FloodSpec) {
     now: () => Date.now(),
     timeouts: {
       historyInactivityMs: 60, historyNoLineMs: 5_000, historyMaxMs: 5_000,
-      historyDrainSilenceMs: 0, historyDrainMaxMs: 0,
+      historyDrainSilenceMs: 0, historyDrainSafetyMs: 0,
       historyFirstLineMs: 5_000, historyResponseMs: 1_000,
     },
     storage: {

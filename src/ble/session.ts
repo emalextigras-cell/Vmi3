@@ -72,9 +72,13 @@ export const DEFAULT_TIMEOUTS = {
   historyMaxMs: 12 * 60_000,
   /** Silence requis avant un transfert (drainage du flood précédent). */
   historyDrainSilenceMs: 1_500,
-  /** Borne du drainage du flood résiduel après un transfert : passé ce
-   * délai, le polling reprend malgré le flood (mesures fraîches). */
-  historyDrainMaxMs: 20_000,
+  /** Plafond de sécurité du drainage jusqu'au silence après un transfert
+   * manuel. Le flood réel dure des minutes : aucun polling pendant ce
+   * temps (la VMI ne répond pas, diagnostics 15/12/2026 builds 137-141).
+   * Ce plafond ne sert qu'à ne pas geler indéfiniment si le flood ne
+   * s'arrête jamais ; passé ce délai anormal, polling et watchdog
+   * reprennent et l'état reste honnête tant que des fragments arrivent. */
+  historyDrainSafetyMs: 10 * 60_000,
   /** Échec rapide si aucune ligne assemblée après le début du flood. */
   historyFirstLineMs: 30_000,
   /** Attente des réponses 0x50/0x04 pendant la séquence historique. */
@@ -195,8 +199,8 @@ export class VmiBleSession {
     this.visibility = visibility;
     // Android/WebView bride setInterval/setTimeout page masquée : au
     // retour visible, ne pas attendre le prochain tick (potentiellement
-    // très retardé) pour rafraîchir les mesures ou constater la borne
-    // de drainage du flood résiduel.
+    // très retardé) pour rafraîchir les mesures ou constater la fin
+    // du drainage du flood résiduel.
     this.visibility?.addEventListener('visibilitychange', this.onVisibilityChange);
     this.wakeLock = new ScreenWakeLock(wakeLockApi, visibility, (_held, event, detail) => {
       const messages = {
@@ -245,15 +249,13 @@ export class VmiBleSession {
         setTimeout(() => {
           if (gen === this.generation && !this.history.active) void this.poll(gen);
         }, 3_000);
-        // Reprise bornée : si le flood résiduel dure (tampon de 824
-        // lignes), le drainage s'arrête à historyDrainMaxMs et le
-        // polling reprend même sans silence — ce minuteur garantit la
-        // reprise à la borne sans attendre le tick périodique suivant
-        // (cas réel 15/12/2026 : aucune mesure fraîche, verdict
-        // indisponible alors que connecté).
+        // Garde-fou seulement : si le flood ne se tait jamais, ce
+        // minuteur garantit la reprise polling/watchdog au plafond de
+        // sécurité, sans attendre le tick périodique suivant. En usage
+        // normal, le silence arrive bien avant et le tick reprend.
         setTimeout(() => {
           if (gen === this.generation && !this.history.active) void this.poll(gen);
-        }, this.timeouts.historyDrainMaxMs + 500);
+        }, this.timeouts.historyDrainSafetyMs + 500);
       },
     });
   }
@@ -934,7 +936,8 @@ export class VmiBleSession {
       if (this.statusDetail !== RESIDUAL_FLOOD_DETAIL) { this.statusDetail = RESIDUAL_FLOOD_DETAIL; this.emit(); }
       return;
     }
-    if (this.statusDetail?.startsWith('Flood historique résiduel')) {
+    if (this.statusDetail?.startsWith('Flood historique résiduel')
+      && !this.history.residualFloodRecent()) {
       this.statusDetail = null;
       this.emit();
     }
@@ -958,8 +961,8 @@ export class VmiBleSession {
           // empêcher d'essayer salon et sondes, qui peuvent répondre.
         }
       }
-      // État honnête après la borne de drainage : connecté ne veut pas
-      // dire mesures fraîches tant que le flood résiduel occupe la VMI.
+      // État honnête si le plafond de sécurité a été atteint : connecté
+      // ne veut pas dire mesures fraîches tant que le flood occupe la VMI.
       if (!respondedAny && this.history.residualFloodRecent()) {
         if (this.statusDetail !== RESIDUAL_FLOOD_DETAIL) { this.statusDetail = RESIDUAL_FLOOD_DETAIL; this.emit(); }
       } else if (respondedAny && this.statusDetail?.startsWith('Flood historique résiduel')) {
