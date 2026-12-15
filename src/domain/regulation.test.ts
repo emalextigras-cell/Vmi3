@@ -364,9 +364,64 @@ describe('profil horaire salon, nuit, verdict de démarrage', () => {
       }));
     }
     const profile = salonHourlyProfile(prepareRows(records).rows, now);
-    // Médiane simple vaudrait 19, pondérée récente 22, lissée
-    // 0,25x20 + 0,5x22 + 0,25x20 = 21.
+    // Médiane simple vaudrait 19, pondérée modeste (hier ×2) 22,
+    // lissée 0,25x20 + 0,5x22 + 0,25x20 = 21 pour l'affichage.
     expect(profile[19]!.tempC).toBeCloseTo(21, 10);
+    // Décision d'entrée : quantile bas 25 % brut = 16 (deux jours
+    // froids sur quatre), jamais la valeur lissée optimiste.
+    expect(profile[19]!.decisionTempC).toBe(16);
+  });
+
+  it('décision = min(lissée, quantile bas) : pic lissé vers le bas', async () => {
+    const { salonHourlyProfile } = await import('./regulation');
+    const now = new Date(2026, 11, 15, 9).getTime();
+    const records: VmiRecord[] = [];
+    for (let d = 1; d <= 7; d++) {
+      records.push(record({
+        t: new Date(2026, 11, 15 - d, 19).getTime(),
+        salonTemp: 22, salonHumidity: 55,
+      }));
+      for (const hour of [18, 20]) {
+        records.push(record({
+          t: new Date(2026, 11, 15 - d, hour).getTime(),
+          salonTemp: 16, salonHumidity: 55,
+        }));
+      }
+    }
+    const profile = salonHourlyProfile(prepareRows(records).rows, now);
+    // Affichage lissé 0,25x16 + 0,5x22 + 0,25x16 = 19, quantile
+    // bas brut 22 : la décision prend la plus basse des deux.
+    expect(profile[19]!.tempC).toBeCloseTo(19, 10);
+    expect(profile[19]!.decisionTempC).toBeCloseTo(19, 10);
+  });
+
+  it('planning : médiane chaude mais quantile bas froid, pas d’entrée', () => {
+    // 12 h sur 7 j : 3 jours froids anciens, 4 jours chauds.
+    // Médiane prévue 22 °C, quantile bas 17 °C : le planning ne
+    // doit pas annoncer de fenêtre sur une médiane optimiste.
+    const records: VmiRecord[] = [];
+    for (let d = 1; d <= 7; d++) {
+      records.push(record({
+        t: new Date(2026, 11, 15 - d, 12).getTime(),
+        salonTemp: d >= 5 ? 17 : 22, salonHumidity: 55,
+      }));
+    }
+    const now = new Date(2026, 11, 15, 12, 30).getTime();
+    const fc: Forecast = {
+      fetchedAt: now,
+      hours: Array.from({ length: 30 }, (_, i) => ({
+        t: new Date(2026, 11, 15, 12).getTime() + i * H,
+        tempC: 10, rhPct: 70,
+      })),
+    };
+    const programme = dailyProgramme(
+      prepareRows(records).rows, fc, DEFAULT_THRESHOLDS, now);
+    const noon = programme.windows.find((w) =>
+      w.start <= new Date(2026, 11, 15, 12).getTime()
+      && w.end > new Date(2026, 11, 15, 12).getTime());
+    expect(noon!.mode).toBe(1);
+    expect(noon!.salonTempC).toBeCloseTo(22, 10);
+    expect(noon!.details.join(' ')).toContain('quantile bas 25 %');
   });
 
   it('créneau limite étiqueté, raison principale seule en langage simple', () => {

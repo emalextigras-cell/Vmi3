@@ -103,7 +103,7 @@ export function RegulationSection({
       <h3>1. Programme prévu (prochaines 24 h, prévision météo du jour)</h3>
       <p className="muted small">
         {programme.source === 'meteo'
-          ? `Météo Open-Meteo pour ${WEATHER_PLACE.label} (seules les coordonnées de la commune sortent du téléphone), croisée avec ton salon prévu d’après tes 7 derniers jours à la même heure (${programme.salonProfileReadings} relevé(s), jours récents comptant plus, chauffe habituelle supposée : si ce soir tu ne chauffes pas comme d’habitude, le verdict de démarrage corrigera).`
+          ? `Météo Open-Meteo pour ${WEATHER_PLACE.label} (seules les coordonnées de la commune sortent du téléphone), croisée avec ton salon prévu d’après tes 7 derniers jours à la même heure (${programme.salonProfileReadings} relevé(s), hier comptant double, chauffe habituelle supposée ; l’entrée d’une fenêtre est décidée prudemment, sur un salon atteint au moins trois jours sur quatre : si ce soir tu ne chauffes pas comme d’habitude, le verdict de démarrage corrigera).`
           : forecastTried
             ? 'Sans réseau ou prévisions indisponibles : programme basé sur l’historique seul (profil par heure), dit explicitement. Il ne connaît pas la météo à venir.'
             : 'Prévisions météo en cours de récupération ; en attendant, programme basé sur l’historique seul.'}
