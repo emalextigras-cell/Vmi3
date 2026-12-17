@@ -1097,7 +1097,7 @@ export class VmiBleSession {
 
   /** Restaure des lignes d'historique depuis une sauvegarde. */
   async restoreHistoryLines(
-    lines: string[], header: string | null,
+    lines: (string | { line: string; partial: boolean; abandoned?: boolean })[], header: string | null,
   ): Promise<HistoryRestoreResult> {
     return this.history.restoreLines(lines, header);
   }

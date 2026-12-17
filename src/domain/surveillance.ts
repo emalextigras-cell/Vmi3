@@ -110,8 +110,9 @@ function drift(first: number | null, last: number | null): number | null {
 /**
  * Tendance PWM / régime / pression au débit habituel (mode du débit),
  * placeholders exclus. Comparaison des médianes des deux moitiés
- * temporelles : robuste, lisible, un changement de filtre doit s'y voir
- * en baisse. Minimum 20 relevés au débit habituel, sinon null.
+ * temporelles réelles (milieu de la période, pas moitié des relevés) :
+ * robuste, lisible, un changement de filtre doit s'y voir en baisse.
+ * Minimum 20 relevés au débit habituel et 10 de chaque côté, sinon null.
  */
 export function motorTrend(rows: readonly PreparedRow[]): MotorTrend | null {
   const usable = rows.filter((r) => !r.placeholder && r.record.airflow !== null);
@@ -120,9 +121,10 @@ export function motorTrend(rows: readonly PreparedRow[]): MotorTrend | null {
   const atFlow = usable.filter((r) => r.record.airflow === m.value)
     .sort((a, b) => a.record.t - b.record.t);
   if (atFlow.length < 20) return null;
-  const half = Math.floor(atFlow.length / 2);
-  const first = atFlow.slice(0, half);
-  const last = atFlow.slice(half);
+  const midpoint = (atFlow[0]!.record.t + atFlow[atFlow.length - 1]!.record.t) / 2;
+  const first = atFlow.filter((r) => r.record.t <= midpoint);
+  const last = atFlow.filter((r) => r.record.t > midpoint);
+  if (first.length < 10 || last.length < 10) return null;
   const med = (part: PreparedRow[], f: 'pwm' | 'rpm' | 'motorPressure'): number | null =>
     median(part.map((r) => r.record[f]).filter((v): v is number => v !== null));
   const pwmFirst = med(first, 'pwm'); const pwmLast = med(last, 'pwm');

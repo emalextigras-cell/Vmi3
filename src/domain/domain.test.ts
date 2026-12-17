@@ -242,6 +242,25 @@ describe('relevés', () => {
     expect(new Date(rebuilt1.t).getDate()).toBe(12);
     expect(new Date(rebuilt2.t).getDate()).toBe(14);
   });
+  it('décalage durable différent dans un épisode : minorité non décalée d’un jour', () => {
+    const now = new Date(2026, 11, 20, 12).getTime();
+    const refs = [
+      record({ t: new Date(2026, 11, 12, 18).getTime(), rawDate: '12/12/2026 18:00:00', durationDays: 218 }),
+      record({ t: new Date(2026, 11, 13, 18).getTime(), rawDate: '13/12/2026 18:00:00', durationDays: 219 }),
+    ];
+    const majority = Array.from({ length: 6 }, (_, i) => record({
+      t: new Date(2018, 5, 10 + i, 12).getTime(),
+      rawDate: `${10 + i}/06/2018 12:00:00`, durationDays: 216 + i,
+    }));
+    const minority = Array.from({ length: 4 }, (_, i) => record({
+      t: new Date(2018, 5, 16 + i, 12).getTime(),
+      rawDate: `${16 + i}/06/2018 12:00:00`, durationDays: 221 + i,
+    }));
+    const result = reconstructClock([...majority, ...minority, ...refs], now);
+    expect(new Date(result.find((r) => r.rawDate.startsWith('15/06'))!.t).getDate()).toBe(15);
+    expect(new Date(result.find((r) => r.rawDate.startsWith('16/06'))!.t).getDate()).toBe(15);
+    expect(new Date(result.find((r) => r.rawDate.startsWith('19/06'))!.t).getDate()).toBe(18);
+  });
   it('doublons contradictoires exclus, identiques fusionnés', () => {
     const a = record({});
     const b = record({ salonTemp: null });
@@ -342,12 +361,12 @@ describe('import et rapports', () => {
 });
 
 describe('audit 2026-12-13 : zones aveugles', () => {
-  it('aller-retour sauvegarde v4 et sauvegarde corrompue rejetée', () => {
+  it('aller-retour sauvegarde v5 et sauvegarde corrompue rejetée', () => {
     const backup = makeBackup([record({})], ['13/12/2026 08:00:00;1'], 'Date;Event;');
     const restored = parseBackup(JSON.stringify(backup));
     expect(restored.importedRecords).toHaveLength(1);
     expect(restored.historyLines).toHaveLength(1);
-    expect(restored.origin).toContain('v4');
+    expect(restored.origin).toContain('v5');
     expect(() => parseBackup('{"schema":"autre"}')).toThrow(/non reconnue/);
     expect(() => parseBackup('pas du json')).toThrow();
   });

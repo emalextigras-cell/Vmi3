@@ -12,14 +12,15 @@ export const MOTOR_STABLE_DRIFT_PCT = 2;
 export function motorPlainConclusion(motor: MotorTrend): string {
   const drifts = [motor.pwmDriftPct, motor.rpmDriftPct, motor.pressureDriftPct]
     .filter((d): d is number => d !== null);
-  if (drifts.length === 0) {
-    return 'Pas assez de mesures moteur pour conclure sur la période.';
+  if (drifts.length < 2) {
+    return 'Pas assez d’indicateurs moteur comparables pour conclure sur la période.';
   }
   const worst = Math.max(...drifts.map((d) => Math.abs(d)));
   if (worst <= MOTOR_STABLE_DRIFT_PCT) {
-    return 'Moteur stable : il ne force pas plus qu’au début de la période '
-      + 'pour pousser le même débit, pas d’encrassement mesurable du filtre '
-      + 'ni des gaines.';
+    return 'Aucune dérive significative détectée sur les indicateurs moteur '
+      + 'disponibles pendant la période : il ne force pas plus qu’au début '
+      + 'pour pousser le même débit. Cela ne prouve pas à lui seul '
+      + 'l’absence d’encrassement du filtre ou des gaines.';
   }
   const effortUp = (motor.pwmDriftPct ?? 0) > MOTOR_STABLE_DRIFT_PCT
     || (motor.rpmDriftPct ?? 0) > MOTOR_STABLE_DRIFT_PCT;

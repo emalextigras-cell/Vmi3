@@ -106,6 +106,14 @@ const fmtRh = (v: number): string =>
   fmtFr(v, Number.isInteger(v) ? 0 : 2).replace(/0$/, '');
 const signed = (v: number, digits = 2): string =>
   `${v >= 0 ? '+' : ''}${fmtFr(v, digits)}`;
+/** Écart juste sous son seuil : à 2 décimales les deux s'affichaient
+ * égaux (« +1,00 sous le seuil de +1,00 », vu le 16/12). Dans ce
+ * cas seulement, afficher 3 décimales pour les deux valeurs ; le
+ * diagnostic, lui, ne change pas. */
+const signedPair = (value: number, threshold: number): [string, string] => {
+  const digits = signed(value) === signed(threshold) && value !== threshold ? 3 : 2;
+  return [signed(value, digits), signed(threshold, digits)];
+};
 
 /** Seuils ΔHA proportionnels à |ΔT| (valeur absolue : protège aussi
  * contre les apports de chaleur d'un air entrant chaud en été). */
@@ -188,9 +196,10 @@ function entryBlockers(c: Mode2Conditions, config: Mode2Config): { category: str
   if (c.deltaHa === null || entry === null) {
     add('inconnu', 'écart d’humidité absolue inconnu');
   } else if (c.deltaHa < entry) {
+    const [deltaTxt, entryTxt] = signedPair(c.deltaHa, entry);
     add('ecart-faible',
-      `écart ΔHA ${signed(c.deltaHa)} g/m³, sous le seuil d’entrée de `
-      + `${signed(entry)} g/m³ : monter le débit sécherait peu ou humidifierait`);
+      `écart ΔHA ${deltaTxt} g/m³, sous le seuil d’entrée de `
+      + `${entryTxt} g/m³ : monter le débit sécherait peu ou humidifierait`);
   }
   return blockers;
 }
@@ -262,13 +271,25 @@ export function evaluateMode2(
         reasons: exits, nextState: { phase: 'pause', since: c.t },
       };
     }
+    // Inconnu ne vaut jamais favorable (audit ChatGPT 17/12) : sans
+    // mesures essentielles, on ne prolonge pas une fenêtre mode 2.
+    if (c.salonTempC === null || c.salonRhPct === null
+      || c.incomingTempC === null || c.deltaHa === null || exit === null) {
+      return {
+        ...base, phase: 'pause', action: 'sortir', mode: 1, category: 'sortie',
+        reasons: ['données essentielles inconnues : retour mode 1 par prudence, '
+          + 'nouvelle vérification complète quand les mesures reviennent'],
+        nextState: { phase: 'pause', since: c.t },
+      };
+    }
     if (c.deltaHa !== null && exit !== null && c.deltaHa < exit) {
       if (elapsed >= MODE2_MIN_MS) {
+        const [deltaTxt, exitTxt] = signedPair(c.deltaHa, exit);
         return {
           ...base, phase: 'pause', action: 'sortir', mode: 1, category: 'sortie',
           reasons: [
-            `écart ΔHA ${signed(c.deltaHa)} g/m³ retombé sous le seuil de `
-            + `sortie de ${signed(exit)} g/m³ : monter ne sèche plus assez `
+            `écart ΔHA ${deltaTxt} g/m³ retombé sous le seuil de `
+            + `sortie de ${exitTxt} g/m³ : monter ne sèche plus assez `
             + 'pour la chaleur perdue, retour mode 1 puis pause de 1 h'],
           nextState: { phase: 'pause', since: c.t },
         };
@@ -290,7 +311,7 @@ export function evaluateMode2(
       reasons: [
         `${nightLabel(c)}`
         + `fenêtre mode ${advisedMode()} en cours, conditions toujours `
-        + `favorables (ΔHA ${c.deltaHa === null ? 'inconnu' : `${signed(c.deltaHa)} g/m³`})`],
+        + `favorables (ΔHA ${signed(c.deltaHa)} g/m³)`],
       nextState: state,
     };
   }

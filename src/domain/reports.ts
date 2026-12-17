@@ -114,12 +114,19 @@ export interface BackupContents {
   excluded: string[];
 }
 
+export interface BackupHistoryRow {
+  line: string;
+  partial: boolean;
+  abandoned?: boolean;
+}
+
 export interface BackupV4 {
   schema: 'vmi3-backup';
-  version: 4;
+  version: 5;
   exportedAt: string;
   importedRecords: VmiRecord[];
   historyLines: string[];
+  historyRows: BackupHistoryRow[];
   historyHeader: string | null;
   sourceArchives: BackupSourceArchive[];
   contents: BackupContents;
@@ -135,11 +142,21 @@ export interface BackupV4 {
  * double import/restauration.
  */
 export function makeBackup(
-  importedRecords: VmiRecord[], historyLines: string[], historyHeader: string | null,
+  importedRecords: VmiRecord[],
+  historyInput: (string | BackupHistoryRow)[],
+  historyHeader: string | null,
   sourceArchives?: BackupSourceArchive[],
 ): BackupV4 {
   const records = dedupeRecords(importedRecords).records;
-  const lines = [...new Set(historyLines)];
+  const byLine = new Map<string, BackupHistoryRow>();
+  for (const item of historyInput) {
+    const row = typeof item === 'string'
+      ? { line: item, partial: true } : item;
+    const existing = byLine.get(row.line);
+    if (!existing || (existing.partial && !row.partial)) byLine.set(row.line, row);
+  }
+  const historyRows = [...byLine.values()];
+  const lines = historyRows.map((r) => r.line);
   const excluded: string[] = [];
   let archives: BackupSourceArchive[] = [];
   if (sourceArchives === undefined) {
@@ -157,8 +174,8 @@ export function makeBackup(
     }
   }
   return {
-    schema: 'vmi3-backup', version: 4, exportedAt: new Date().toISOString(),
-    importedRecords: records, historyLines: lines, historyHeader,
+    schema: 'vmi3-backup', version: 5, exportedAt: new Date().toISOString(),
+    importedRecords: records, historyLines: lines, historyRows, historyHeader,
     sourceArchives: archives,
     contents: {
       importedRecords: records.length, historyLines: lines.length,
@@ -170,6 +187,7 @@ export function makeBackup(
 export interface RestoredBackup {
   importedRecords: VmiRecord[];
   historyLines: string[];
+  historyRows: BackupHistoryRow[];
   historyHeader: string | null;
   /** Archives sources incluses dans la sauvegarde (validées, bornées). */
   sourceArchives: BackupSourceArchive[];
@@ -208,7 +226,7 @@ function validSourceArchives(value: unknown): BackupSourceArchive[] {
  * (champ historique de relevés normalisés) pour migrer les données. */
 export function parseBackup(json: string): RestoredBackup {
   const data = JSON.parse(json) as Record<string, unknown>;
-  if (data.schema === 'vmi3-backup' && data.version === 4) {
+  if (data.schema === 'vmi3-backup' && (data.version === 4 || data.version === 5)) {
     const sourceArchives = validSourceArchives(data.sourceArchives);
     const contents = data.contents as Record<string, unknown> | undefined;
     const declaredExcluded = Array.isArray(contents?.excluded)
@@ -220,12 +238,34 @@ export function parseBackup(json: string): RestoredBackup {
         ? data.importedRecords.filter(isValidRecord) : []).records,
       historyLines: [...new Set(Array.isArray(data.historyLines)
         ? data.historyLines.filter((l): l is string => typeof l === 'string') : [])],
+      historyRows: (() => {
+        const rows = new Map<string, BackupHistoryRow>();
+        if (Array.isArray(data.historyRows)) {
+          for (const item of data.historyRows as Record<string, unknown>[]) {
+            if (!item || typeof item.line !== 'string') continue;
+            rows.set(item.line, {
+              line: item.line, partial: item.partial === true,
+              ...(item.partial === true && item.abandoned === true
+                ? { abandoned: true } : {}),
+            });
+          }
+        }
+        // Sauvegarde v4 : statut inconnu, jamais certifié par défaut.
+        if (Array.isArray(data.historyLines)) {
+          for (const line of data.historyLines) {
+            if (typeof line === 'string' && !rows.has(line)) {
+              rows.set(line, { line, partial: true });
+            }
+          }
+        }
+        return [...rows.values()];
+      })(),
       historyHeader: typeof data.historyHeader === 'string' ? data.historyHeader : null,
       sourceArchives,
       // Ancienne sauvegarde v4 sans manifeste ni archives : le dire.
       excluded: declaredExcluded.length > 0 || sourceArchives.length > 0
         ? declaredExcluded : [ARCHIVES_NOT_INCLUDED],
-      origin: 'sauvegarde Vmi3 v4',
+      origin: `sauvegarde Vmi3 v${data.version}`,
     };
   }
   // Vmi2 : { version: 1|2|3, history|hist: relevés, ... }. Le format
@@ -309,7 +349,7 @@ export function parseBackup(json: string): RestoredBackup {
         + 'non migrées (pas d’équivalent Vmi3) ; elles restent dans le fichier d’origine.');
     }
     return {
-      importedRecords: deduped, historyLines: [], historyHeader: null,
+      importedRecords: deduped, historyLines: [], historyRows: [], historyHeader: null,
       sourceArchives, excluded,
       origin: `sauvegarde Vmi2 v${String(data.version ?? '?')} (${deduped.length} relevés)`,
     };

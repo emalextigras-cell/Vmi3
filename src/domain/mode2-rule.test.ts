@@ -66,6 +66,17 @@ describe('règle mode 2 validée 15/12/2026', () => {
     expect(d.reasons.join(' ')).toContain('seuil d’entrée');
   });
 
+  it('écart juste sous le seuil : 3 décimales, pas « +1,00 sous +1,00 »', () => {
+    // Cas vu le 16/12 dans le programme : ΔHA 0,996 pour un seuil
+    // de 1,00 s'affichait « +1,00, sous le seuil de +1,00 ».
+    const d = evaluateMode2(mode1, cond({
+      salonTempC: 20, salonRhPct: 55, incomingTempC: 10,
+      incomingRhPct: 70, deltaHa: 0.996,
+    }), config);
+    expect(d.action).toBe('rester-mode1');
+    expect(d.reasons.join(' ')).toContain('+0,996 g/m³, sous le seuil d’entrée de +1,000');
+  });
+
   it('borne HR 50 % : 49,5 prévu bloque et s’affiche 49,5, 50,0 entre', () => {
     // Médiane de profil horaire en ,5 : l’arrondi à l’entier affichait
     // « salon à 50 % HR, entrée à partir de 50 % » (15/12, 19 h-22 h).
@@ -103,6 +114,12 @@ describe('règle mode 2 validée 15/12/2026', () => {
       .toBe('sortir');
   });
 
+  it('données inconnues en fenêtre : sortie, jamais favorable', () => {
+    const inside: Mode2State = { phase: 'mode2', since: at(19) };
+    const d = evaluateMode2(inside, cond({ deltaHa: null }), config);
+    expect(d.action).toBe('sortir');
+    expect(d.reasons.join(' ')).toContain('inconnues');
+  });
   it('durée min 1 h anti-oscillation ΔHA seulement, confort immédiat', () => {
     const justStarted: Mode2State = { phase: 'mode2', since: at(20) };
     const weak = cond({ t: at(20, 30), deltaHa: 0.2 });

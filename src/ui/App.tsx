@@ -81,6 +81,7 @@ export function App(): React.JSX.Element {
   const [forecast, setForecast] = useState<Forecast | null>(null);
   const [forecastTried, setForecastTried] = useState(false);
   const [dataLoaded, setDataLoaded] = useState(false);
+  const [importedLoadOk, setImportedLoadOk] = useState(true);
   const [appInfo, setAppInfo] = useState<{ versionCode: number; versionName: string } | null>(null);
   const [update, setUpdate] = useState<UpdateCheckResult | null>(null);
   const [updateBusy, setUpdateBusy] = useState<string | null>(null);
@@ -95,7 +96,14 @@ export function App(): React.JSX.Element {
     void fetchForecast().then((result) => { setForecast(result); setForecastTried(true); });
   }, []);
   useEffect(() => {
-    void loadImportedRecords().then((records) => { setImported(records); setDataLoaded(true); });
+    void loadImportedRecords().then((loaded) => {
+      setImported(loaded.records); setImportedLoadOk(loaded.ok); setDataLoaded(true);
+      if (!loaded.ok) {
+        setDataMessage('Lecture des relevés importés impossible ou entrées invalides : '
+          + 'import et restauration bloqués pour ne pas écraser les données existantes. '
+          + 'Redémarre l’application ; si le message persiste, exporte une sauvegarde avant tout effacement.');
+      }
+    });
     void listArchives().then(setArchives);
   }, []);
 
@@ -168,9 +176,24 @@ export function App(): React.JSX.Element {
   const busy = BUSY[snap.status];
   const history = snap.history;
   const storedRows = history.store.rows;
+  // Isolation transfert/analyses (audit Claude 17/12) : le snapshot BLE
+  // copie les lignes à chaque émission. Sans stabilisation, React
+  // recalculait toute la chaîne d'analyse pendant le flood. On garde
+  // donc la dernière référence utile hors transfert, et on ne la
+  // remplace que si le contenu change réellement.
+  const analysisRowsRef = useRef(storedRows);
+  const analysisSignatureRef = useRef('');
+  const signature = `${storedRows.length}|${storedRows[0]?.key ?? ''}|`
+    + `${storedRows.at(-1)?.key ?? ''}|${storedRows.filter((r) => r.partial).length}|`
+    + `${storedRows.filter((r) => r.abandoned).length}`;
+  if (history.status !== 'downloading' && signature !== analysisSignatureRef.current) {
+    analysisRowsRef.current = storedRows;
+    analysisSignatureRef.current = signature;
+  }
+  const analysisRows = analysisRowsRef.current;
 
   const allRecords = useMemo(() => {
-    const ble = storedRows
+    const ble = analysisRows
       .map((row) => recordFromLine(row.line, 'ble'))
       .filter((r): r is VmiRecord => r !== null);
     const merged = mergeRecords(reconstructClock([...ble, ...imported]));
@@ -179,7 +202,7 @@ export function App(): React.JSX.Element {
       eligible: merged.records.filter((r) => isEligible(r)),
       falseClock: falseClockExcluded(merged.records),
     };
-  }, [storedRows, imported]);
+  }, [analysisRows, imported]);
 
   // Plancher d'analyse réversible : relevés mal datés avant la date
   // choisie exclus des analyses (jamais du stockage ni des archives).
@@ -220,6 +243,11 @@ export function App(): React.JSX.Element {
   }) : undefined), [allRecords, archives, tab]);
 
   const onImport = useCallback(async (file: File): Promise<void> => {
+    if (!importedLoadOk) {
+      setDataMessage('Import bloqué : la lecture initiale des relevés importés a échoué, '
+        + 'continuer risquerait d’écraser les données existantes.');
+      return;
+    }
     setImporting(true);
     setDataMessage(null);
     try {
@@ -249,9 +277,14 @@ export function App(): React.JSX.Element {
     } finally {
       setImporting(false);
     }
-  }, [imported]);
+  }, [imported, importedLoadOk]);
 
   const onRestore = useCallback(async (file: File): Promise<void> => {
+    if (!importedLoadOk) {
+      setDataMessage('Restauration bloquée : la lecture initiale des relevés importés a échoué, '
+        + 'continuer risquerait d’écraser les données existantes.');
+      return;
+    }
     try {
       const restored = parseBackup(await file.text());
       let archivesRestored = 0;
@@ -268,8 +301,8 @@ export function App(): React.JSX.Element {
           return;
         }
       }
-      const historyRestore = restored.historyLines.length
-        ? await session.restoreHistoryLines(restored.historyLines, restored.historyHeader)
+      const historyRestore = restored.historyRows.length
+        ? await session.restoreHistoryLines(restored.historyRows, restored.historyHeader)
         : { added: 0, saved: true };
       setDataMessage(`Restauration ${restored.origin} : `
         + `${restored.importedRecords.length} relevé(s) importé(s), ${historyRestore.added} ligne(s) d’historique ajoutée(s), ${archivesRestored} archive(s) source restaurée(s).`
@@ -280,7 +313,7 @@ export function App(): React.JSX.Element {
     } catch (error) {
       setDataMessage(error instanceof Error ? error.message : String(error));
     }
-  }, [imported, session]);
+  }, [imported, importedLoadOk, session]);
 
   const copyDiagnostic = async (): Promise<void> => {
     try {
@@ -296,15 +329,17 @@ export function App(): React.JSX.Element {
   const { room, probes } = snap.data;
   // Conditions/réglages partagés Accueil + Direct déconnecté : live si
   // connecté, sinon plus récent entre dernière session et historique.
-  const conditions = latestConditions(prepareRows(allRecords.eligible).rows, {
+  const preparedEligible = useMemo(
+    () => prepareRows(allRecords.eligible).rows, [allRecords]);
+  const conditions = useMemo(() => latestConditions(preparedEligible, {
     connected, at: snap.data.updatedAt,
     roomTemp: room?.temperature ?? null, roomRh: room?.humidity ?? null,
     incomingTemp: probes?.second.reading?.temperature ?? null,
     incomingRh: probes?.second.reading?.humidity ?? null,
-  });
-  const settings = latestSettings(allRecords.eligible, {
+  }), [preparedEligible, connected, snap.data.updatedAt, room, probes]);
+  const settings = useMemo(() => latestSettings(allRecords.eligible, {
     connected, at: snap.data.stateAt, state: snap.data.state,
-  });
+  }), [allRecords, connected, snap.data.stateAt, snap.data.state]);
   const livePsychro = psychroPair(
     room?.temperature ?? null, room?.humidity ?? null,
     probes?.second.reading?.temperature ?? null, probes?.second.reading?.humidity ?? null);

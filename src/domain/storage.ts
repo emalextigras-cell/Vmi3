@@ -384,14 +384,27 @@ export async function clearBleHistory(): Promise<{ ok: boolean; storageError: st
 
 // --- Relevés importés et archives sources ---
 
-export async function loadImportedRecords(): Promise<VmiRecord[]> {
+export interface ImportedRecordsLoad {
+  records: VmiRecord[];
+  /** false = lecture impossible ou entrées invalides : ne pas écraser. */
+  ok: boolean;
+  invalidCount: number;
+}
+
+export async function loadImportedRecords(): Promise<ImportedRecordsLoad> {
   try {
     const value = await transact(['kv'], 'readonly', (tx) => (
       requestToPromise(tx.objectStore('kv').get(IMPORTED_KEY))));
-    // Déduplication à la relecture : nettoie aussi les doublons exacts
-    // déjà stockés par un double import/restauration antérieur.
-    return Array.isArray(value) ? dedupeRecords(value.filter(isValidRecord)).records : [];
-  } catch { return []; }
+    if (value === undefined) return { records: [], ok: true, invalidCount: 0 };
+    if (!Array.isArray(value)) return { records: [], ok: false, invalidCount: 1 };
+    const valid = value.filter(isValidRecord);
+    const invalidCount = value.length - valid.length;
+    return {
+      records: dedupeRecords(valid).records,
+      ok: invalidCount === 0,
+      invalidCount,
+    };
+  } catch { return { records: [], ok: false, invalidCount: 0 }; }
 }
 
 export async function saveImportedRecords(records: VmiRecord[]): Promise<boolean> {

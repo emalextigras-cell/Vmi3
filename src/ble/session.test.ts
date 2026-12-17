@@ -890,10 +890,11 @@ describe('mise à l’heure et historique', () => {
     });
     await session.connect();
     await sleep(20);
-    // Historique local préexistant certifié (restauration = partial
-    // false) : la borne s'arme. Le segment borné avec partielles est
-    // couvert dans history-transfer.test.
-    await session.restoreHistoryLines(known, 'Date;Event;Vol');
+    // Historique local préexistant explicitement certifié : la borne
+    // s'arme. Le segment borné avec partielles est couvert dans
+    // history-transfer.test.
+    await session.restoreHistoryLines(
+      known.map((line) => ({ line, partial: false })), 'Date;Event;Vol');
     await session.downloadHistory();
     const snap = session.snapshot();
     expect(snap.history.status).toBe('done');

@@ -405,6 +405,8 @@ export interface ProgrammeWindow {
   renewalPerHour: number | null;
   /** Température salon prévue (profil 7 j), moyenne de la fenêtre. */
   salonTempC: number | null;
+  /** HR salon prévue (profil 7 j), moyenne de la fenêtre. */
+  salonRhPct: number | null;
   /** Conditions explicites de démarrage (fenêtres de montée). */
   startConditions: string | null;
 }
@@ -666,6 +668,8 @@ export function dailyProgramme(
     details: string[];
     category: string;
     limit: boolean;
+    /** Salon prévu prudent loin sous le seuil (première heure). */
+    salonFarCold: boolean;
   }
   const segments: Segment[] = [];
   // Règle mode 2 rejouée heure par heure avec son état explicite,
@@ -687,10 +691,14 @@ export function dailyProgramme(
     const details = [...decision.reasons, ...decision.warnings];
     if (decisionTempC !== null && hour.salonTempC !== null
       && hour.salonTempC - decisionTempC > 0.05) {
-      details.push(`décision prudente sur ${fmtFr(decisionTempC, 1)} °C `
+      // En tête : le « salon à X °C » des raisons est cette valeur
+      // prudente prévue (première heure du créneau), pas une mesure
+      // ni la moyenne du créneau affichée ensuite (16/12).
+      details.unshift(`première heure du créneau : décision prudente `
+        + `sur un salon prévu à ${fmtFr(decisionTempC, 1)} °C `
         + `(quantile bas 25 % des 7 derniers jours, lissage pour `
         + `l’affichage seulement), salon prévu médiane `
-        + `${fmtFr(hour.salonTempC, 1)} °C`);
+        + `${fmtFr(hour.salonTempC, 1)} °C à cette heure`);
     }
     const reason = details.join(' ; ');
     // Cas limite : dans le bruit des capteurs ou de la prévision.
@@ -707,7 +715,19 @@ export function dailyProgramme(
     // découpée 22 h-0 h « nuit », 0 h-2 h « limite », 2 h-6 h
     // « nuit »). En été/intersaison douce, la nuit n'est pas une
     // catégorie bloquante : les garde-fous habituels tranchent.
-    const limit = decision.category === 'nuit' ? false
+    // Un bloqueur loin de son seuil annule le « limite » : salon
+    // prévu prudent sous le seuil de sortie, HR sous 48 %, écart
+    // sous 80 % du seuil ou extérieur sous le seuil de sortie.
+    // Sinon « limite, dans le bruit » masquait un vrai « attendre
+    // la chauffe » (16/12 : salon prudent 18,2 °C, HR 49 %).
+    const farBlocker = decision.mode === 1 && (
+      (decisionTempC !== null
+        && decisionTempC < thresholds.minSalonTempC)
+      || (hour.salonRhPct !== null && hour.salonRhPct < 48)
+      || (ratio !== null && ratio < 0.8)
+      || (hour.outdoorTempC !== null
+        && hour.outdoorTempC < thresholds.minOutdoorTempC));
+    const limit = decision.category === 'nuit' || farBlocker ? false
       : decision.mode >= 2
       ? ratio !== null && ratio < PLANNING_FIRM_FACTOR
       : (hour.salonRhPct !== null && hour.salonRhPct >= 48
@@ -719,16 +739,18 @@ export function dailyProgramme(
         || (hour.outdoorTempC !== null
           && hour.outdoorTempC >= thresholds.minOutdoorTempC
           && hour.outdoorTempC < thresholds.minOutdoorTempC + 1);
+    const salonFarCold = decision.mode === 1 && decisionTempC !== null
+      && decisionTempC < thresholds.minSalonTempC;
     const last = segments[segments.length - 1];
     const lastHour = last?.hours[last.hours.length - 1];
     if (last && last.mode === decision.mode && last.category === decision.category
-      && last.limit === limit
+      && last.limit === limit && last.salonFarCold === salonFarCold
       && lastHour && lastHour.t + 3_600_000 === hour.t) {
       last.hours.push(hour);
     } else {
       segments.push({
         mode: decision.mode, hours: [hour], firstReason: reason, details,
-        category: decision.category, limit,
+        category: decision.category, limit, salonFarCold,
       });
     }
   }
@@ -760,13 +782,16 @@ export function dailyProgramme(
           : `Écart prévu franc : fenêtre mode ${segment.mode} possible, à confirmer au démarrage.`
         : segment.category === 'nuit'
           ? HEADLINES.nuit!
-          : segment.limit
+          : segment.salonFarCold
+            ? HEADLINES['salon-froid']!
+            : segment.limit
             ? 'Limite, dans le bruit : rester en mode 1.'
             : (HEADLINES[segment.category] ?? 'Rester en mode 1.'),
       details: segment.details,
       limit: segment.limit,
       reason: segment.firstReason,
       salonTempC: meanOf(segment.hours.map((h) => h.salonTempC)),
+      salonRhPct: meanOf(segment.hours.map((h) => h.salonRhPct)),
       startConditions: segment.mode === 1 ? null
         : `Démarrer seulement si le verdict de démarrage, calculé par `
           + `l’application sur mesures fraîches, dit « conditions remplies » : `
