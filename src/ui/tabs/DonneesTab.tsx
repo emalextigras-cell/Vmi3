@@ -243,7 +243,7 @@ export function DonneesTab({
           await download(
             `vmi3-sauvegarde-${new Date().toISOString().slice(0, 10)}.json`,
             JSON.stringify(makeBackup(
-              imported, storedRows.map((r) => r.line), history.store.header,
+              imported, storedRows, history.store.header,
               full), null, 2),
             'application/json;charset=utf-8');
         })()}>
@@ -257,7 +257,7 @@ export function DonneesTab({
         La VMI ne garde que ~800 relevés : sauvegarde régulièrement.
         Contient relevés importés, historique BLE et fichiers originaux
         importés (plafond 25 Mio d'originaux, sinon le fichier de
-        sauvegarde le signale). Restauration compatible Vmi3 v4 et Vmi2 v1-v3.
+        sauvegarde le signale). Restauration compatible Vmi3 v4/v5 et Vmi2 v1-v3.
       </p>
       {dataMessage && <p aria-live="polite">{dataMessage}</p>}
 

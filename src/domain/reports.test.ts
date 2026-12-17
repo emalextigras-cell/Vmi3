@@ -86,6 +86,23 @@ describe('sauvegarde manuelle : archives sources et manifeste', () => {
     expect(restored.excluded.join(' ')).toContain('non incluses');
   });
 
+  it('statut partiel/abandonné préservé, ancien format jamais certifié', () => {
+    const backup = makeBackup([], [
+      { line: 'partielle', partial: true, abandoned: true },
+      { line: 'certifiee', partial: false },
+    ], null, []);
+    expect(backup.version).toBe(5);
+    expect(parseBackup(JSON.stringify(backup)).historyRows).toEqual([
+      { line: 'partielle', partial: true, abandoned: true },
+      { line: 'certifiee', partial: false },
+    ]);
+    const legacy = parseBackup(JSON.stringify({
+      schema: 'vmi3-backup', version: 4, importedRecords: [],
+      historyLines: ['ancienne'], historyHeader: null,
+    }));
+    expect(legacy.historyRows).toEqual([{ line: 'ancienne', partial: true }]);
+  });
+
   it('archives fournies sous le plafond : incluses et restaurées', () => {
     const backup = makeBackup([record({})], [], null, [archive()]);
     expect(backup.sourceArchives).toHaveLength(1);

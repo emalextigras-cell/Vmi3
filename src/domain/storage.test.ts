@@ -316,12 +316,12 @@ describe('base64 (archives sources)', () => {
 describe('relevés importés (IndexedDB simulé)', () => {
   it('aller-retour save/load, base vide au départ', async () => {
     installFakeIndexedDb();
-    expect(await loadImportedRecords()).toEqual([]);
+    expect(await loadImportedRecords()).toMatchObject({ records: [], ok: true });
     const records = [record(1_000), record(2_000, { salonTemp: null })];
     expect(await saveImportedRecords(records)).toBe(true);
-    expect(await loadImportedRecords()).toEqual(records);
+    expect(await loadImportedRecords()).toMatchObject({ records, ok: true });
     expect(await saveImportedRecords([])).toBe(true);
-    expect(await loadImportedRecords()).toEqual([]);
+    expect(await loadImportedRecords()).toMatchObject({ records: [], ok: true });
   });
 
   it('validation à la restauration : les entrées corrompues sont écartées', async () => {
@@ -342,16 +342,16 @@ describe('relevés importés (IndexedDB simulé)', () => {
       { t: 4_000, rawDate: '13/12/2026' }, // source manquante
       valid2,
     ]);
-    expect(await loadImportedRecords()).toEqual([valid, valid2]);
+    expect(await loadImportedRecords()).toMatchObject({ records: [valid, valid2], ok: false });
   });
 
   it('valeur stockée non-tableau : liste vide, pas de crash', async () => {
     const fake = installFakeIndexedDb();
     await saveImportedRecords([]);
     fake.db.stores.get('kv')?.set('imported-records-v1', { corrompu: true });
-    expect(await loadImportedRecords()).toEqual([]);
+    expect(await loadImportedRecords()).toMatchObject({ records: [], ok: false });
     fake.db.stores.get('kv')?.set('imported-records-v1', 'texte');
-    expect(await loadImportedRecords()).toEqual([]);
+    expect(await loadImportedRecords()).toMatchObject({ records: [], ok: false });
   });
 });
 
@@ -390,7 +390,7 @@ describe('archives sources (IndexedDB simulé)', () => {
 describe('replis en cas d’échec IndexedDB', () => {
   it('ouverture refusée : valeurs vides et booléens false, jamais d’exception', async () => {
     installFakeIndexedDb({ failOpen: true });
-    expect(await loadImportedRecords()).toEqual([]);
+    expect(await loadImportedRecords()).toMatchObject({ records: [], ok: false });
     expect(await saveImportedRecords([record(1_000)])).toBe(false);
     expect(await saveArchive(archive('aaa', 1_000))).toBe(false);
     expect(await listArchives()).toEqual([]);
@@ -399,7 +399,7 @@ describe('replis en cas d’échec IndexedDB', () => {
 
   it('requêtes refusées : mêmes replis', async () => {
     installFakeIndexedDb({ failRequests: true });
-    expect(await loadImportedRecords()).toEqual([]);
+    expect(await loadImportedRecords()).toMatchObject({ records: [], ok: false });
     expect(await saveImportedRecords([record(1_000)])).toBe(false);
     expect(await saveArchive(archive('aaa', 1_000))).toBe(false);
     expect(await listArchives()).toEqual([]);
@@ -408,7 +408,7 @@ describe('replis en cas d’échec IndexedDB', () => {
 
   it('IndexedDB absent (Node, navigateur sans support) : mêmes replis', async () => {
     vi.stubGlobal('indexedDB', undefined);
-    expect(await loadImportedRecords()).toEqual([]);
+    expect(await loadImportedRecords()).toMatchObject({ records: [], ok: false });
     expect(await saveImportedRecords([record(1_000)])).toBe(false);
     expect(await saveArchive(archive('aaa', 1_000))).toBe(false);
     expect(await listArchives()).toEqual([]);
@@ -620,7 +620,7 @@ describe('migration historique localStorage → IndexedDB', () => {
     const result = await loadBleHistory(legacy);
     expect(result.storageError).toBeNull();
     expect(result.store.rows).toHaveLength(1);
-    expect(await loadImportedRecords()).toEqual([record(1_000)]);
+    expect(await loadImportedRecords()).toMatchObject({ records: [record(1_000)], ok: true });
     expect((await listArchives()).map((a) => a.sha256)).toEqual(['aaa']);
   });
 });

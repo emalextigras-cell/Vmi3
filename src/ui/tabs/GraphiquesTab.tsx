@@ -52,7 +52,8 @@ export function GraphiquesTab({
           ]} />
           <TimeChart title="Températures" unit="°C" series={[
             { label: 'Salon', color: 'var(--series-1)', points: rows.map((r) => chartPoint(r, 'salonTemp')) },
-            { label: 'Entrant', color: 'var(--series-2)', points: rows.map((r) => chartPoint(r, 'incomingTemp')) },
+            { label: 'Sortie résistances (P0 documentée)', color: 'var(--series-3)', points: rows.map((r) => chartPoint(r, 'probeTemp')) },
+            { label: 'Entrée d’air (P1 documentée)', color: 'var(--series-2)', points: rows.map((r) => chartPoint(r, 'incomingTemp')) },
             { label: 'Extérieur', color: 'var(--series-4)', points: rows.map((r) => chartPoint(r, 'outdoorTemp')) },
           ]} />
           <TimeChart title="Débit rapporté" unit="m³/h" series={[

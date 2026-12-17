@@ -637,14 +637,23 @@ export class HistoryTransfer {
 
   /** Restaure des lignes d'historique depuis une sauvegarde (fusion dédupliquée). */
   async restoreLines(
-    lines: string[], header: string | null,
+    lines: (string | { line: string; partial: boolean; abandoned?: boolean })[],
+    header: string | null,
   ): Promise<HistoryRestoreResult> {
     await this.ready;
     await this.pendingPersist?.catch(() => undefined);
-    const rows = lines
-      .map((line) => parseHistoryRow(line))
-      .filter((r): r is NonNullable<typeof r> => r !== null)
-      .map((r) => ({ ...r, partial: false }));
+    const rows = lines.flatMap((item) => {
+      const parsed = parseHistoryRow(typeof item === 'string' ? item : item.line);
+      if (!parsed) return [];
+      // Chaîne seule = ancien format au statut inconnu : partielle,
+      // jamais certifiée par la restauration (audit Claude 17/12).
+      return [{
+        ...parsed,
+        partial: typeof item === 'string' ? true : item.partial,
+        ...(typeof item !== 'string' && item.partial && item.abandoned
+          ? { abandoned: true } : {}),
+      }];
+    });
     const headerToSave = header && !this.store.header ? header : null;
     if (headerToSave) this.store.header = headerToSave;
     const added = mergeHistoryRows(this.store, rows);

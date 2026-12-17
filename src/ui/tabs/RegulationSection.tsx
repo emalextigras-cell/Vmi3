@@ -180,7 +180,16 @@ export function RegulationSection({
                     <span className="muted small">
                       {window.details.join(' ; ')}.
                       {window.salonTempC !== null
-                        ? ` Salon prévu ~${fmt(window.salonTempC, 1)} °C (d’après tes 7 derniers jours à cette heure).` : ''}
+                        ? ` En moyenne sur le créneau : salon prévu ~${fmt(window.salonTempC, 1)} °C`
+                          + (window.salonRhPct !== null
+                            ? ` / ${fmt(window.salonRhPct, 1)} % HR` : '')
+                          + ' (profil de tes 7 derniers jours)'
+                          + (window.outdoorTempC !== null
+                            ? `, air entrant prévu ~${fmt(window.outdoorTempC, 1)} °C`
+                              + (window.outdoorRhPct !== null
+                                ? ` / ${fmt(window.outdoorRhPct, 0)} % HR` : '')
+                            : '')
+                          + '.' : ''}
                       {window.startConditions ? ` ${window.startConditions}` : ''}
                     </span>
                   </details>

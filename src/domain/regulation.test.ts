@@ -452,6 +452,38 @@ describe('profil horaire salon, nuit, verdict de démarrage', () => {
     expect(noon!.limit).toBe(true);
     expect(noon!.headline).toBe('Limite, dans le bruit : rester en mode 1.');
     expect(noon!.details.join(' ')).toContain('49');
+    // HR prévues exposées pour le détail (16/12 : absentes).
+    expect(noon!.salonRhPct).toBeCloseTo(49, 5);
+    expect(noon!.outdoorRhPct).toBeCloseTo(70, 5);
+  });
+
+  it('salon loin sous le seuil : « attendre la chauffe », pas « limite »', () => {
+    // Cas 16/12 17 h : salon prévu prudent 18,2 °C (loin des
+    // 19,5 °C) mais HR 49 % proche du seuil, étiqueté à tort
+    // « limite, dans le bruit ».
+    const records: VmiRecord[] = [];
+    for (let d = 1; d <= 7; d++) {
+      records.push(record({
+        t: new Date(2026, 11, 15 - d, 12).getTime(),
+        salonTemp: 18.2, salonHumidity: 49,
+      }));
+    }
+    const now = new Date(2026, 11, 15, 11, 30).getTime();
+    const fc: Forecast = {
+      fetchedAt: now,
+      hours: Array.from({ length: 30 }, (_, i) => ({
+        t: new Date(2026, 11, 15, 11).getTime() + i * H,
+        tempC: 10, rhPct: 70,
+      })),
+    };
+    const programme = dailyProgramme(
+      prepareRows(records).rows, fc, DEFAULT_THRESHOLDS, now);
+    const noon = programme.windows.find((w) =>
+      w.start <= new Date(2026, 11, 15, 12).getTime()
+      && w.end > new Date(2026, 11, 15, 12).getTime());
+    expect(noon!.mode).toBe(1);
+    expect(noon!.limit).toBe(false);
+    expect(noon!.headline).toBe('Attendre la chauffe : rester en mode 1.');
   });
 
   it('nuit fusionnée 22 h-6 h, jamais étiquetée « limite » (bug 15/12)', () => {
