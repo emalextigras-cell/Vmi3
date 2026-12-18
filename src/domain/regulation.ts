@@ -886,6 +886,24 @@ export interface StartVerdictInput {
   seasonCode?: number | null;
 }
 
+export interface StartVerdictInput {
+  connected: boolean;
+  /** Horodatage des mesures (ms), undefined si aucune. */
+  at: number | undefined;
+  salonTempC: number | null;
+  salonRhPct: number | null;
+  incomingTempC: number | null;
+  incomingRhPct: number | null;
+  /** État explicite de la règle (déduit de l'historique réel). */
+  state?: Mode2State;
+  /**
+   * Code Saison VMI le plus récent (0 été, 1 hiver, 2
+   * intersaison) ; absent/null = inconnu, nuit bloquée par
+   * prudence. Fourni par l'UI depuis l'historique.
+   */
+  seasonCode?: number | null;
+}
+
 /**
  * Correction de résolution de la température salon live : le
  * Bluetooth transmet des degrés entiers (19 °C) pendant que la
@@ -959,10 +977,11 @@ export function startVerdict(
     || incomingTempC === null || incomingRhPct === null) {
     return unavailable('Mesures salon ou air entrant incomplètes.');
   }
-  // Température salon live en degrés entiers : corrigée de
-  // +0,5 °C dans tous les calculs du verdict (voir constante).
-  const salonTempUsedC = Number.isInteger(salonTempC)
-    ? salonTempC + LIVE_SALON_TEMP_CORRECTION_C : salonTempC;
+  // Température salon live utilisée telle quelle : la sonde
+  // indépendante d'Alexis (20,1 °C) concordait avec l'application
+  // et la télécommande (20 °C) le 18/12/2026, donc pas de
+  // correction de résolution en dur.
+  const salonTempUsedC = salonTempC;
   const salonHa = absoluteHumidity(salonTempUsedC, salonRhPct);
   const incomingHa = absoluteHumidity(incomingTempC, incomingRhPct);
   const deltaHa = salonHa !== null && incomingHa !== null
@@ -975,10 +994,7 @@ export function startVerdict(
       deltaHa, seasonCode: input.seasonCode ?? null,
     },
     mode2Config(thresholds));
-  const salonLabel = salonTempUsedC !== salonTempC
-    ? `salon ${fmtFr(salonTempC, 0)} °C Bluetooth, calculé à `
-      + `${fmtFr(salonTempUsedC, 1)} °C (résolution 1 °C)`
-    : `salon ${fmtFr(salonTempC, 1)} °C`;
+  const salonLabel = `salon ${fmtFr(salonTempC, 1)} °C`;
   const values = `${salonLabel} / ${fmtFr(salonRhPct)} % HR, `
     + `air entrant ${fmtFr(incomingTempC, 1)} °C / ${fmtFr(incomingRhPct)} % HR, `
     + `ΔHA ${deltaHa === null ? 'inconnu'
