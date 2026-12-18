@@ -206,8 +206,8 @@ export function RegulationSection({
           stock d’humidité lent autour de 9 g/m³ : calculées et
           affichées en observation, elles ne changent pas le verdict
           frais. Fenêtre nocturne hors hiver : non validée.
-          Compteur de cycles dérivé des décisions persistées, jour
-          calendaire Europe/Paris, rétention un an glissant.
+          Compteur de cycles depuis le dernier démarrage, logs non
+          persistés pour l’instant.
         </p>
       </details>
       <details className="fold">
