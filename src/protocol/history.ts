@@ -164,9 +164,13 @@ export class HistoryAssembler {
     return true;
   }
 
-  /** Fin de transfert : émet la dernière ligne si elle est complète. */
+  /** Fin de transfert : émet la dernière ligne si elle est complète.
+   * Un reste daté incomplet est un incident de réception, jamais une
+   * fin propre silencieuse : il empêche la certification du segment. */
   finish(): void {
+    const before = this.buffer;
     this.flushCompleteBuffer();
+    if (before.trim() && !this.previousLineComplete()) this.stats.gaps++;
     this.buffer = '';
   }
 

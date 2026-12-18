@@ -144,6 +144,38 @@ async function transact<T>(
   }
 }
 
+
+// --- Stockage persistant navigateur/WebView ---
+
+export type PersistentStorageStatus =
+  | 'persistent' | 'granted' | 'denied' | 'unsupported' | 'error';
+
+export interface PersistentStorageManager {
+  persisted?: () => Promise<boolean>;
+  persist?: () => Promise<boolean>;
+}
+
+/**
+ * Demande au navigateur/WebView de ne pas évincer les données locales
+ * sous pression de stockage. Best effort seulement : un refus ou une
+ * API absente ne bloque rien et ne remplace jamais une sauvegarde
+ * exportée hors du téléphone.
+ */
+export async function requestPersistentStorage(
+  manager: PersistentStorageManager | null | undefined = (
+    typeof navigator !== 'undefined' ? navigator.storage : undefined),
+): Promise<PersistentStorageStatus> {
+  if (!manager || typeof manager.persist !== 'function') return 'unsupported';
+  try {
+    if (typeof manager.persisted === 'function' && await manager.persisted()) {
+      return 'persistent';
+    }
+    return await manager.persist() ? 'granted' : 'denied';
+  } catch {
+    return 'error';
+  }
+}
+
 function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }

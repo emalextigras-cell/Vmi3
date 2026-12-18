@@ -276,6 +276,56 @@ export function openMeteoUrl(): string {
   return `https://api.open-meteo.com/v1/forecast?${params.toString()}`;
 }
 
+/** Instant UTC d'une heure civile dans un fuseau IANA donné.
+ * Open-Meteo est demandé en Europe/Paris : ses heures sans fuseau
+ * doivent rester des heures de Saint-Saud même si le téléphone change
+ * de fuseau. Méthode par décalage Intl, itérée deux fois pour les
+ * transitions DST ; une heure répétée retient la première occurrence
+ * rencontrée par l'itération, une heure inexistante est décalée par
+ * le navigateur comme une heure civile invalide ordinaire. */
+export function zonedCivilTimeToUtc(
+  year: number, month: number, day: number,
+  hour: number, minute: number, timeZone: string,
+): number | null {
+  if (![year, month, day, hour, minute].every(Number.isInteger)) return null;
+  const wallUtc = Date.UTC(year, month - 1, day, hour, minute);
+  const check = new Date(wallUtc);
+  if (check.getUTCFullYear() !== year || check.getUTCMonth() !== month - 1
+    || check.getUTCDate() !== day || check.getUTCHours() !== hour
+    || check.getUTCMinutes() !== minute) return null;
+  const formatter = new Intl.DateTimeFormat('en-US', {
+    timeZone, hourCycle: 'h23', year: 'numeric', month: '2-digit',
+    day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit',
+  });
+  const offsetAt = (utc: number): number => {
+    const parts = Object.fromEntries(
+      formatter.formatToParts(new Date(utc))
+        .filter((part) => part.type !== 'literal')
+        .map((part) => [part.type, Number(part.value)]));
+    const asUtc = Date.UTC(
+      parts.year!, parts.month! - 1, parts.day!,
+      parts.hour! % 24, parts.minute!, parts.second!);
+    return asUtc - Math.floor(utc / 1000) * 1000;
+  };
+  try {
+    let utc = wallUtc - offsetAt(wallUtc);
+    utc = wallUtc - offsetAt(utc);
+    return Number.isFinite(utc) ? utc : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Âge lisible d'une prévision récupérée à l'ouverture. */
+export function forecastAgeLabel(fetchedAt: number, now = Date.now()): string {
+  const minutes = Math.max(0, Math.floor((now - fetchedAt) / 60_000));
+  if (minutes < 1) return 'à l’instant';
+  if (minutes < 60) return `il y a ${minutes} min`;
+  const hours = Math.floor(minutes / 60);
+  const rest = minutes % 60;
+  return rest ? `il y a ${hours} h ${String(rest).padStart(2, '0')}` : `il y a ${hours} h`;
+}
+
 /** Parse la réponse Open-Meteo ; null si forme inattendue (repli propre). */
 export function parseOpenMeteo(json: unknown, fetchedAt = Date.now()): Forecast | null {
   if (!json || typeof json !== 'object') return null;
@@ -292,10 +342,14 @@ export function parseOpenMeteo(json: unknown, fetchedAt = Date.now()): Forecast 
     const temp = temps[i];
     const rh = rhs[i];
     if (typeof time !== 'string' || typeof temp !== 'number' || typeof rh !== 'number') continue;
-    // Heure civile locale Europe/Paris sans fuseau dans la réponse :
-    // interprétée dans le fuseau du téléphone (celui d'Alexis).
-    const t = new Date(time).getTime();
-    if (!Number.isFinite(t)) continue;
+    // Heure civile Europe/Paris sans fuseau dans la réponse : lue
+    // dans ce fuseau, pas dans celui du téléphone s'il voyage.
+    const match = time.match(/^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})/);
+    if (!match) continue;
+    const t = zonedCivilTimeToUtc(
+      Number(match[1]), Number(match[2]), Number(match[3]),
+      Number(match[4]), Number(match[5]), 'Europe/Paris');
+    if (t === null) continue;
     hours.push({ t, tempC: temp, rhPct: rh });
   }
   return hours.length ? { hours, fetchedAt } : null;

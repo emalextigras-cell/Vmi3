@@ -2,14 +2,19 @@
  * Psychrométrie — approximation de Magnus, reprise telle quelle de Vmi2
  * après vérification numérique (écart ≤ 0,3 % vs Buck 1981 entre −20 et
  * +40 °C, négligeable devant l'incertitude des sondes).
- * Limite documentée : sous 0 °C, Magnus-sur-eau surestime la pression
- * saturante par rapport à la glace (+10 % à −10 °C) ; l'humidité absolue
- * hivernale reste petite, impact faible sur ΔHA.
+ * Sous 0 °C, coefficients Magnus sur glace (a=21,875, b=265,5) :
+ * Magnus-sur-eau surestimerait la pression saturante d'environ 10 %
+ * à −10 °C. Le point calculé sous zéro est donc un point de gelée,
+ * même si l'interface garde le libellé courant « point de rosée ».
  */
+
+const MAGNUS_WATER = { a: 17.62, b: 243.12 } as const;
+const MAGNUS_ICE = { a: 21.875, b: 265.5 } as const;
 
 export function saturationVaporPressure(tempC: number): number | null {
   if (!Number.isFinite(tempC) || tempC <= -80 || tempC >= 80) return null;
-  const pressure = 6.112 * Math.exp((17.62 * tempC) / (243.12 + tempC));
+  const { a, b } = tempC < 0 ? MAGNUS_ICE : MAGNUS_WATER;
+  const pressure = 6.112 * Math.exp((a * tempC) / (b + tempC));
   return Number.isFinite(pressure) && pressure > 0 ? pressure : null;
 }
 
@@ -26,8 +31,7 @@ export function absoluteHumidity(tempC: number, rhPct: number): number | null {
 export function dewPoint(tempC: number, rhPct: number): number | null {
   if (!Number.isFinite(tempC) || !Number.isFinite(rhPct) || tempC <= -80 || tempC >= 80
     || rhPct <= 0 || rhPct > 100) return null;
-  const a = 17.62;
-  const b = 243.12;
+  const { a, b } = tempC < 0 ? MAGNUS_ICE : MAGNUS_WATER;
   const gamma = Math.log(rhPct / 100) + (a * tempC) / (b + tempC);
   const result = (b * gamma) / (a - gamma);
   return Number.isFinite(result) ? result : null;

@@ -2,9 +2,9 @@ import { describe, expect, it } from 'vitest';
 import type { VmiRecord } from './records';
 import { prepareRows } from './quality';
 import {
-  applyAnalysisFloor, dailyProgramme, nominalAirflow,
+  applyAnalysisFloor, dailyProgramme, forecastAgeLabel, nominalAirflow,
   parseAnalysisFloor, parseOpenMeteo, parseThresholds,
-  regulationSummary, summarizeBySeasonMode,
+  regulationSummary, summarizeBySeasonMode, zonedCivilTimeToUtc,
   DEFAULT_THRESHOLDS, type Forecast,
 } from './regulation';
 
@@ -101,6 +101,12 @@ describe('météo Open-Meteo', () => {
     }, base);
     expect(forecast?.hours).toHaveLength(2);
     expect(forecast?.hours[0]?.tempC).toBe(9.1);
+    // 10 h Europe/Paris en décembre = 09 h UTC, quel que soit le
+    // fuseau du téléphone.
+    expect(forecast?.hours[0]?.t).toBe(Date.UTC(2026, 11, 14, 9));
+    expect(zonedCivilTimeToUtc(2026, 7, 14, 10, 0, 'Europe/Paris'))
+      .toBe(Date.UTC(2026, 6, 14, 8));
+    expect(forecastAgeLabel(base, base + 65 * 60_000)).toBe('il y a 1 h 05');
     expect(parseOpenMeteo(null)).toBeNull();
     expect(parseOpenMeteo({ hourly: { time: 'x' } })).toBeNull();
   });
