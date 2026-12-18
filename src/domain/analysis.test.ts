@@ -48,7 +48,10 @@ describe('audit : médianes T/HR hors placeholders (usableValue)', () => {
     expect(daily.find((d) => d.day === '2026-12-05')!.salonTemp).toBeNull();
 
     // Chaque heure a des réels et des placeholders : jamais 50.
-    for (const slot of hourlyProfile(rows)) expect(slot.salonRh).toBe(65);
+    for (const slot of hourlyProfile(rows)) {
+      expect(slot.salonRh).toBe(65);
+      expect(slot.salonTemp).not.toBeNull();
+    }
 
     expect(summarizeByMode(rows)[0]!.medianSalonRh).toBe(65);
   });

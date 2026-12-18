@@ -5,8 +5,9 @@
  * comme dans les analyses.
  */
 import type { PeriodId, PeriodSelection } from '../../domain/period';
+import type { AnalysisFloor } from '../../domain/regulation';
 import { usableValue, type PreparedRow, type QualityReport } from '../../domain/quality';
-import { TimeChart, type ChartPoint } from '../Charts';
+import { ScatterChart, TimeChart, type ChartPoint } from '../Charts';
 import { PeriodSelector } from '../PeriodSelector';
 
 function chartPoint(r: PreparedRow, field: Parameters<typeof usableValue>[1]): ChartPoint {
@@ -16,12 +17,17 @@ function chartPoint(r: PreparedRow, field: Parameters<typeof usableValue>[1]): C
 
 export function GraphiquesTab({
   period, setPeriod, selection, onSelectionChange, availableRange, periodRows,
+  analysisFloor, floorExcluded,
 }: {
   period: PeriodId; setPeriod: (p: PeriodId) => void;
   selection: PeriodSelection;
   onSelectionChange: (selection: PeriodSelection) => void;
   availableRange?: { from: number; to: number } | null | undefined;
   periodRows: { rows: PreparedRow[]; quality: QualityReport };
+  /** Plancher d'analyse : explique pourquoi les graphiques peuvent
+   * commencer après le début de la plage couverte (relevés mal datés). */
+  analysisFloor?: AnalysisFloor | undefined;
+  floorExcluded?: number | undefined;
 }): React.JSX.Element {
   const rows = periodRows.rows;
   return (
@@ -37,6 +43,9 @@ export function GraphiquesTab({
             liaison en pointillés quand elles séparent deux mesures, rupture
             seulement sur vrai trou. Touche un graphique pour l’heure précise,
             une légende pour masquer ou réafficher une série.
+            {analysisFloor?.enabled && (floorExcluded ?? 0) > 0
+              ? ` Graphiques à partir du ${new Date(`${analysisFloor.date}T00:00:00`).toLocaleDateString('fr-FR')} : ${floorExcluded} relevé(s) antérieur(s), mal daté(s) par l’horloge VMI de l’époque, exclu(s) des graphiques et des analyses mais conservé(s) dans les données — c’est pour ça que la plage couverte dans Historique et Données commence plus tôt. Réglable dans Analyses.`
+              : ''}
             {rows.some((r) => r.record.reconstructed)
               ? ` ${rows.filter((r) => r.record.reconstructed).length} date(s) reconstruite(s) (horloge VMI fausse) : heure approximative, décalage inconnu pouvant dépasser une heure.`
               : ''}
@@ -56,6 +65,18 @@ export function GraphiquesTab({
             { label: 'Entrée d’air (P1 documentée)', color: 'var(--series-2)', points: rows.map((r) => chartPoint(r, 'incomingTemp')) },
             { label: 'Extérieur', color: 'var(--series-4)', points: rows.map((r) => chartPoint(r, 'outdoorTemp')) },
           ]} />
+          <ScatterChart title="Corrélation : écart d’humidité absolue selon la température salon"
+            xLabel="Température salon (°C)" yLabel="ΔHA salon − entrant (g/m³)"
+            note="Chaque point est un relevé. Plus le nuage monte vers la droite, plus la chauffe rend l’air entrant sec en absolu par rapport au salon."
+            points={rows.flatMap((r) => {
+              const temp = usableValue(r, 'salonTemp');
+              return temp !== null && r.psychro.deltaHa !== null ? [{ x: temp, y: r.psychro.deltaHa }] : [];
+            })} />
+          <ScatterChart title="Corrélation : humidité absolue salon contre entrant" diagonal
+            xLabel="HA air entrant (g/m³)" yLabel="HA salon (g/m³)"
+            note="Au-dessus de la diagonale, le salon contient plus d’eau que l’air entrant : ventiler assèche en absolu. En dessous, ventiler humidifie en absolu."
+            points={rows.flatMap((r) => r.psychro.haIn !== null && r.psychro.haOut !== null
+              ? [{ x: r.psychro.haOut, y: r.psychro.haIn }] : [])} />
           <TimeChart title="Débit rapporté" unit="m³/h" series={[
             { label: 'Débit', color: 'var(--series-1)', points: rows.map((r) => ({ t: r.record.t, v: r.record.airflow })) },
           ]} />

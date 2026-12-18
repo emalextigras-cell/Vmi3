@@ -92,19 +92,19 @@ export function AccueilTab({
 
       {hourly?.some((h) => h.count > 0) && (
         <>
-          <h3>Par heure (médianes de la période)</h3>
-          <HourStrip label="Humidité et écart hygrométrique par heure"
+          <h3>Par heure — journée typique (médianes de la période)</h3>
+          <HourStrip label="Journée typique : humidité, température et écart hygrométrique par heure"
             items={hourly.filter((h) => h.count > 0).map((h) => ({
               key: String(h.hour), top: `${h.hour} h`, icon: 'drop' as const,
               main: h.salonRh === null ? '—' : `${fmt(h.salonRh, 0)} %`,
-              sub: `ΔHA ${fmt(h.deltaHa, 1)}`,
+              sub: `${h.salonTemp === null ? '—°' : `${fmt(h.salonTemp)}°`} · ΔHA ${fmt(h.deltaHa, 1)}`,
             }))} />
         </>
       )}
 
       {daily && daily.length > 0 && (
         <>
-          <h3>Par jour (médianes)</h3>
+          <h3>Par jour — jours réels (médianes)</h3>
           <DayPills label="Résumés quotidiens"
             days={daily.slice(-14).map((d) => {
               const date = new Date(`${d.day}T12:00:00`);
@@ -113,7 +113,7 @@ export function AccueilTab({
                 name: date.toLocaleDateString('fr-FR', { weekday: 'short' }),
                 date: date.toLocaleDateString('fr-FR', { day: 'numeric', month: 'short' }),
                 main: d.salonTemp === null ? '—' : `${fmt(d.salonTemp)}°`,
-                sub: d.salonRh === null ? 'HR —' : `HR ${fmt(d.salonRh, 0)} %`,
+                sub: `${d.salonRh === null ? 'HR —' : `HR ${fmt(d.salonRh, 0)} %`} · HA ${fmt(d.haIn, 1)}`,
               };
             })} />
         </>

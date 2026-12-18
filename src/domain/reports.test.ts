@@ -284,6 +284,8 @@ describe('diagnostic IA v2', () => {
     expect(doc.conventions.denominators).toContain('shareAbove50 et shareAbove65 portent sur le temps couvert de la sonde salon');
     expect(doc.conventions.denominators).toContain('shareAbove95 sur le temps couvert de la sonde air entrant');
     expect(doc.conventions.denominators).toContain('nominalAirflowMedian est une médiane de relevés, unique exception à la pondération par la durée');
+    expect(doc.conventions.denominators).toContain('seuils inclusifs (≥)');
+    expect(doc.conventions.denominators).toContain('byMode.records compte tous les relevés du mode, placeholders inclus');
     expect(textReport(rows, quality, period, 'stable')).toContain('franchement plus sec');
   });
 });

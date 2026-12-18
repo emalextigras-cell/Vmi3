@@ -295,3 +295,56 @@ export function TimeChart({ title, unit, series, yMin, yMax, note }: Props): Rea
     </figure>
   );
 }
+
+export interface ScatterPoint { x: number; y: number; label?: string }
+
+export function ScatterChart({ title, xLabel, yLabel, points, note, diagonal }: {
+  title: string; xLabel: string; yLabel: string;
+  points: ScatterPoint[]; note?: string; diagonal?: boolean;
+}): React.JSX.Element {
+  const model = useMemo(() => {
+    if (points.length === 0) return null;
+    let xMin = Infinity; let xMax = -Infinity; let yMin = Infinity; let yMax = -Infinity;
+    for (const p of points) {
+      xMin = Math.min(xMin, p.x); xMax = Math.max(xMax, p.x);
+      yMin = Math.min(yMin, p.y); yMax = Math.max(yMax, p.y);
+    }
+    if (diagonal) {
+      const lo = Math.min(xMin, yMin); const hi = Math.max(xMax, yMax);
+      xMin = lo; yMin = lo; xMax = hi; yMax = hi;
+    }
+    const xPad = (xMax - xMin || 1) * 0.08; const yPad = (yMax - yMin || 1) * 0.08;
+    xMin -= xPad; xMax += xPad; yMin -= yPad; yMax += yPad;
+    const x = (v: number): number => PAD.left + ((v - xMin) / (xMax - xMin)) * (W - PAD.left - PAD.right);
+    const y = (v: number): number => PAD.top + (1 - (v - yMin) / (yMax - yMin)) * (H - PAD.top - PAD.bottom);
+    const step = Math.max(1, Math.floor(points.length / 1500));
+    return { xMin, xMax, yMin, yMax, x, y, shown: points.filter((_, i) => i % step === 0) };
+  }, [points, diagonal]);
+  const fmtAxis = (v: number): string => v.toFixed(Math.abs(v) < 10 ? 1 : 0).replace('.', ',');
+  return (
+    <figure className="chart">
+      <figcaption>{title}</figcaption>
+      {model === null ? <p className="muted small">Pas de données sur la période.</p> : (
+        <svg viewBox={`0 0 ${W} ${H}`} role="img" aria-label={title} className="chart-svg">
+          {[0, 0.5, 1].map((f) => {
+            const yy = PAD.top + (1 - f) * (H - PAD.top - PAD.bottom);
+            const xx = PAD.left + f * (W - PAD.left - PAD.right);
+            return (
+              <g key={f}>
+                <line x1={PAD.left} x2={W - PAD.right} y1={yy} y2={yy} className="grid-line" />
+                <text x={PAD.left - 4} y={yy + 4} textAnchor="end" className="axis-label">{fmtAxis(model.yMin + f * (model.yMax - model.yMin))}</text>
+                <text x={xx} y={H - 6} textAnchor="middle" className="axis-label">{fmtAxis(model.xMin + f * (model.xMax - model.xMin))}</text>
+              </g>
+            );
+          })}
+          {diagonal && <line x1={model.x(model.xMin)} y1={model.y(model.yMin)} x2={model.x(model.xMax)} y2={model.y(model.yMax)} className="grid-line" strokeDasharray="4 4" />}
+          {model.shown.map((p) => (
+            <circle key={`${p.x}-${p.y}`} cx={model.x(p.x)} cy={model.y(p.y)} r="2" fill="var(--series-1)" opacity="0.55" />
+          ))}
+        </svg>
+      )}
+      <p className="muted small">Horizontal : {xLabel} · Vertical : {yLabel} · {points.length} relevé(s), valeurs suspectes exclues. Corrélation descriptive, pas une cause.</p>
+      {note && <p className="muted small">{note}</p>}
+    </figure>
+  );
+}

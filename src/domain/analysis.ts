@@ -363,6 +363,7 @@ export interface HourlyProfile {
   count: number;
   deltaHa: number | null;
   salonRh: number | null;
+  salonTemp: number | null;
 }
 
 export function hourlyProfile(rows: PreparedRow[]): HourlyProfile[] {
@@ -374,6 +375,7 @@ export function hourlyProfile(rows: PreparedRow[]): HourlyProfile[] {
     count: group.length,
     deltaHa: medianOfNullable(group.map((r) => r.psychro.deltaHa)),
     salonRh: medianOfNullable(group.map((r) => usableValue(r, 'salonHumidity'))),
+    salonTemp: medianOfNullable(group.map((r) => usableValue(r, 'salonTemp'))),
   }));
 }
 
