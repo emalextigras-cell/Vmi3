@@ -45,13 +45,17 @@ function isPlaceholder(r: VmiRecord): boolean {
   return pairs >= 2;
 }
 
-/** Pic isolé : écart fort aux deux voisins, voisins stables, ≤ 30 min. */
+/** Pic isolé : écart fort aux deux voisins, voisins stables. L'historique
+ * BLE d'Alexis est espacé d'environ 50 min : borne à 75 min de chaque
+ * côté, sinon la détection ne s'active presque jamais. Les seuils
+ * restent très forts (12 °C / 30 points) pour ne pas exclure une vraie
+ * chauffe entre relevés espacés. */
 function spikeFields(records: VmiRecord[], index: number): string[] {
   const prev = records[index - 1];
   const current = records[index]!;
   const next = records[index + 1];
   if (!prev || !next) return [];
-  if (current.t - prev.t > 30 * 60_000 || next.t - current.t > 30 * 60_000) return [];
+  if (current.t - prev.t > 75 * 60_000 || next.t - current.t > 75 * 60_000) return [];
   const fields: string[] = [];
   const check = (field: TempField | HumField, jump: number, stability: number): void => {
     const a = prev[field];

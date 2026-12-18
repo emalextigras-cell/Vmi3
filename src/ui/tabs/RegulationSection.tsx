@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react';
 import type { PreparedRow } from '../../domain/quality';
 import {
-  dailyProgramme, loadThresholds, nominalAirflow, saveThresholds,
+  dailyProgramme, forecastAgeLabel, loadThresholds, nominalAirflow, saveThresholds,
   startVerdict, summarizeBySeasonMode, visibleProgrammeBlockers,
   WEATHER_PLACE,
   type AnalysisFloor, type Forecast, type RegulationSummary,
@@ -126,7 +126,7 @@ export function RegulationSection({
       <h3>1. Programme prévu (prochaines 24 h, prévision météo du jour)</h3>
       <p className="muted small">
         {programme.source === 'meteo'
-          ? `Météo Open-Meteo pour ${WEATHER_PLACE.label} (seules les coordonnées de la commune sortent du téléphone), croisée avec ton salon prévu d’après tes 7 derniers jours à la même heure (${programme.salonProfileReadings} relevé(s), hier comptant double, chauffe habituelle supposée ; l’entrée d’une fenêtre est décidée prudemment, sur un salon atteint au moins trois jours sur quatre : si ce soir tu ne chauffes pas comme d’habitude, le verdict de démarrage corrigera).`
+          ? `Météo Open-Meteo pour ${WEATHER_PLACE.label}, récupérée ${forecast ? forecastAgeLabel(forecast.fetchedAt) : 'à l’ouverture'} (appel unique à l’ouverture, pas de rafraîchissement pendant que l’application reste ouverte ; seules les coordonnées de la commune sortent du téléphone), croisée avec ton salon prévu d’après tes 7 derniers jours à la même heure (${programme.salonProfileReadings} relevé(s), hier comptant double, chauffe habituelle supposée ; l’entrée d’une fenêtre est décidée prudemment, sur un salon atteint au moins trois jours sur quatre : si ce soir tu ne chauffes pas comme d’habitude, le verdict de démarrage corrigera).`
           : forecastTried
             ? 'Sans réseau ou prévisions indisponibles : programme basé sur l’historique seul (profil par heure), dit explicitement. Il ne connaît pas la météo à venir.'
             : 'Prévisions météo en cours de récupération ; en attendant, programme basé sur l’historique seul.'}
@@ -218,7 +218,7 @@ export function RegulationSection({
             <input type="number" inputMode="decimal" value={thresholds.maxIncomingRhPct}
               onChange={(e) => updateThreshold('maxIncomingRhPct', e.target.value)} />
           </label>
-          <label>Mode 3 si ΔHA au-delà de (g/m³){' '}
+          <label>Mode 3 (hypothèse non validée, jamais observé) si ΔHA au-delà de (g/m³){' '}
             <input type="number" inputMode="decimal" value={thresholds.mode3DeltaHa}
               onChange={(e) => updateThreshold('mode3DeltaHa', e.target.value)} />
           </label>

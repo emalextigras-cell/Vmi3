@@ -1,4 +1,4 @@
-import type { RefObject } from 'react';
+import { useEffect, useState, type RefObject } from 'react';
 import type { VmiBleSession } from '../../ble/session';
 import type { HistorySnapshot } from '../../ble/types';
 import type { PeriodAnalysis, WeeklyDiagnostic } from '../../domain/analysis';
@@ -12,7 +12,8 @@ import type { PreparedRow, QualityReport } from '../../domain/quality';
 import type { VmiRecord } from '../../domain/records';
 import { aiDiagnostic, analyticCsv, makeBackup, textReport } from '../../domain/reports';
 import {
-  base64ToBuffer, getArchive, saveImportedRecords, type SourceArchive,
+  base64ToBuffer, getArchive, requestPersistentStorage, saveImportedRecords,
+  type PersistentStorageStatus, type SourceArchive,
 } from '../../domain/storage';
 import {
   historyRetentionLevel, HISTORY_MAX_ROWS, HISTORY_WARN_ROWS,
@@ -57,6 +58,15 @@ export function DonneesTab({
   const archivesSize = archives.reduce((sum, archive) => sum + archive.size, 0);
   const lastArchiveAt = archives.length
     ? Math.max(...archives.map((archive) => archive.importedAt)) : null;
+  const [persistentStorage, setPersistentStorage] =
+    useState<PersistentStorageStatus | null>(null);
+  useEffect(() => {
+    let cancelled = false;
+    void requestPersistentStorage().then((status) => {
+      if (!cancelled) setPersistentStorage(status);
+    });
+    return () => { cancelled = true; };
+  }, []);
   const noLocalData = !overview && storedRows.length === 0
     && imported.length === 0 && archives.length === 0;
 
@@ -180,7 +190,9 @@ export function DonneesTab({
       {importReport && (
         <p aria-live="polite">
           {importReport.fileName} : {importReport.imported} relevé(s) importé(s)
-          sur {importReport.totalRows} ligne(s), {importReport.invalid} invalide(s).
+          sur {importReport.totalRows} ligne(s), {importReport.invalid} invalide(s)
+          {importReport.ambiguousDates > 0
+            ? `, ${importReport.ambiguousDates} heure(s) ambiguë(s) signalée(s)` : ''}.
           {importReport.warnings.map((w) => <span key={w} className="warning"> {w}</span>)}
         </p>
       )}
@@ -253,6 +265,19 @@ export function DonneesTab({
           Restaurer une sauvegarde
         </button>
       </div>
+      <p className="muted small">
+        Stockage local persistant : {persistentStorage === null
+          ? 'demande en cours…'
+          : persistentStorage === 'persistent' || persistentStorage === 'granted'
+            ? 'accordé par le navigateur/WebView.'
+            : persistentStorage === 'denied'
+              ? 'refusé par le navigateur/WebView.'
+              : persistentStorage === 'unsupported'
+                ? 'non disponible dans ce navigateur/WebView.'
+                : 'demande en échec.'}{' '}
+        Même accordé, il ne remplace pas une sauvegarde exportée hors du
+        téléphone.
+      </p>
       <p className="muted small">
         La VMI ne garde que ~800 relevés : sauvegarde régulièrement.
         Contient relevés importés, historique BLE et fichiers originaux

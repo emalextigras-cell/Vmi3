@@ -6,7 +6,7 @@ import {
 import type { VmiRecord } from './records';
 import {
   base64ToBuffer, bufferToBase64, clearBleHistory, getArchive, listArchives,
-  loadBleHistory, loadImportedRecords, saveArchive, saveBleHistoryRows,
+  loadBleHistory, loadImportedRecords, requestPersistentStorage, saveArchive, saveBleHistoryRows,
   saveImportedRecords, type SourceArchive,
 } from './storage';
 
@@ -724,5 +724,24 @@ describe('migration : cas limites de la source héritée', () => {
     expect(result.store.header).toBe(HEADER);
     expect(legacy.data.has(LEGACY_HISTORY_KEY)).toBe(false);
     expect((await loadBleHistory(legacyStorage())).store.header).toBe(HEADER);
+  });
+});
+
+
+describe('stockage persistant (audit Claude)', () => {
+  it('déjà persistant, accordé, refusé, absent et erreur sont distingués', async () => {
+    await expect(requestPersistentStorage({
+      persisted: async () => true, persist: async () => false,
+    })).resolves.toBe('persistent');
+    await expect(requestPersistentStorage({
+      persisted: async () => false, persist: async () => true,
+    })).resolves.toBe('granted');
+    await expect(requestPersistentStorage({
+      persist: async () => false,
+    })).resolves.toBe('denied');
+    await expect(requestPersistentStorage(null)).resolves.toBe('unsupported');
+    await expect(requestPersistentStorage({
+      persist: async () => { throw new Error('refus'); },
+    })).resolves.toBe('error');
   });
 });

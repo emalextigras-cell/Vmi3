@@ -21,6 +21,9 @@ export interface VmiRecord {
   /** Date brute JJ/MM/AAAA hh:mm:ss telle que reçue. */
   rawDate: string;
   reconstructed: boolean;
+  /** Heure civile répétée au changement d'heure : première occurrence
+   * retenue, incertitude conservée au lieu d'être masquée. */
+  ambiguousLocalTime?: boolean;
   event: number | null;
   /** Code mode brut — ce n'est PAS la vitesse manuelle (audit Vmi2). */
   mode: number | null;
@@ -317,6 +320,7 @@ export function recordFromCells(
   const software = String(cells[mapping.softwareVersion] ?? '').trim();
   const record: VmiRecord = {
     t: parsed.t, rawDate, reconstructed: false,
+    ...(parsed.ambiguous ? { ambiguousLocalTime: true } : {}),
     event: num('event'), mode: num('mode'),
     consRes: num('consRes'), consHydroR: num('consHydroR'), consTmax: num('consTmax'),
     seasonCode: num('season'), systemStateCode: num('systemState'), failureCode: num('failure'),
@@ -596,6 +600,8 @@ export function isValidRecord(value: unknown): value is VmiRecord {
   }
   if (r.reconstructed === undefined) r.reconstructed = false;
   if (typeof r.reconstructed !== 'boolean') return false;
+  if (r.ambiguousLocalTime !== undefined
+    && typeof r.ambiguousLocalTime !== 'boolean') return false;
   if (r.assistantAbsent === undefined) r.assistantAbsent = false;
   if (typeof r.assistantAbsent !== 'boolean') return false;
   if (r.softwareVersion === undefined) r.softwareVersion = null;

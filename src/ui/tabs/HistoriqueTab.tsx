@@ -50,12 +50,15 @@ export function HistoriqueTab({
         </button>
       </div>
       {history.status === 'downloading' && history.announced !== null && history.announced > 0 && (
-        <progress value={history.receivedRows} max={history.announced} style={{ width: '100%' }} />
+        <progress aria-label="Progression du téléchargement de l’historique"
+          value={Math.min(history.receivedRows, history.announced)}
+          max={history.announced} style={{ width: '100%' }} />
       )}
-      <p className="muted" aria-live="polite">
+      <p className="muted" aria-live={history.status === 'downloading' ? 'off' : 'polite'}>
         {history.status === 'downloading'
-          ? `${history.receivedRows}${history.announced !== null ? `/${history.announced}` : ''} lignes reçues`
-            + (history.announced ? ` (${Math.min(100, Math.round(history.receivedRows / history.announced * 100))} %)` : '')
+          ? `${history.receivedRows} lignes reçues`
+            + (history.announced !== null
+              ? ` (tampon annoncé : ${history.announced} emplacements maximum, pas un pourcentage de lignes occupées)` : '')
             + ` · ${history.fragments} fragments`
             + (history.gaps > 0 ? ` · ${history.gaps} incident(s) de réception` : '')
             + ' · garde l’application au premier plan'

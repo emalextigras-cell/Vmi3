@@ -54,7 +54,7 @@ export function AnalysesTab({
 }): React.JSX.Element {
   const effective = selection ?? presetPeriod(period);
   return (
-    <section role="tabpanel" aria-label="Analyses">
+    <section aria-label="Analyses">
       <PeriodSelector period={period} setPeriod={setPeriod}
         selection={effective}
         onSelectionChange={onSelectionChange ?? (() => undefined)}

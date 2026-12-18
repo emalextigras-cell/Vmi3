@@ -87,6 +87,23 @@ export function App(): React.JSX.Element {
   const [updateBusy, setUpdateBusy] = useState<string | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
   const backupRef = useRef<HTMLInputElement>(null);
+  const tabRefs = useRef(new Map<TabId, HTMLButtonElement>());
+  useEffect(() => {
+    tabRefs.current.get(tab)?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  }, [tab]);
+  const onTabKeyDown = (event: React.KeyboardEvent<HTMLButtonElement>): void => {
+    const index = TABS.findIndex((t) => t.id === tab);
+    let next: number | null = null;
+    if (event.key === 'ArrowRight') next = (index + 1) % TABS.length;
+    else if (event.key === 'ArrowLeft') next = (index - 1 + TABS.length) % TABS.length;
+    else if (event.key === 'Home') next = 0;
+    else if (event.key === 'End') next = TABS.length - 1;
+    if (next === null) return;
+    event.preventDefault();
+    const id = TABS[next]!.id;
+    setTab(id);
+    tabRefs.current.get(id)?.focus();
+  };
 
   useEffect(() => session.subscribe(setSnap), [session]);
   // Météo Open-Meteo à l'ouverture (Saint-Saud-Lacoussière) : seules les
@@ -406,25 +423,35 @@ export function App(): React.JSX.Element {
 
       <div className="tabs" role="tablist" aria-label="Sections">
         {TABS.map((t) => (
-          <button key={t.id} type="button" role="tab" aria-selected={tab === t.id}
-            className={tab === t.id ? 'tab active' : 'tab'} onClick={() => setTab(t.id)}>
+          <button key={t.id} type="button" role="tab" id={`tab-${t.id}`}
+            aria-selected={tab === t.id} aria-controls={`panel-${t.id}`}
+            tabIndex={tab === t.id ? 0 : -1}
+            ref={(node) => {
+              if (node) tabRefs.current.set(t.id, node);
+              else tabRefs.current.delete(t.id);
+            }}
+            className={tab === t.id ? 'tab active' : 'tab'}
+            onClick={() => setTab(t.id)} onKeyDown={onTabKeyDown}>
             {t.label}
           </button>
         ))}
       </div>
 
       {history.status === 'downloading' && (
-        <section className="status" aria-live="polite">
+        <section className="status">
           <div>
             <strong>Téléchargement de l’historique en cours</strong>
             <div className="muted">
-              {history.receivedRows}
-              {history.announced !== null ? `/${history.announced}` : ''} lignes reçues
+              {history.receivedRows} lignes reçues
+              {history.announced !== null
+                ? ` (tampon VMI annoncé : ${history.announced} emplacements maximum, pas forcément occupés)` : ''}
               {history.gaps > 0 ? ` · ${history.gaps} incident(s) de réception` : ''}
               {' '}· mesures directes en pause pendant le transfert et le flood résiduel ; garde l’application au premier plan, écran allumé.
             </div>
             {history.announced !== null && history.announced > 0 && (
-              <progress value={history.receivedRows} max={history.announced} style={{ width: '100%' }} />
+              <progress aria-label="Progression du téléchargement de l’historique"
+                value={Math.min(history.receivedRows, history.announced)}
+                max={history.announced} style={{ width: '100%' }} />
             )}
           </div>
         </section>
@@ -447,6 +474,7 @@ export function App(): React.JSX.Element {
       {(!dataLoaded || history.storageState === 'loading') && (
         <p className="muted" aria-live="polite">Chargement des données locales…</p>
       )}
+      <div role="tabpanel" id={`panel-${tab}`} aria-labelledby={`tab-${tab}`}>
       {tab === 'accueil' && (
         <>
           <AccueilTab summary={assistant} hourly={hourly} daily={daily} alerts={alerts}
@@ -502,6 +530,7 @@ export function App(): React.JSX.Element {
             importing={importing} overview={overview} periodSelection={selection} />
         </>
       )}
+      </div>
     </main>
   );
 }

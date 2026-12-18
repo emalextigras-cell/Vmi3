@@ -375,7 +375,7 @@ export function aiDiagnostic(
     generatedAt: new Date().toISOString(),
     conventions: {
       deltaHa: 'HA salon − HA air entrant (g/m³), positif = air entrant plus sec',
-      psychrometry: 'Magnus 17,62/243,12 ; HA = 216,7·e/(T+273,15)',
+      psychrometry: 'Magnus eau 17,62/243,12, glace sous 0 °C 21,875/265,5 ; HA = 216,7·e/(T+273,15)',
       mode: 'code mode brut (0 arrêt, 1 Eco, 2 Standard, 3 Comfort selon documentation publique EnOcean, non confirmé sur firmware 6.4.2), pas la vitesse manuelle',
       probes: 'P0 sortie résistances et P1 entrée d’air documentées selon documentation publique EnOcean, non confirmé sur firmware 6.4.2 ; salon assistant supposé',
       threshold: 'ΔHA ±1 g/m³ = heuristique de l’ordre de l’incertitude des sondes',
@@ -447,7 +447,7 @@ export function textReport(
     '',
     '## Méthode et limites',
     '',
-    '- Psychrométrie de Magnus ; sous 0 °C, surestimation vs glace documentée.',
+    '- Psychrométrie de Magnus ; coefficients sur glace sous 0 °C (point de gelée).',
     '- Seuil ΔHA ±1 g/m³ : heuristique de l’ordre de l’incertitude des sondes, '
       + 'verdicts en « potentiel », jamais causaux.',
     '- Interpolation entre relevés bornée à 2 h ; les trous ne sont pas extrapolés.',

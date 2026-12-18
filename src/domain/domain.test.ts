@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { absoluteHumidity, dewPoint } from './psychrometry';
+import { absoluteHumidity, dewPoint, saturationVaporPressure } from './psychrometry';
 import { median } from './statistics';
 import {
   falseClockExcluded, isEligible, mergeRecords, parseNumber, parseVmiDate,
@@ -30,6 +30,14 @@ describe('psychrométrie', () => {
   it('valeurs de référence 20 °C / 50 %', () => {
     expect(absoluteHumidity(20, 50)).toBeCloseTo(8.62, 1);
     expect(dewPoint(20, 50)).toBeCloseTo(9.26, 1);
+  });
+  it('sous zéro : coefficients glace, continuité à 0 °C', () => {
+    expect(saturationVaporPressure(0)).toBeCloseTo(6.112, 3);
+    // Sur glace à -10 °C ≈ 2,60 hPa, contre ≈ 2,87 hPa sur eau surfondue.
+    expect(saturationVaporPressure(-10)).toBeCloseTo(2.60, 2);
+    expect(absoluteHumidity(-10, 100)).toBeCloseTo(2.14, 2);
+    expect(dewPoint(-10, 100)).toBeCloseTo(-10, 1);
+    expect(dewPoint(-10, 50)).toBeLessThan(-10);
   });
   it('gardes de domaine', () => {
     expect(absoluteHumidity(20, 101)).toBeNull();
@@ -395,5 +403,37 @@ describe('colonnes comprises le 14/12/2026 (lecture seule)', () => {
     const r = recordFromLine(SAMPLE.replace(/049;$/, '255;'))!;
     expect(r.assistantAbsent).toBe(true);
     expect(r.assistantAttenuation).toBeNull();
+  });
+});
+
+
+describe('qualité et heures ambiguës (audits 17/12)', () => {
+  it('pic isolé détecté à espacement BLE réel (~50 min), pas à 2 h', () => {
+    const t0 = Date.UTC(2026, 11, 13, 8);
+    const spaced = prepareRows([
+      record({ t: t0, salonTemp: 20 }),
+      record({ t: t0 + 50 * 60_000, salonTemp: 35 }),
+      record({ t: t0 + 100 * 60_000, salonTemp: 20 }),
+    ]);
+    expect(spaced.quality.spikes).toBe(1);
+    expect(spaced.rows[1]!.excludedFields).toContain('salonTemp');
+    const far = prepareRows([
+      record({ t: t0, salonTemp: 20 }),
+      record({ t: t0 + 2 * 3_600_000, salonTemp: 35 }),
+      record({ t: t0 + 4 * 3_600_000, salonTemp: 20 }),
+    ]);
+    expect(far.quality.spikes).toBe(0);
+  });
+
+  it('heure répétée DST importée : comptée et signalée', () => {
+    const report = parseCsvText(
+      'Date;Event;Vol(m3);mode;Debit\n25/10/2026 02:30:00;35;337;1;121\n',
+      'dst.csv');
+    const paris = Intl.DateTimeFormat().resolvedOptions().timeZone;
+    if (paris === 'Europe/Paris') {
+      expect(report.ambiguousDates).toBe(1);
+      expect(report.records[0]!.ambiguousLocalTime).toBe(true);
+      expect(report.warnings.join(' ')).toContain('ambiguë');
+    }
   });
 });

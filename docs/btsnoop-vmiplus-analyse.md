@@ -130,9 +130,9 @@ Trames 0x30 (1 880 reçues dans la capture) :
   découverte) sans blocage — côté natif. Ça ne préjuge pas du comportement
   de Chrome, où le blocage observé le 2026-12-12 reste côté navigateur.
 - VMI+ met la VMI à l'heure à chaque connexion (trame 0x1A) avant
-  l'historique. Vmi3 a `timeFrame()` dans le protocole mais ne l'envoie pas
-  encore : à brancher lors de la migration historique/réglages, en le
-  signalant à Alexis (c'est une écriture, pas une lecture).
+  l'historique. Vmi3 fait maintenant de même via `syncClock()` à la
+  connexion : c'est une écriture connue et bornée, distincte de tout
+  réglage ou pilotage. L'historique, lui, reste manuel et séparé.
 - Fermeture de session non observable (capture coupée) : rien à en déduire
   sur stopNotifications.
 
@@ -143,10 +143,12 @@ Trames 0x30 (1 880 reçues dans la capture) :
    reconnaît que la validité — porter le payload/séquence/fragment de
    `bluetooth-decoder.js` (Vmi2) et la garde d'intégrité
    `bluetooth-history-stream.js`, déjà conçues à partir de cette capture.
-3. Progression = séquences reçues / compteur annoncé (824 ici) ;
-   prévoir ~5 min de transfert, session à garder ouverte, polling suspendu
-   ou tolérant, lignes décroissantes, arrêt anticipé possible quand on
-   atteint une ligne déjà connue (borne de synchronisation Vmi2).
+3. Le compteur annoncé (824 ici) est la taille du tampon, pas une
+   preuve du nombre de lignes occupées : ne pas en faire un pourcentage
+   exact. Prévoir ~5 min de transfert complet, session à garder ouverte,
+   polling suspendu pendant le flood, lignes décroissantes, arrêt
+   anticipé possible quand on atteint une ligne déjà connue (borne de
+   synchronisation reprise et durcie dans Vmi3).
 4. Texte latin-1, `;`, virgules décimales : même parseur CSV que l'import
    Vmi2.
 
