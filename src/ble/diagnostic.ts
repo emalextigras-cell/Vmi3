@@ -19,6 +19,10 @@ export function formatDiagnostic(
     `Historique : ${snap.history.status} · ${snap.history.receivedRows}${snap.history.announced !== null ? `/${snap.history.announced}` : ''} lignes reçues · ${snap.history.store.rows.length} en local · incidents de réception ${snap.history.gaps}`,
     `Stockage historique : IndexedDB ${snap.history.storageState}${snap.history.storageError ? ` · erreur : ${snap.history.storageError}` : ''}`, 
     `Verrou d’écran : ${snap.wakeLockHeld ? 'tenu (écran maintenu allumé)' : snap.wakeLockSupported ? 'non tenu' : 'non supporté ici'}`,
+    ...(snap.data.state
+      ? [`Trame état live brute (${snap.data.state.rawFrame.length} octets, débit ${snap.data.state.airflowM3h} m³/h, rawSpeed octet 34 = ${snap.data.state.rawSpeed}) :`,
+        snap.data.state.rawFrame.map((b, i) => `${i}:${b.toString(16).padStart(2, '0')}`).join(' ')]
+      : []),
     ...(snap.history.clockJournal.length
       ? ['Journal décalage horloge historique (réception réelle → date brute, écart d’heure du jour, aucune correction appliquée) :',
         ...snap.history.clockJournal.map((e) => `- ${new Date(e.receivedAt).toLocaleString('fr-FR')} → ${e.rawDate} : ${e.timeOfDayAdvanceMinutes >= 0 ? '+' : ''}${e.timeOfDayAdvanceMinutes} min`)]
