@@ -504,7 +504,7 @@ export interface SalonHourProfile {
   tempC: number | null;
   /**
    * Température de décision d'entrée du planning : min(quantile
-   * bas 25 % brut pondéré, médiane lissée). La médiane est
+   * bas 31,5 % brut pondéré, médiane lissée). La médiane est
    * optimiste une fois sur deux et le lissage décale le
    * franchissement du seuil de démarrage ; décider sur la valeur
    * basse évite d'annoncer une fenêtre sur un salon trop froid,
@@ -536,10 +536,11 @@ export interface SalonHourProfile {
  * lissage 1,28 ; HR 3,43 / 2,75 / 2,84 points ; humidité
  * absolue 0,77 / 0,61 / 0,64 g/m³. La décroissance est à peine
  * meilleure, la pondération modeste est gardée, plus prudente.
- * Décision au quantile bas 25 % : faux franchissements de
- * 19,5 °C annoncés 62 contre 96 pour la médiane lissée (au prix
- * de fenêtres manquées au planning, que le verdict frais peut
- * encore rattraper).
+ * Décision au quantile bas 31,5 % depuis le 18/12/2026 :
+ * compromis entre le 25 % initial, trop strict pendant les
+ * chauffes du matin et du soir chez Alexis, et la médiane,
+ * trop optimiste. Rejeu simplifié sur exports : plateau
+ * 30–33 %, au-delà les cas nuisibles augmentent sans gain.
  */
 export function salonHourlyProfile(
   rows: PreparedRow[], now = Date.now(),
@@ -560,7 +561,7 @@ export function salonHourlyProfile(
       count: same.length,
       tempC: weightedMedian(pairs((r) => usableValue(r, 'salonTemp'))),
       tempQ25: weightedQuantile(
-        pairs((r) => usableValue(r, 'salonTemp')), 0.25),
+        pairs((r) => usableValue(r, 'salonTemp')), 0.315),
       rhPct: weightedMedian(pairs((r) => usableValue(r, 'salonHumidity'))),
       ha: weightedMedian(pairs((r) => r.psychro.haIn)),
     };
@@ -750,7 +751,7 @@ export function dailyProgramme(
       // ni la moyenne du créneau affichée ensuite (16/12).
       details.unshift(`première heure du créneau : décision prudente `
         + `sur un salon prévu à ${fmtFr(decisionTempC, 1)} °C `
-        + `(quantile bas 25 % des 7 derniers jours, lissage pour `
+        + `(quantile bas 31,5 % des 7 derniers jours, lissage pour `
         + `l’affichage seulement), salon prévu médiane `
         + `${fmtFr(hour.salonTempC, 1)} °C à cette heure`);
     }
@@ -885,8 +886,26 @@ export interface StartVerdictInput {
   seasonCode?: number | null;
 }
 
+/**
+ * Correction de résolution de la température salon live : le
+ * Bluetooth transmet des degrés entiers (19 °C) pendant que la
+ * télécommande d'Alexis affiche 20 °C (cas répété, 18/12/2026).
+ * La valeur entière est traitée comme tronquée : le calcul du
+ * verdict (seuil salon, ΔT, humidité absolue) utilise +0,5 °C,
+ * le centre de l'intervalle [19,0 ; 20,0[, et l'affichage dit
+ * les deux valeurs. Rejeu du 18/12 : 46 h annoncées, 41
+ * confirmées, aucun cas nuisible, contre 36/36 sans correction.
+ * Ne s'applique qu'à une valeur entière (mesure live) ; une
+ * température avec décimales (historique, profil) n'est pas
+ * corrigée. Hypothèse de troncature non prouvée sur le firmware :
+ * si un écart inverse apparaît, retirer cette correction.
+ */
+export const LIVE_SALON_TEMP_CORRECTION_C = 0.5;
+
 export interface StartVerdict {
   status: 'pret' | 'pas-encore' | 'indisponible';
+  /** Température salon réellement utilisée dans le calcul. */
+  salonTempUsedC: number | null;
   /** Mode conseillé maintenant (1 = ne pas monter). */
   mode: 1 | 2 | 3;
   /** Phrase principale, calculée par l'application. */
@@ -915,7 +934,8 @@ export function startVerdict(
   now = Date.now(),
 ): StartVerdict {
   const unavailable = (why: string): StartVerdict => ({
-    status: 'indisponible', mode: 1, deltaHa: null, reasons: [why],
+    status: 'indisponible', mode: 1, deltaHa: null, salonTempUsedC: null,
+    reasons: [why],
     warnings: [], decision: null,
     // Connecté mais mesures pas encore fraîches/complètes (juste
     // pendant un transfert historique manuel
@@ -939,18 +959,27 @@ export function startVerdict(
     || incomingTempC === null || incomingRhPct === null) {
     return unavailable('Mesures salon ou air entrant incomplètes.');
   }
-  const salonHa = absoluteHumidity(salonTempC, salonRhPct);
+  // Température salon live en degrés entiers : corrigée de
+  // +0,5 °C dans tous les calculs du verdict (voir constante).
+  const salonTempUsedC = Number.isInteger(salonTempC)
+    ? salonTempC + LIVE_SALON_TEMP_CORRECTION_C : salonTempC;
+  const salonHa = absoluteHumidity(salonTempUsedC, salonRhPct);
   const incomingHa = absoluteHumidity(incomingTempC, incomingRhPct);
   const deltaHa = salonHa !== null && incomingHa !== null
     ? salonHa - incomingHa : null;
   const decision = evaluateMode2(
     input.state ?? { phase: 'mode1', since: now },
     {
-      t: now, salonTempC, salonRhPct, incomingTempC, incomingRhPct,
+      t: now, salonTempC: salonTempUsedC, salonRhPct,
+      incomingTempC, incomingRhPct,
       deltaHa, seasonCode: input.seasonCode ?? null,
     },
     mode2Config(thresholds));
-  const values = `salon ${fmtFr(salonTempC, 1)} °C / ${fmtFr(salonRhPct)} % HR, `
+  const salonLabel = salonTempUsedC !== salonTempC
+    ? `salon ${fmtFr(salonTempC, 0)} °C Bluetooth, calculé à `
+      + `${fmtFr(salonTempUsedC, 1)} °C (résolution 1 °C)`
+    : `salon ${fmtFr(salonTempC, 1)} °C`;
+  const values = `${salonLabel} / ${fmtFr(salonRhPct)} % HR, `
     + `air entrant ${fmtFr(incomingTempC, 1)} °C / ${fmtFr(incomingRhPct)} % HR, `
     + `ΔHA ${deltaHa === null ? 'inconnu'
       : `${deltaHa >= 0 ? '+' : ''}${fmtFr(deltaHa, 2)} g/m³`}`;
@@ -968,7 +997,7 @@ export function startVerdict(
           : `Pas encore : rester en mode 1 (${values}).`;
   return {
     status: decision.mode >= 2 ? 'pret' : 'pas-encore',
-    mode: decision.mode, deltaHa, headline,
+    mode: decision.mode, deltaHa, salonTempUsedC, headline,
     reasons: decision.reasons, warnings: decision.warnings, decision,
   };
 }

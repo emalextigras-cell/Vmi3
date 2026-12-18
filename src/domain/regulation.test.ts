@@ -374,7 +374,7 @@ describe('profil horaire salon, nuit, verdict de démarrage', () => {
     // Médiane simple vaudrait 19, pondérée modeste (hier ×2) 22,
     // lissée 0,25x20 + 0,5x22 + 0,25x20 = 21 pour l'affichage.
     expect(profile[19]!.tempC).toBeCloseTo(21, 10);
-    // Décision d'entrée : quantile bas 25 % brut = 16 (deux jours
+    // Décision d'entrée : quantile bas 31,5 % brut = 16 (deux jours
     // froids sur quatre), jamais la valeur lissée optimiste.
     expect(profile[19]!.decisionTempC).toBe(16);
   });
@@ -403,14 +403,15 @@ describe('profil horaire salon, nuit, verdict de démarrage', () => {
   });
 
   it('planning : médiane chaude mais quantile bas froid, pas d’entrée', () => {
-    // 12 h sur 7 j : 3 jours froids anciens, 4 jours chauds.
-    // Médiane prévue 22 °C, quantile bas 17 °C : le planning ne
-    // doit pas annoncer de fenêtre sur une médiane optimiste.
+    // 12 h sur 7 j : 4 jours froids anciens, 3 jours chauds.
+    // Médiane prévue 22 °C, quantile bas 31,5 % à 17 °C : le
+    // planning ne doit pas annoncer de fenêtre sur une médiane
+    // optimiste.
     const records: VmiRecord[] = [];
     for (let d = 1; d <= 7; d++) {
       records.push(record({
         t: new Date(2026, 11, 15 - d, 12).getTime(),
-        salonTemp: d >= 5 ? 17 : 22, salonHumidity: 55,
+        salonTemp: d >= 4 ? 17 : 22, salonHumidity: 55,
       }));
     }
     const now = new Date(2026, 11, 15, 12, 30).getTime();
@@ -428,7 +429,7 @@ describe('profil horaire salon, nuit, verdict de démarrage', () => {
       && w.end > new Date(2026, 11, 15, 12).getTime());
     expect(noon!.mode).toBe(1);
     expect(noon!.salonTempC).toBeCloseTo(22, 10);
-    expect(noon!.details.join(' ')).toContain('quantile bas 25 %');
+    expect(noon!.details.join(' ')).toContain('quantile bas 31,5 %');
   });
 
   it('créneau limite étiqueté, raison principale seule en langage simple', () => {
@@ -589,7 +590,11 @@ describe('profil horaire salon, nuit, verdict de démarrage', () => {
     }, DEFAULT_THRESHOLDS, at18);
     expect(refused.status).toBe('pas-encore');
     expect(refused.mode).toBe(1);
-    expect(refused.deltaHa).toBeCloseTo(-0.48, 1);
+    // 18 °C Bluetooth entier corrigé à 18,5 °C dans le calcul
+    // (18/12/2026) : ΔHA -0,22 au lieu de -0,48 sans correction,
+    // toujours refusé, salon sous le seuil et écart négatif.
+    expect(refused.salonTempUsedC).toBe(18.5);
+    expect(refused.deltaHa).toBeCloseTo(-0.22, 1);
     expect(refused.reasons.join(' ')).toContain('sous le seuil');
     expect(refused.warnings.join(' ')).toContain('saturé');
 
@@ -646,6 +651,43 @@ describe('profil horaire salon, nuit, verdict de démarrage', () => {
       connected: true, at: at20 - 60 * 60_000, salonTempC: 22,
       salonRhPct: 50, incomingTempC: 7, incomingRhPct: 80,
     }, DEFAULT_THRESHOLDS, at20).status).toBe('indisponible');
+  });
+});
+
+describe('correction résolution 1 °C du salon live (18/12/2026)', () => {
+  it('cas réel : 19 °C Bluetooth, 20 °C télécommande, fenêtre non perdue', async () => {
+    const { startVerdict } = await import('./regulation');
+    const morning = new Date(2026, 11, 18, 8, 5).getTime();
+    // Alexis : Vmi3 19 °C / 51 %, télécommande 20 °C. Seuil
+    // d'entrée 19,5 °C : sans correction le verdict refusait
+    // pour le seul degré de résolution. Air entrant favorable
+    // construit pour isoler l'effet température.
+    const verdict = startVerdict({
+      connected: true, at: morning, salonTempC: 19, salonRhPct: 51,
+      incomingTempC: 8, incomingRhPct: 80, seasonCode: 1,
+    }, DEFAULT_THRESHOLDS, morning);
+    expect(verdict.salonTempUsedC).toBe(19.5);
+    expect(verdict.status).toBe('pret');
+    expect(verdict.headline).toContain('19 °C Bluetooth, calculé à 19,5 °C');
+    // Une température avec décimales n'est pas corrigée : 19,2 °C
+    // reste sous le seuil d'entrée.
+    const decimal = startVerdict({
+      connected: true, at: morning, salonTempC: 19.2, salonRhPct: 51,
+      incomingTempC: 8, incomingRhPct: 80, seasonCode: 1,
+    }, DEFAULT_THRESHOLDS, morning);
+    expect(decimal.salonTempUsedC).toBe(19.2);
+    expect(decimal.status).toBe('pas-encore');
+    // Sortie de confort : 19 °C Bluetooth (calculé 19,5) ne sort
+    // pas une fenêtre en cours, 18 °C (calculé 18,5) sort.
+    const inWindow = { phase: 'mode2' as const, since: morning - 2 * H };
+    expect(startVerdict({
+      connected: true, at: morning, salonTempC: 19, salonRhPct: 51,
+      incomingTempC: 8, incomingRhPct: 80, seasonCode: 1, state: inWindow,
+    }, DEFAULT_THRESHOLDS, morning).status).toBe('pret');
+    expect(startVerdict({
+      connected: true, at: morning, salonTempC: 18, salonRhPct: 51,
+      incomingTempC: 8, incomingRhPct: 80, seasonCode: 1, state: inWindow,
+    }, DEFAULT_THRESHOLDS, morning).status).toBe('pas-encore');
   });
 });
 
