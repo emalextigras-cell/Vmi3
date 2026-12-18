@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { VmiRecord } from './records';
 import { prepareRows } from './quality';
 import {
-  applyAnalysisFloor, dailyProgramme, forecastAgeLabel, nominalAirflow,
+  applyAnalysisFloor, dailyProgramme, fetchForecast, forecastAgeLabel, nominalAirflow,
   parseAnalysisFloor, parseOpenMeteo, parseThresholds,
   regulationSummary, summarizeBySeasonMode, zonedCivilTimeToUtc,
   DEFAULT_THRESHOLDS, type Forecast,
@@ -109,6 +109,15 @@ describe('météo Open-Meteo', () => {
     expect(forecastAgeLabel(base, base + 65 * 60_000)).toBe('il y a 1 h 05');
     expect(parseOpenMeteo(null)).toBeNull();
     expect(parseOpenMeteo({ hourly: { time: 'x' } })).toBeNull();
+  });
+
+  it('réseau qui pend : délai borné, repli historique (null)', async () => {
+    const hanging = ((_url: string, init?: RequestInit) =>
+      new Promise((_resolve, reject) => {
+        init?.signal?.addEventListener('abort', () =>
+          reject(new DOMException('aborted', 'AbortError')));
+      })) as typeof fetch;
+    await expect(fetchForecast(hanging, 20)).resolves.toBeNull();
   });
 });
 

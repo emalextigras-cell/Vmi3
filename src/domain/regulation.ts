@@ -355,16 +355,28 @@ export function parseOpenMeteo(json: unknown, fetchedAt = Date.now()): Forecast 
   return hours.length ? { hours, fetchedAt } : null;
 }
 
-/** Récupère les prévisions ; null sans réseau ou réponse invalide. */
+/** Délai maximal de récupération météo : au-delà, repli historique. */
+export const FORECAST_TIMEOUT_MS = 10_000;
+
+/** Récupère les prévisions ; null sans réseau, réponse invalide ou
+ * délai dépassé (le programme retombe alors sur l'historique seul,
+ * dit explicitement, au lieu de rester « en cours » indéfiniment). */
 export async function fetchForecast(
   fetchFn: typeof fetch = fetch,
+  timeoutMs = FORECAST_TIMEOUT_MS,
 ): Promise<Forecast | null> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    const response = await fetchFn(openMeteoUrl(), { cache: 'no-store' });
+    const response = await fetchFn(openMeteoUrl(), {
+      cache: 'no-store', signal: controller.signal,
+    });
     if (!response.ok) return null;
     return parseOpenMeteo(await response.json());
   } catch {
     return null;
+  } finally {
+    clearTimeout(timer);
   }
 }
 
