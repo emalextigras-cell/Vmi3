@@ -25,12 +25,19 @@
  * complète sur mesures fraîches avant reprise éventuelle.
  */
 import type { PreparedRow } from './quality';
+import {
+  DELTA_HA_ENTREE_PAR_DEGRE, DELTA_HA_ENTREE_PLANCHER,
+  DELTA_HA_SORTIE_PAR_DEGRE, DELTA_HA_SORTIE_PLANCHER,
+  DUREE_MAX_MODE2_MS, DUREE_MIN_MODE2_MS, MARGE_ENTREE_EXT_C,
+  MARGE_ENTREE_SALON_C, NUIT_DEBUT_H, NUIT_FIN_H, PAUSE_MODE2_MS,
+  SEUIL_ENTREE_HR_SALON_PCT, SEUIL_SORTIE_HR_SALON_PCT,
+} from './seuils';
 
-export const MODE2_ENTRY_RH_PCT = 50;
-export const MODE2_EXIT_RH_PCT = 45;
-export const MODE2_MIN_MS = 3_600_000;
-export const MODE2_MAX_MS = 4 * 3_600_000;
-export const MODE2_PAUSE_MS = 3_600_000;
+export const MODE2_ENTRY_RH_PCT = SEUIL_ENTREE_HR_SALON_PCT;
+export const MODE2_EXIT_RH_PCT = SEUIL_SORTIE_HR_SALON_PCT;
+export const MODE2_MIN_MS = DUREE_MIN_MODE2_MS;
+export const MODE2_MAX_MS = DUREE_MAX_MODE2_MS;
+export const MODE2_PAUSE_MS = PAUSE_MODE2_MS;
 
 export interface Mode2Config {
   /** Seuil salon de sortie, réglable (défaut 19 °C) ; entrée +0,5. */
@@ -83,7 +90,7 @@ export interface Mode2Decision {
 
 export const isNightHour = (t: number): boolean => {
   const hour = new Date(t).getHours();
-  return hour >= 22 || hour < 6;
+  return hour >= NUIT_DEBUT_H || hour < NUIT_FIN_H;
 };
 
 /** Nuit hors hiver possible (été/intersaison), étiquetée non validée. */
@@ -125,8 +132,8 @@ export function deltaHaThresholds(
   }
   const absDeltaT = Math.abs(salonTempC - incomingTempC);
   return {
-    entry: Math.max(1, 0.09 * absDeltaT),
-    exit: Math.max(0.5, 0.045 * absDeltaT),
+    entry: Math.max(DELTA_HA_ENTREE_PLANCHER, DELTA_HA_ENTREE_PAR_DEGRE * absDeltaT),
+    exit: Math.max(DELTA_HA_SORTIE_PLANCHER, DELTA_HA_SORTIE_PAR_DEGRE * absDeltaT),
   };
 }
 
@@ -153,7 +160,7 @@ function entryBlockers(c: Mode2Conditions, config: Mode2Config): { category: str
   const blockers: { category: string; text: string }[] = [];
   const add = (category: string, text: string): void => { blockers.push({ category, text }); };
   const { entry } = deltaHaThresholds(c.salonTempC, c.incomingTempC);
-  const outdoorEntry = config.outdoorExitTempC + 1;
+  const outdoorEntry = config.outdoorExitTempC + MARGE_ENTREE_EXT_C;
   // Nuit bloquante seulement en hiver (Saison 1), saison inconnue
   // (prudence), ou extérieur trop froid sous le seuil d'entrée.
   // Été/intersaison douce : fenêtre nocturne possible, mêmes
@@ -175,7 +182,7 @@ function entryBlockers(c: Mode2Conditions, config: Mode2Config): { category: str
       `pas assez d’humidité à évacuer : salon à ${fmtRh(c.salonRhPct)} % HR, `
       + `entrée à partir de ${MODE2_ENTRY_RH_PCT} % (sortie à ${MODE2_EXIT_RH_PCT} %)`);
   }
-  const salonEntry = config.salonExitTempC + 0.5;
+  const salonEntry = config.salonExitTempC + MARGE_ENTREE_SALON_C;
   if (c.salonTempC === null) add('inconnu', 'température du salon inconnue');
   else if (c.salonTempC < salonEntry) {
     add('salon-froid',
@@ -381,3 +388,6 @@ export function deriveMode2State(rows: PreparedRow[], now: number): Mode2State {
   }
   return { phase: 'mode1', since: last.record.t };
 }
+
+/** Alias français de la fonction pure d'évaluation, étape 2 du 18/12/2026. Horloge portée par conditions.t, aucun Date.now() interne. */
+export const evaluerMode2 = evaluateMode2;

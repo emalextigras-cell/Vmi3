@@ -29,6 +29,7 @@
  * Tous les seuils sont des heuristiques étiquetées et réglables.
  */
 import { usableValue, type PreparedRow } from './quality';
+import { FACTEUR_FENETRE_FRANCHE } from './seuils';
 import type { VmiRecord } from './records';
 import { absoluteHumidity } from './psychrometry';
 import { medianOfNullable, weightedMedian, weightedQuantile } from './statistics';
@@ -623,7 +624,8 @@ export function mode2Config(thresholds: TrialThresholds): Mode2Config {
  * verdict frais peut encore rattraper). Le planning anticipe, le
  * verdict sur mesures fraîches tranche.
  */
-export const PLANNING_FIRM_FACTOR = 1.5;
+/** @deprecated Alias de compatibilité depuis le 18/12/2026, utiliser FACTEUR_FENETRE_FRANCHE. */
+export const PLANNING_FIRM_FACTOR = FACTEUR_FENETRE_FRANCHE;
 
 const HEADLINES: Record<string, string> = {
   nuit: 'Nuit : rester en mode 1.',

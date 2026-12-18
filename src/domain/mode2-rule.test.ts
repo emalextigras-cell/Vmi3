@@ -226,3 +226,45 @@ describe('règle mode 2 validée 15/12/2026', () => {
     expect(cold.reasons.join(' ')).toContain('nuit trop froide');
   });
 });
+
+describe('étape 3 — bornes et cas tordus, raisons vérifiées', () => {
+  it('bornes nuit hiver 21 h 59, 22 h 00, 5 h 59, 6 h 00', () => {
+    expect(evaluateMode2(mode1, cond({ t: at(21, 59) }), config).action).toBe('entrer');
+    const night = evaluateMode2(mode1, cond({ t: at(22, 0) }), config);
+    expect(night.action).toBe('rester-mode1');
+    expect(night.reasons.join(' ')).toContain('nuit d’hiver');
+    expect(evaluateMode2(mode1, cond({ t: at(5, 59) }), config).reasons.join(' ')).toContain('nuit');
+    expect(evaluateMode2(mode1, cond({ t: at(6, 0) }), config).action).toBe('entrer');
+  });
+  it('pause 59, 60, 61 min et fenêtre max 3 h 59, 4 h 00', () => {
+    const pause: Mode2State = { phase: 'pause', since: at(18) };
+    expect(evaluateMode2(pause, cond({ t: at(18, 59) }), config).action).toBe('pause');
+    expect(evaluateMode2(pause, cond({ t: at(19, 0) }), config).action).toBe('entrer');
+    expect(evaluateMode2(pause, cond({ t: at(19, 1) }), config).action).toBe('entrer');
+    const inside: Mode2State = { phase: 'mode2', since: at(16) };
+    expect(evaluateMode2(inside, cond({ t: at(19, 59) }), config).action).toBe('rester-mode2');
+    const max = evaluateMode2(inside, cond({ t: at(20, 0) }), config);
+    expect(max.action).toBe('sortir');
+    expect(max.reasons.join(' ')).toContain('4 h');
+  });
+  it('saison inconnue : nuit bloquée, jour non bloqué', () => {
+    const night = evaluateMode2(mode1, cond({ t: at(23), seasonCode: null }), config);
+    expect(night.action).toBe('rester-mode1');
+    expect(night.reasons.join(' ')).toContain('saison VMI inconnue');
+    expect(evaluateMode2(mode1, cond({ t: at(12), seasonCode: null }), config).action).toBe('entrer');
+  });
+  it('HR salon 66 % en mode 2 : alerte, pas de sortie sur ce seul critère', () => {
+    const inside: Mode2State = { phase: 'mode2', since: at(19) };
+    const d = evaluateMode2(inside, cond({ salonRhPct: 66 }), config);
+    expect(d.action).toBe('rester-mode2');
+    expect(d.warnings.join(' ')).toContain('alerte humidité haute');
+  });
+  it('extérieur 5,9, 6,0, 6,1 °C et capteur manquant', () => {
+    expect(evaluateMode2(mode1, cond({ incomingTempC: 5.9, incomingRhPct: 60 }), config).reasons.join(' ')).toContain('extérieur');
+    expect(evaluateMode2(mode1, cond({ incomingTempC: 6, incomingRhPct: 60 }), config).action).toBe('entrer');
+    expect(evaluateMode2(mode1, cond({ incomingTempC: 6.1, incomingRhPct: 60 }), config).action).toBe('entrer');
+    const missing = evaluateMode2(mode1, cond({ salonTempC: null, deltaHa: null }), config);
+    expect(missing.action).toBe('rester-mode1');
+    expect(missing.reasons.join(' ')).toContain('inconnue');
+  });
+});

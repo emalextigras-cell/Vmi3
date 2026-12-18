@@ -200,6 +200,17 @@ export function RegulationSection({
         </table>
       </div>
       <details className="fold">
+        <summary>Modifications en observation, sans pouvoir bloquant</summary>
+        <p className="muted small">
+          Température prudente par dispersion, annonce limite dès 48 %,
+          stock d’humidité lent autour de 9 g/m³ : calculées et
+          affichées en observation, elles ne changent pas le verdict
+          frais. Fenêtre nocturne hors hiver : non validée.
+          Compteur de cycles dérivé des décisions persistées, jour
+          calendaire Europe/Paris, rétention un an glissant.
+        </p>
+      </details>
+      <details className="fold">
         <summary>Seuils de garde-fou (heuristiques réglables)</summary>
         <div className="actions">
           <label>Extérieur, sortie sous (°C){' '}
