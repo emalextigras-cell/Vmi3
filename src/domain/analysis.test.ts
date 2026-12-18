@@ -195,3 +195,45 @@ describe('heures favorables à l’assèchement (dryingHours)', () => {
     expect(result.best!.endHour).toBe(2);
   });
 });
+
+describe('export diagnostic v2 : verdict partagé et pondération durée', () => {
+  it('recette synthétique environ 58/4/38 : drying, marge selon p50 pondéré', () => {
+    const base = new Date(2026, 11, 1, 0).getTime();
+    const dry = { salonTemp: 20, salonHumidity: 50, incomingTemp: 8, incomingHumidity: 80 };
+    const neutral = { salonTemp: 20, salonHumidity: 50, incomingTemp: 15, incomingHumidity: 65 };
+    const humid = { salonTemp: 20, salonHumidity: 50, incomingTemp: 18, incomingHumidity: 90 };
+    const records: VmiRecord[] = [];
+    for (let h = 0; h <= 100; h++) {
+      const kind = h < 58 ? dry : h < 62 ? humid : neutral;
+      records.push(record({ t: base + h * 3_600_000, ...kind }));
+    }
+    const period = analyzePeriods(prepareRows(records).rows);
+    expect(period.verdictCode).toBe('drying');
+    expect(period.dryingShare!).toBeGreaterThan(0.5);
+    expect(period.humidifyingShare!).toBeLessThan(0.1);
+    expect(period.dryingShare! + period.humidifyingShare! + period.neutralShare!)
+      .toBeCloseTo(1, 6);
+    expect(period.medianDeltaHa).toBe(period.deltaHa.p50);
+    expect(period.marginWeak).toBe(Math.abs(period.deltaHa.p50!) < 1.5);
+    expect(period.verdict).toContain('franchement plus sec');
+    expect(period.verdict).toContain('pas l’état d’humidité de la maison');
+    expect(period.byTimeBand.reduce((sum, b) => sum + b.hours, 0))
+      .toBeCloseTo(period.observedMs / 3_600_000, 6);
+    expect(period.byMode[0]).toMatchObject({ mode: 1, records: 101 });
+    expect(period.byMode[0]!.paliers[0]!.palier).toBe(3);
+  });
+
+  it('cas mixed et indicative si lacunes > 20 %', () => {
+    const base = new Date(2026, 11, 1, 0).getTime();
+    const dry = { salonTemp: 20, salonHumidity: 50, incomingTemp: 8, incomingHumidity: 80 };
+    const humid = { salonTemp: 20, salonHumidity: 50, incomingTemp: 18, incomingHumidity: 90 };
+    const records: VmiRecord[] = [];
+    for (let h = 0; h <= 30; h++) records.push(record({ t: base + h * 3_600_000, ...dry }));
+    for (let h = 60; h <= 90; h++) records.push(record({ t: base + h * 3_600_000, ...humid }));
+    const period = analyzePeriods(prepareRows(records).rows);
+    expect(period.verdictCode).toBe('mixed');
+    expect(period.gapShare!).toBeGreaterThan(0.2);
+    expect(period.indicative).toBe(true);
+    expect(period.verdict).toContain('indicatif');
+  });
+});

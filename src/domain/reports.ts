@@ -8,7 +8,7 @@
  * et ce qu'elle ne contient pas.
  */
 import { usableValue, type PreparedRow, type QualityReport } from './quality';
-import type { PeriodAnalysis } from './analysis';
+import { PERIOD_VERDICT_THRESHOLDS, type PeriodAnalysis } from './analysis';
 import { dedupeRecords, isValidRecord, type VmiRecord } from './records';
 
 const fr = (value: number | null, digits = 2): string =>
@@ -357,6 +357,20 @@ export function parseBackup(json: string): RestoredBackup {
   throw new Error('Sauvegarde non reconnue (ni Vmi3 v4, ni Vmi2 v1-v3).');
 }
 
+/** Doublons exacts hors relevés d’événement (event non nul exclu). */
+function realDuplicates(rows: PreparedRow[]): number {
+  const seen = new Set<string>();
+  let duplicates = 0;
+  for (const { record: r } of rows) {
+    if (r.event !== null && r.event !== 0) continue;
+    const key = [r.t, r.mode, r.speedCode, r.airflow, r.salonTemp,
+      r.salonHumidity, r.incomingTemp, r.incomingHumidity].join('|');
+    if (seen.has(key)) duplicates++;
+    else seen.add(key);
+  }
+  return duplicates;
+}
+
 /** Diagnostic IA JSON assaini : aucun payload brut, aucune source originale. */
 export function aiDiagnostic(
   rows: PreparedRow[], quality: QualityReport, period: PeriodAnalysis,
@@ -364,22 +378,24 @@ export function aiDiagnostic(
 ): string {
   const first = rows[0]?.record;
   const last = rows[rows.length - 1]?.record;
-  // Un horodatage reconstruit futur (heure d'horloge fausse décalée,
-  // cas 14/12/2026 : couverture « jusqu'à 12:59 » générée à 12:58) ne
-  // doit pas être présenté comme une borne présente : borne affichée
-  // plafonnée à maintenant, horodatage brut conservé à côté.
   const futureCapped = last !== undefined && last.t > now;
   const doc = {
     schema: 'vmi3-ai-diagnostic',
-    version: 1,
+    version: 2,
     generatedAt: new Date().toISOString(),
     conventions: {
-      deltaHa: 'HA salon − HA air entrant (g/m³), positif = air entrant plus sec',
+      deltaHa: 'HA salon − HA air entrant (g/m³), positif = air entrant plus sec ; « franchement plus sec » = ΔHA > +1 g/m³, « franchement plus humide » = ΔHA < −1 g/m³',
       psychrometry: 'Magnus eau 17,62/243,12, glace sous 0 °C 21,875/265,5 ; HA = 216,7·e/(T+273,15)',
-      mode: 'code mode brut (0 arrêt, 1 Eco, 2 Standard, 3 Comfort selon documentation publique EnOcean, non confirmé sur firmware 6.4.2), pas la vitesse manuelle',
+      modePalierDebit: 'Mode, palier interne et débit nominal sont trois notions distinctes. Le mode est le code brut ; chaque mode comporte 5 paliers internes. Mode 0 = arrêt, supposé, non observé sur cette installation. Débit nominal ou théorique, pas mesuré.',
+      modeComparison: 'Comparaison entre modes descriptive seulement. Météo, occupation et chauffes ne sont pas neutralisées. Ne pas conclure qu’un mode assèche mieux sans paires comparables définies.',
+      verdict: 'Le verdict décrit l’air apporté par la VMI, pas l’état d’humidité de la maison (poêle, murs et occupation comptent aussi).',
+      denominators: 'Parts de séchage, d’humidification et de neutre sur le temps couvert ; shareAbove50 et shareAbove65 portent sur le temps couvert de la sonde salon, shareAbove95 sur le temps couvert de la sonde air entrant ; gapShare sur la période couverte + lacunes ; reconstructedShare sur les relevés de la tranche. Percentiles et médianes pondérés par la durée des sous-segments interpolés (valeur au milieu), trous > 2 h exclus ; nominalAirflowMedian est une médiane de relevés, unique exception à la pondération par la durée.',
+      placeholders: 'Les placeholders suspects sont des relevés, distincts des lacunes qui sont des durées sans extrapolation.',
+      realDuplicates: 'Même horodatage et mêmes mode, palier, débit nominal, températures et humidités salon/entrant ; relevés avec event non nul exclus, car événement, changement de mode et mise à l’heure ne sont pas distinguables de façon fiable dans les champs préparés.',
       probes: 'P0 sortie résistances et P1 entrée d’air documentées selon documentation publique EnOcean, non confirmé sur firmware 6.4.2 ; salon assistant supposé',
       threshold: 'ΔHA ±1 g/m³ = heuristique de l’ordre de l’incertitude des sondes',
     },
+    thresholds: { ...PERIOD_VERDICT_THRESHOLDS },
     coverage: {
       records: quality.total,
       usablePairs: quality.usablePairs,
@@ -392,6 +408,7 @@ export function aiDiagnostic(
       toRawTimestamp: futureCapped && last ? isoLocal(last.t) : null,
       futureTimestampCapped: futureCapped,
       reconstructedDates: rows.filter((r) => r.record.reconstructed).length,
+      realDuplicates: realDuplicates(rows),
     },
     period: {
       medianDeltaHa: period.medianDeltaHa,
@@ -400,9 +417,21 @@ export function aiDiagnostic(
       humidifyingHours: period.humidifyingMs / 3_600_000,
       neutralHours: period.neutralMs / 3_600_000,
       gapHours: period.gapMs / 3_600_000,
+      dryingShare: period.dryingShare ?? null,
+      humidifyingShare: period.humidifyingShare ?? null,
+      neutralShare: period.neutralShare ?? null,
+      gapShare: period.gapShare ?? null,
       coverage: period.coverage,
       verdict: period.verdict,
+      verdictCode: period.verdictCode ?? null,
+      marginWeak: period.marginWeak ?? null,
+      indicative: period.indicative ?? null,
     },
+    deltaHa: period.deltaHa ?? null,
+    salonRh: period.salonRh ?? null,
+    incomingRh: period.incomingRh ?? null,
+    byTimeBand: period.byTimeBand ?? [],
+    byMode: period.byMode ?? [],
   };
   return JSON.stringify(doc, null, 2);
 }
@@ -429,7 +458,7 @@ export function textReport(
     '',
     '## Hygrométrie',
     '',
-    `- ΔHA médian (salon − air entrant) : ${num(period.medianDeltaHa, 'g/m³', 2)}`,
+    `- ΔHA médian pondéré par la durée (salon − air entrant) : ${num(period.medianDeltaHa, 'g/m³', 2)}`,
     `- Humidité relative salon médiane : ${num(period.medianSalonRh, '%', 0)}`,
     `- Température salon médiane : ${num(period.medianSalonTemp, '°C')}`,
     `- Régime asséchant : ${hours(period.dryingMs)} h ; humidifiant : `

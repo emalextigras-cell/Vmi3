@@ -10,7 +10,7 @@
  * constats descriptifs chiffrés, des seuils heuristiques étiquetés comme
  * tels et un niveau de confiance dérivé de la couverture et de la qualité.
  */
-import { DELTA_HA_THRESHOLD, type PeriodAnalysis, type WeeklyDiagnostic } from './analysis';
+import { DELTA_HA_THRESHOLD, periodVerdict, type PeriodAnalysis, type WeeklyDiagnostic } from './analysis';
 import type { QualityReport } from './quality';
 import type { VmiRecord } from './records';
 import { median } from './statistics';
@@ -149,26 +149,26 @@ export function buildAssistantSummary(input: AssistantInput): AssistantSummary {
     || period.medianDeltaHa === null || observed <= 0;
 
   // --- Régime hygrométrique -------------------------------------------------
-  const dryingDominant = period.medianDeltaHa !== null
-    && period.medianDeltaHa > DELTA_HA_THRESHOLD
-    && dryingShare !== null && dryingShare >= 0.6;
-  const humidifyingDominant = period.medianDeltaHa !== null
-    && period.medianDeltaHa < -DELTA_HA_THRESHOLD
-    && humidifyingShare !== null && humidifyingShare >= 0.6;
+  const sharedVerdict = periodVerdict({
+    coverage: period.coverage, dryingShare, humidifyingShare, neutralShare,
+    gapShare, medianDeltaHa: period.medianDeltaHa,
+  });
+  const dryingDominant = sharedVerdict.code === 'drying';
+  const humidifyingDominant = sharedVerdict.code === 'humidifying';
   if (period.medianDeltaHa !== null && dryingShare !== null
     && humidifyingShare !== null && neutralShare !== null) {
     findings.push({
       level: dryingDominant ? 'ok' : 'info',
       title: dryingDominant
-        ? 'Régime plutôt asséchant sur la période'
+        ? 'Air apporté plutôt asséchant sur la période'
         : humidifyingDominant
           ? 'Air entrant souvent plus humide que l’intérieur'
-          : 'Régime mixte ou neutre sur la période',
-      detail: `ΔHA médian (salon − air entrant) : ${signed(period.medianDeltaHa)} g/m³ ; `
+          : 'Air apporté mixte sur la période',
+      detail: `ΔHA médian pondéré (salon − air entrant) : ${signed(period.medianDeltaHa)} g/m³ ; `
         + `durées observées : asséchant ${pct(dryingShare)}, `
         + `humidifiant ${pct(humidifyingShare)}, neutre ${pct(neutralShare)} `
         + `(seuil ±${fmt(DELTA_HA_THRESHOLD, 0)} g/m³, de l’ordre de l’incertitude des sondes). `
-        + period.verdict,
+        + sharedVerdict.text,
     });
   } else {
     findings.push({
@@ -360,7 +360,7 @@ export function buildAssistantSummary(input: AssistantInput): AssistantSummary {
   } else if (state === 'watch') {
     headline = 'Points de vigilance sur la période analysée';
   } else if (dryingDominant) {
-    headline = 'Régime plutôt asséchant, aucun signal prioritaire';
+    headline = 'Air apporté plutôt asséchant, aucun signal prioritaire';
   } else {
     headline = 'Aucun signal prioritaire sur la période analysée';
   }

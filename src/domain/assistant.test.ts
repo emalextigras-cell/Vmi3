@@ -9,12 +9,17 @@ const HOUR = 3_600_000;
 
 function period(partial: Partial<PeriodAnalysis> = {}): PeriodAnalysis {
   return {
-    dryingMs: 80 * HOUR, humidifyingMs: 10 * HOUR, neutralMs: 10 * HOUR,
+    dryingMs: 80 * HOUR, humidifyingMs: 5 * HOUR, neutralMs: 15 * HOUR,
     gapMs: 0, observedMs: 100 * HOUR,
     medianDeltaHa: 2.4, medianSalonRh: 52, medianSalonTemp: 19,
     medianIncomingTemp: 8, medianDewOut: 2,
     pairs: 200, days: 10, coverage: 'élevée',
-    verdict: 'Potentiel d’assèchement : l’air entrant est le plus souvent plus sec que l’air intérieur.',
+    verdict: 'L’air entrant est franchement plus sec que le salon 80 % du temps couvert (médiane pondérée +2,4 g/m³). Cela décrit l’air apporté, pas l’état d’humidité de la maison.',
+    verdictCode: 'drying', dryingShare: 0.8, humidifyingShare: 0.1,
+    neutralShare: 0.1, gapShare: 0, marginWeak: false, indicative: false,
+    deltaHa: { p10: 1.2, p25: 1.8, p50: 2.4, p75: 3, p90: 3.6 },
+    salonRh: { p10: 45, p50: 52, p90: 60, shareAbove50: 0.6, shareAbove65: 0.05 },
+    incomingRh: { shareAbove95: 0.2 }, byTimeBand: [], byMode: [],
     ...partial,
   };
 }
@@ -174,9 +179,9 @@ describe('assistant / accueil décisionnel', () => {
   it('régime humidifiant dominant : constat descriptif et point de vigilance', () => {
     const summary = buildAssistantSummary(input({
       period: period({
-        dryingMs: 10 * HOUR, humidifyingMs: 80 * HOUR, neutralMs: 10 * HOUR,
+        dryingMs: 5 * HOUR, humidifyingMs: 80 * HOUR, neutralMs: 15 * HOUR,
         medianDeltaHa: -2.1, medianSalonRh: 58,
-        verdict: 'Potentiel d’humidification : l’air entrant est le plus souvent plus humide que l’air intérieur.',
+        verdict: 'L’air entrant est franchement plus humide que le salon 80 % du temps couvert.', verdictCode: 'humidifying',
       }),
       recentSalonRh: 59,
     }));

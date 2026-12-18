@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { prepareRows } from './quality';
+import { analyzePeriods } from './analysis';
 import type { VmiRecord } from './records';
 import {
   aiDiagnostic, analyticCsv, BACKUP_SOURCE_ARCHIVES_MAX_BYTES, makeBackup, parseBackup, textReport,
@@ -251,5 +252,38 @@ describe('couverture rapport/diagnostic IA : horodatage futur borné', () => {
     expect(doc.coverage.futureTimestampCapped).toBe(true);
     expect(textReport(rows, quality, period, 'stable', now))
       .toContain('couverture bornée à maintenant');
+  });
+});
+
+
+describe('diagnostic IA v2', () => {
+  it('version 2, seuils, percentiles, tranches, modes et doublons réels', () => {
+    const base = new Date(2026, 11, 1, 0).getTime();
+    const records = Array.from({ length: 72 }, (_, h) => record({
+      t: base + h * 3_600_000, salonTemp: 20, salonHumidity: 50,
+      incomingTemp: 8, incomingHumidity: 80,
+    }));
+    records.push({ ...records[10]! });
+    records.push({ ...records[11]!, event: 33 });
+    records.push({ ...records[12]!, speedCode: 2, airflow: 74 });
+    const { rows, quality } = prepareRows(records);
+    const period = analyzePeriods(rows);
+    const doc = JSON.parse(aiDiagnostic(rows, quality, period));
+    expect(doc.version).toBe(2);
+    expect(doc.thresholds).toMatchObject({ deltaHaNoise: 1, dryingShareMin: 0.5 });
+    expect(doc.period.verdictCode).toBe('drying');
+    expect(doc.period.medianDeltaHa).toBe(doc.deltaHa.p50);
+    expect(doc.salonRh.shareAbove50).toBeGreaterThan(0.9);
+    expect(doc.incomingRh.shareAbove95).toBe(0);
+    expect(doc.byTimeBand).toHaveLength(4);
+    expect(doc.byTimeBand.find((b: { band: string }) => b.band === 'evening')?.medianDeltaHa).not.toBeNull();
+    expect(doc.byMode[0]).toMatchObject({ mode: 1, nominalAirflowMedian: 121 });
+    expect(doc.coverage.realDuplicates).toBe(1);
+    expect(JSON.stringify(doc.conventions)).not.toContain('Eco');
+    expect(doc.conventions.modePalierDebit).toContain('5 paliers internes');
+    expect(doc.conventions.denominators).toContain('shareAbove50 et shareAbove65 portent sur le temps couvert de la sonde salon');
+    expect(doc.conventions.denominators).toContain('shareAbove95 sur le temps couvert de la sonde air entrant');
+    expect(doc.conventions.denominators).toContain('nominalAirflowMedian est une médiane de relevés, unique exception à la pondération par la durée');
+    expect(textReport(rows, quality, period, 'stable')).toContain('franchement plus sec');
   });
 });

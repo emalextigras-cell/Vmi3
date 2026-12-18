@@ -9,10 +9,35 @@
  * - énergie = estimation étiquetée, préchauffage exclu, jamais un total.
  */
 import { usableValue, type PreparedRow } from './quality';
-import { median, medianOfNullable } from './statistics';
+import { median, medianOfNullable, weightedQuantile } from './statistics';
 
 export const DELTA_HA_THRESHOLD = 1; // g/m³, heuristique ~ incertitude sondes
 const MAX_GAP_MS = 2 * 3_600_000;
+
+export type PeriodVerdictCode = 'drying' | 'humidifying' | 'mixed' | 'insufficient';
+
+export interface WeightedPercentiles {
+  p10: number | null; p25: number | null; p50: number | null;
+  p75: number | null; p90: number | null;
+}
+
+export interface TimeBandDiagnostic {
+  band: 'night' | 'morning' | 'afternoon' | 'evening';
+  hours: number;
+  medianDeltaHa: number | null;
+  medianSalonRh: number | null;
+  dryingShare: number | null;
+  reconstructedShare: number | null;
+}
+
+export interface ModeDiagnostic {
+  mode: number;
+  records: number;
+  hours: number;
+  medianDeltaHa: number | null;
+  paliers: { palier: number; hours: number }[];
+  nominalAirflowMedian: number | null;
+}
 
 export interface PeriodAnalysis {
   dryingMs: number;
@@ -29,26 +54,109 @@ export interface PeriodAnalysis {
   days: number;
   coverage: 'faible' | 'modérée' | 'élevée';
   verdict: string;
+  verdictCode: PeriodVerdictCode;
+  dryingShare: number | null;
+  humidifyingShare: number | null;
+  neutralShare: number | null;
+  gapShare: number | null;
+  marginWeak: boolean;
+  indicative: boolean;
+  deltaHa: WeightedPercentiles;
+  salonRh: { p10: number | null; p50: number | null; p90: number | null;
+    shareAbove50: number | null; shareAbove65: number | null };
+  incomingRh: { shareAbove95: number | null };
+  byTimeBand: TimeBandDiagnostic[];
+  byMode: ModeDiagnostic[];
 }
 
-/** Durées par régime via interpolation linéaire de ΔHA entre relevés. */
-export function analyzePeriods(rows: PreparedRow[]): PeriodAnalysis {
-  const usable = rows.filter((r) => r.psychro.deltaHa !== null);
-  let drying = 0;
-  let humidifying = 0;
-  let neutral = 0;
-  let gap = 0;
+export const PERIOD_VERDICT_THRESHOLDS = {
+  deltaHaNoise: DELTA_HA_THRESHOLD,
+  dryingShareMin: 0.5,
+  humidifyingShareMax: 0.1,
+  weakMarginMedian: 1.5,
+  gapShareMax: 0.2,
+} as const;
+
+const fmtFr = (value: number, digits = 1): string =>
+  value.toFixed(digits).replace('.', ',');
+const signedFr = (value: number): string =>
+  `${value > 0 ? '+' : ''}${fmtFr(value, 1)}`;
+
+/** Source unique du verdict de période (export, rapport, assistant). */
+export function periodVerdict(input: {
+  coverage: PeriodAnalysis['coverage'];
+  dryingShare: number | null;
+  humidifyingShare: number | null;
+  neutralShare: number | null;
+  gapShare: number | null;
+  medianDeltaHa: number | null;
+}): { code: PeriodVerdictCode; marginWeak: boolean; indicative: boolean; text: string } {
+  const marginWeak = input.medianDeltaHa !== null
+    && Math.abs(input.medianDeltaHa) < PERIOD_VERDICT_THRESHOLDS.weakMarginMedian;
+  const indicative = input.gapShare !== null
+    && input.gapShare > PERIOD_VERDICT_THRESHOLDS.gapShareMax;
+  if (input.coverage === 'faible' || input.dryingShare === null
+    || input.humidifyingShare === null || input.medianDeltaHa === null) {
+    return { code: 'insufficient', marginWeak, indicative,
+      text: 'Données insuffisantes pour conclure (couverture faible).' };
+  }
+  const pct = (share: number): string => `${Math.round(share * 100)} %`;
+  const weak = marginWeak ? ', marge faible' : '';
+  const indic = indicative ? ' Résultat indicatif : les lacunes dépassent 20 % de la période.' : '';
+  if (input.dryingShare >= PERIOD_VERDICT_THRESHOLDS.dryingShareMin
+    && input.humidifyingShare < PERIOD_VERDICT_THRESHOLDS.humidifyingShareMax) {
+    return { code: 'drying', marginWeak, indicative,
+      text: `L’air entrant est franchement plus sec que le salon ${pct(input.dryingShare)} `
+        + `du temps couvert (médiane pondérée ${signedFr(input.medianDeltaHa)} g/m³${weak}). `
+        + `Cela décrit l’air apporté, pas l’état d’humidité de la maison.${indic}` };
+  }
+  if (input.humidifyingShare >= PERIOD_VERDICT_THRESHOLDS.dryingShareMin
+    && input.dryingShare < PERIOD_VERDICT_THRESHOLDS.humidifyingShareMax) {
+    return { code: 'humidifying', marginWeak, indicative,
+      text: `L’air entrant est franchement plus humide que le salon ${pct(input.humidifyingShare)} `
+        + `du temps couvert (médiane pondérée ${signedFr(input.medianDeltaHa)} g/m³${weak}). `
+        + `Cela décrit l’air apporté, pas l’état d’humidité de la maison.${indic}` };
+  }
+  return { code: 'mixed', marginWeak, indicative,
+    text: `Air apporté mixte sur le temps couvert : franchement plus sec ${pct(input.dryingShare)}, `
+      + `franchement plus humide ${pct(input.humidifyingShare)} `
+      + `(médiane pondérée ${signedFr(input.medianDeltaHa)} g/m³${weak}). `
+      + `Cela décrit l’air apporté, pas l’état d’humidité de la maison.${indic}` };
+}
+
+interface WeightedSegment { start: number; end: number; value: number; row: PreparedRow }
+
+function percentiles(segments: WeightedSegment[]): WeightedPercentiles {
+  const pairs = segments.map((s) => ({ value: s.value, weight: s.end - s.start }));
+  return {
+    p10: weightedQuantile(pairs, 0.1), p25: weightedQuantile(pairs, 0.25),
+    p50: weightedQuantile(pairs, 0.5), p75: weightedQuantile(pairs, 0.75),
+    p90: weightedQuantile(pairs, 0.9),
+  };
+}
+
+function shareAtLeast(segments: WeightedSegment[], threshold: number): number | null {
+  const total = segments.reduce((sum, s) => sum + s.end - s.start, 0);
+  if (total <= 0) return null;
+  return segments.filter((s) => s.value >= threshold)
+    .reduce((sum, s) => sum + s.end - s.start, 0) / total;
+}
+
+/** Segments interpolés <= 2 h, valeur au milieu ; découpage optionnel aux seuils. */
+function interpolatedSegments(
+  rows: PreparedRow[],
+  value: (row: PreparedRow) => number | null,
+  thresholds: number[] = [],
+): WeightedSegment[] {
+  const usable = rows.filter((r) => value(r) !== null);
+  const segments: WeightedSegment[] = [];
   for (let i = 1; i < usable.length; i++) {
-    const a = usable[i - 1]!;
-    const b = usable[i]!;
+    const a = usable[i - 1]!; const b = usable[i]!;
     const dt = b.record.t - a.record.t;
-    if (dt <= 0) continue;
-    if (dt > MAX_GAP_MS) { gap += dt; continue; }
-    const va = a.psychro.deltaHa!;
-    const vb = b.psychro.deltaHa!;
-    // Découpe du segment aux seuils ±1.
+    if (dt <= 0 || dt > MAX_GAP_MS) continue;
+    const va = value(a)!; const vb = value(b)!;
     const cuts = [0, 1];
-    for (const threshold of [DELTA_HA_THRESHOLD, -DELTA_HA_THRESHOLD]) {
+    for (const threshold of thresholds) {
       if (va !== vb) {
         const f = (threshold - va) / (vb - va);
         if (f > 0 && f < 1) cuts.push(f);
@@ -56,44 +164,163 @@ export function analyzePeriods(rows: PreparedRow[]): PeriodAnalysis {
     }
     cuts.sort((x, y) => x - y);
     for (let c = 1; c < cuts.length; c++) {
-      const mid = va + (vb - va) * ((cuts[c - 1]! + cuts[c]!) / 2);
-      const span = dt * (cuts[c]! - cuts[c - 1]!);
-      if (mid > DELTA_HA_THRESHOLD) drying += span;
-      else if (mid < -DELTA_HA_THRESHOLD) humidifying += span;
-      else neutral += span;
+      const f0 = cuts[c - 1]!; const f1 = cuts[c]!;
+      segments.push({
+        start: a.record.t + dt * f0, end: a.record.t + dt * f1,
+        value: va + (vb - va) * ((f0 + f1) / 2), row: a,
+      });
     }
+  }
+  return segments;
+}
+
+const TIME_BANDS = [
+  { band: 'night', start: 22, end: 6 },
+  { band: 'morning', start: 6, end: 12 },
+  { band: 'afternoon', start: 12, end: 18 },
+  { band: 'evening', start: 18, end: 22 },
+] as const;
+
+function bandAt(t: number): TimeBandDiagnostic['band'] {
+  const h = new Date(t).getHours();
+  if (h >= 22 || h < 6) return 'night';
+  if (h < 12) return 'morning';
+  if (h < 18) return 'afternoon';
+  return 'evening';
+}
+
+/** Découpe un segment aux bornes 6 h, 12 h, 18 h, 22 h locales. */
+function splitByTimeBand(segment: WeightedSegment): (WeightedSegment & { band: TimeBandDiagnostic['band'] })[] {
+  const cuts = [segment.start, segment.end];
+  const first = new Date(segment.start);
+  for (let dayOffset = -1; dayOffset <= 2; dayOffset++) {
+    for (const hour of [6, 12, 18, 22]) {
+      const t = new Date(first.getFullYear(), first.getMonth(), first.getDate() + dayOffset, hour).getTime();
+      if (t > segment.start && t < segment.end) cuts.push(t);
+    }
+  }
+  cuts.sort((a, b) => a - b);
+  return cuts.slice(1).map((end, i) => ({
+    ...segment, start: cuts[i]!, end, band: bandAt(cuts[i]!),
+  })).filter((s) => s.end > s.start);
+}
+
+/** Durées par régime via interpolation linéaire de ΔHA entre relevés. */
+export function analyzePeriods(rows: PreparedRow[]): PeriodAnalysis {
+  const usable = rows.filter((r) => r.psychro.deltaHa !== null);
+  const deltaSegments = interpolatedSegments(
+    rows, (r) => r.psychro.deltaHa, [DELTA_HA_THRESHOLD, -DELTA_HA_THRESHOLD]);
+  let drying = 0; let humidifying = 0; let neutral = 0; let gap = 0;
+  for (const segment of deltaSegments) {
+    const span = segment.end - segment.start;
+    if (segment.value > DELTA_HA_THRESHOLD) drying += span;
+    else if (segment.value < -DELTA_HA_THRESHOLD) humidifying += span;
+    else neutral += span;
+  }
+  for (let i = 1; i < usable.length; i++) {
+    const dt = usable[i]!.record.t - usable[i - 1]!.record.t;
+    if (dt > MAX_GAP_MS) gap += dt;
   }
   const observed = drying + humidifying + neutral;
   const days = new Set(usable.map((r) => dayKey(r.record.t))).size;
-  const medianDeltaHa = medianOfNullable(usable.map((r) => r.psychro.deltaHa));
+  const deltaHa = percentiles(deltaSegments);
+  const medianDeltaHa = deltaHa.p50;
   const coverageRatio = observed + gap > 0 ? observed / (observed + gap) : 0;
   const coverage: PeriodAnalysis['coverage'] =
     usable.length >= 60 && days >= 5 && coverageRatio >= 0.5 ? 'élevée'
       : usable.length >= 24 && days >= 2 ? 'modérée' : 'faible';
-  let verdict = 'Données insuffisantes pour conclure (couverture faible).';
-  if (coverage !== 'faible' && medianDeltaHa !== null && observed > 0) {
-    const dryingShare = drying / observed;
-    const humidifyingShare = humidifying / observed;
-    if (medianDeltaHa > DELTA_HA_THRESHOLD && dryingShare >= 0.6) {
-      verdict = 'Potentiel d’assèchement : l’air entrant est le plus souvent plus sec que l’air intérieur.';
-    } else if (medianDeltaHa < -DELTA_HA_THRESHOLD && humidifyingShare >= 0.6) {
-      verdict = 'Potentiel d’humidification : l’air entrant est le plus souvent plus humide que l’air intérieur.';
-    } else {
-      verdict = 'Régime mixte ou neutre : pas de dominance nette sur la période.';
+  const dryingShare = observed > 0 ? drying / observed : null;
+  const humidifyingShare = observed > 0 ? humidifying / observed : null;
+  const neutralShare = observed > 0 ? neutral / observed : null;
+  const gapShare = observed + gap > 0 ? gap / (observed + gap) : null;
+  const verdict = periodVerdict({
+    coverage, dryingShare, humidifyingShare, neutralShare, gapShare, medianDeltaHa,
+  });
+
+  const salonRhSegments = interpolatedSegments(rows, (r) => usableValue(r, 'salonHumidity'));
+  const salonRhPercentiles = percentiles(salonRhSegments);
+  const incomingRhSegments = interpolatedSegments(rows, (r) => usableValue(r, 'incomingHumidity'));
+
+  const deltaByBand = new Map<TimeBandDiagnostic['band'], WeightedSegment[]>();
+  const salonRhByBand = new Map<TimeBandDiagnostic['band'], WeightedSegment[]>();
+  for (const segment of deltaSegments) {
+    for (const part of splitByTimeBand(segment)) {
+      const group = deltaByBand.get(part.band) ?? []; group.push(part);
+      deltaByBand.set(part.band, group);
     }
   }
+  for (const segment of salonRhSegments) {
+    for (const part of splitByTimeBand(segment)) {
+      const group = salonRhByBand.get(part.band) ?? []; group.push(part);
+      salonRhByBand.set(part.band, group);
+    }
+  }
+  const byTimeBand = TIME_BANDS.map(({ band }) => {
+    const segments = deltaByBand.get(band) ?? [];
+    const ms = segments.reduce((sum, seg) => sum + seg.end - seg.start, 0);
+    const records = rows.filter((r) => bandAt(r.record.t) === band);
+    return {
+      band,
+      hours: ms / 3_600_000,
+      medianDeltaHa: percentiles(segments).p50,
+      medianSalonRh: percentiles(salonRhByBand.get(band) ?? []).p50,
+      dryingShare: ms > 0
+        ? segments.filter((seg) => seg.value > DELTA_HA_THRESHOLD)
+          .reduce((sum, seg) => sum + seg.end - seg.start, 0) / ms
+        : null,
+      reconstructedShare: records.length
+        ? records.filter((r) => r.record.reconstructed).length / records.length
+        : null,
+    };
+  });
+
+  const modeGroups = new Map<number, PreparedRow[]>();
+  for (const row of rows) {
+    if (row.record.mode === null) continue;
+    const group = modeGroups.get(row.record.mode) ?? []; group.push(row);
+    modeGroups.set(row.record.mode, group);
+  }
+  const byMode = [...modeGroups.entries()].sort(([a], [b]) => a - b).map(([mode, group]) => {
+    const segments = deltaSegments.filter((seg) => seg.row.record.mode === mode);
+    const palierMs = new Map<number, number>();
+    for (const segment of segments) {
+      const palier = segment.row.record.speedCode;
+      if (palier !== null) {
+        palierMs.set(palier, (palierMs.get(palier) ?? 0) + segment.end - segment.start);
+      }
+    }
+    return {
+      mode,
+      records: group.length,
+      hours: segments.reduce((sum, seg) => sum + seg.end - seg.start, 0) / 3_600_000,
+      medianDeltaHa: percentiles(segments).p50,
+      paliers: [...palierMs.entries()].sort(([a], [b]) => a - b)
+        .map(([palier, ms]) => ({ palier, hours: ms / 3_600_000 })),
+      // Médiane de relevés du débit nominal (pas mesuré), séparée du mode/palier.
+      nominalAirflowMedian: medianOfNullable(group.map((r) => r.record.airflow)),
+    };
+  });
+
   return {
     dryingMs: drying, humidifyingMs: humidifying, neutralMs: neutral, gapMs: gap,
     observedMs: observed, medianDeltaHa,
-    // Médianes T/HR via usableValue (placeholders 20 °C/50 %, pics et
-    // valeurs implausibles exclus), comme les graphiques ; les grandeurs
-    // psychrométriques (ΔHA, rosée) sont déjà calculées sur valeurs
-    // exploitables par prepareRows.
     medianSalonRh: medianOfNullable(rows.map((r) => usableValue(r, 'salonHumidity'))),
     medianSalonTemp: medianOfNullable(rows.map((r) => usableValue(r, 'salonTemp'))),
     medianIncomingTemp: medianOfNullable(rows.map((r) => usableValue(r, 'incomingTemp'))),
     medianDewOut: medianOfNullable(rows.map((r) => r.psychro.dewOut)),
-    pairs: usable.length, days, coverage, verdict,
+    pairs: usable.length, days, coverage,
+    verdict: verdict.text, verdictCode: verdict.code,
+    dryingShare, humidifyingShare, neutralShare, gapShare,
+    marginWeak: verdict.marginWeak, indicative: verdict.indicative,
+    deltaHa,
+    salonRh: {
+      p10: salonRhPercentiles.p10, p50: salonRhPercentiles.p50,
+      p90: salonRhPercentiles.p90,
+      shareAbove50: shareAtLeast(salonRhSegments, 50),
+      shareAbove65: shareAtLeast(salonRhSegments, 65),
+    },
+    incomingRh: { shareAbove95: shareAtLeast(incomingRhSegments, 95) },
+    byTimeBand, byMode,
   };
 }
 
