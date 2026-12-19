@@ -36,6 +36,7 @@ const HISTORY_STORE = 'history';
 const HISTORY_META_KEY = 'history-meta-v1';
 const IMPORTED_KEY = 'imported-records-v1';
 const CLOCK_JOURNAL_KEY = 'clock-journal-v1';
+const DECISION_LOGS_KEY = 'decision-logs-v1';
 /** Ouverture bornée : une base bloquée (autre onglet) ne doit pas pendre l'UI. */
 const OPEN_TIMEOUT_MS = 15_000;
 
@@ -530,4 +531,25 @@ export async function appendClockJournalEntry(
     });
   } catch { /* série rendue en mémoire, réessai au prochain transfert */ }
   return next;
+}
+
+// --- Journal décisions mode 2, branchement 19/12/2026 ---
+// Réutilise le store kv existant, aucun nouveau store, aucune migration
+// de schéma, historique intact. Écriture fire-and-forget côté appelant,
+// erreur rendue explicite, mode dégradé visible si ok=false.
+export async function loadDecisionLogs(): Promise<{ ok: boolean; entries: unknown[] }> {
+  try {
+    const value = await transact(['kv'], 'readonly', (tx) => (
+      requestToPromise(tx.objectStore('kv').get(DECISION_LOGS_KEY))));
+    return { ok: true, entries: Array.isArray(value) ? value : [] };
+  } catch { return { ok: false, entries: [] }; }
+}
+
+export async function saveDecisionLogs(entries: unknown[]): Promise<{ ok: boolean }> {
+  try {
+    await transact(['kv'], 'readwrite', async (tx) => {
+      tx.objectStore('kv').put(entries, DECISION_LOGS_KEY);
+    });
+    return { ok: true };
+  } catch { return { ok: false }; }
 }
