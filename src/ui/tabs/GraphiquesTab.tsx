@@ -67,16 +67,23 @@ export function GraphiquesTab({
           ]} />
           <ScatterChart title="Corrélation : écart d’humidité absolue selon la température salon"
             xLabel="Température salon (°C)" yLabel="ΔHA salon − entrant (g/m³)"
-            vLine={19.5} hLine={1} note="Chaque point est un relevé. Traits pointillés : salon 19,5 °C et ΔHA +1 g/m³. Le bassin favorable est en haut à droite, avec en plus humidité salon au moins 50 % et seuil ΔHA croissant avec l’écart de température."
+            vLine={19.5} hLine={1} note="Chaque point est un relevé, compté un par un, pas pondéré par la durée. Traits pointillés : salon 19,5 °C et ΔHA +1 g/m³. Le bassin favorable est en haut à droite, avec en plus humidité salon au moins 50 % et seuil ΔHA croissant avec l’écart de température."
             points={rows.flatMap((r) => {
               const temp = usableValue(r, 'salonTemp');
               return temp !== null && r.psychro.deltaHa !== null ? [{ x: temp, y: r.psychro.deltaHa }] : [];
             })} />
           <ScatterChart title="Corrélation : humidité absolue salon contre entrant" diagonal
             xLabel="HA air entrant (g/m³)" yLabel="HA salon (g/m³)"
-            note="Au-dessus de la diagonale, le salon contient plus d’eau que l’air entrant : ventiler assèche en absolu. En dessous, ventiler humidifie en absolu."
+            note="Chaque point est un relevé, compté un par un, pas pondéré par la durée. Au-dessus de la diagonale, le salon contient plus d’eau que l’air entrant : ventiler assèche en absolu. En dessous, ventiler humidifie en absolu."
             points={rows.flatMap((r) => r.psychro.haIn !== null && r.psychro.haOut !== null
               ? [{ x: r.psychro.haOut, y: r.psychro.haIn }] : [])} />
+          <ScatterChart title="Corrélation : écart d’humidité absolue selon l’humidité salon"
+            xLabel="Humidité salon (% HR)" yLabel="ΔHA salon − entrant (g/m³)"
+            vLine={50} hLine={1} note="Chaque point est un relevé, compté un par un, pas pondéré par la durée. Traits pointillés : humidité salon 50 % entrée et ΔHA +1 g/m³. Sortie à 45 %. Le bassin favorable est en haut à droite, avec en plus salon au moins 19,5 °C."
+            points={rows.flatMap((r) => {
+              const rh = usableValue(r, 'salonHumidity');
+              return rh !== null && r.psychro.deltaHa !== null ? [{ x: rh, y: r.psychro.deltaHa }] : [];
+            })} />
           <TimeChart title="Débit rapporté" unit="m³/h" series={[
             { label: 'Débit', color: 'var(--series-1)', points: rows.map((r) => ({ t: r.record.t, v: r.record.airflow })) },
           ]} />
