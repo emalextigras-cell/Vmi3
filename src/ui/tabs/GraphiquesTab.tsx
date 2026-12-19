@@ -67,10 +67,10 @@ export function GraphiquesTab({
           ]} />
           <ScatterChart title="Corrélation : écart d’humidité absolue selon la température salon"
             xLabel="Température salon (°C)" yLabel="ΔHA salon − entrant (g/m³)"
-            vLine={19.5} hLine={1} note="Chaque point est un relevé, compté un par un, pas pondéré par la durée. Traits pointillés : salon 19,5 °C et ΔHA +1 g/m³. Le bassin favorable est en haut à droite, avec en plus humidité salon au moins 50 % et seuil ΔHA croissant avec l’écart de température."
+            vLine={19.5} hLine={1} note="Chaque point est un relevé, compté un par un, pas pondéré par la durée. Points verts : humidité salon au moins 50 %. Traits pointillés : salon 19,5 °C et ΔHA +1 g/m³. Le bassin favorable est en haut à droite, points verts, avec seuil ΔHA croissant avec l’écart de température."
             points={rows.flatMap((r) => {
               const temp = usableValue(r, 'salonTemp');
-              return temp !== null && r.psychro.deltaHa !== null ? [{ x: temp, y: r.psychro.deltaHa }] : [];
+              const rh = usableValue(r, 'salonHumidity'); return temp !== null && r.psychro.deltaHa !== null ? [{ x: temp, y: r.psychro.deltaHa, highlight: rh !== null && rh >= 50 }] : [];
             })} />
           <ScatterChart title="Corrélation : humidité absolue salon contre entrant" diagonal
             xLabel="HA air entrant (g/m³)" yLabel="HA salon (g/m³)"

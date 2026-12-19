@@ -296,7 +296,7 @@ export function TimeChart({ title, unit, series, yMin, yMax, note }: Props): Rea
   );
 }
 
-export interface ScatterPoint { x: number; y: number; label?: string }
+export interface ScatterPoint { x: number; y: number; label?: string; highlight?: boolean }
 
 export function ScatterChart({ title, xLabel, yLabel, points, note, diagonal, vLine, hLine }: {
   title: string; xLabel: string; yLabel: string;
@@ -346,7 +346,7 @@ export function ScatterChart({ title, xLabel, yLabel, points, note, diagonal, vL
             <line x1={model.x(model.xMin + 1)} y1={model.y(model.yMin)} x2={model.x(model.xMax)} y2={model.y(model.yMax - 1)} stroke="var(--warn)" strokeDasharray="2 4" opacity="0.7" />
           </>}
           {model.shown.map((p) => (
-            <circle key={`${p.x}-${p.y}`} cx={model.x(p.x)} cy={model.y(p.y)} r="2" fill="var(--series-1)" opacity="0.55" />
+            <circle key={`${p.x}-${p.y}`} cx={model.x(p.x)} cy={model.y(p.y)} r="2" fill={p.highlight ? "var(--series-3)" : "var(--series-1)"} opacity={p.highlight ? 0.85 : 0.45} />
           ))}
         </svg>
       )}
