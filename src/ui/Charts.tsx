@@ -340,7 +340,11 @@ export function ScatterChart({ title, xLabel, yLabel, points, note, diagonal, vL
           })}
           {vLine !== undefined && <line x1={model.x(vLine)} y1={PAD.top} x2={model.x(vLine)} y2={H - PAD.bottom} stroke="var(--warn)" strokeDasharray="4 4" />}
           {hLine !== undefined && <line x1={PAD.left} y1={model.y(hLine)} x2={W - PAD.right} y2={model.y(hLine)} stroke="var(--warn)" strokeDasharray="4 4" />}
-          {diagonal && <line x1={model.x(model.xMin)} y1={model.y(model.yMin)} x2={model.x(model.xMax)} y2={model.y(model.yMax)} className="grid-line" strokeDasharray="4 4" />}
+          {diagonal && <>
+            <line x1={model.x(model.xMin)} y1={model.y(model.yMin)} x2={model.x(model.xMax)} y2={model.y(model.yMax)} className="grid-line" strokeDasharray="4 4" />
+            <line x1={model.x(model.xMin)} y1={model.y(model.yMin + 1)} x2={model.x(model.xMax - 1)} y2={model.y(model.yMax)} stroke="var(--warn)" strokeDasharray="2 4" opacity="0.7" />
+            <line x1={model.x(model.xMin + 1)} y1={model.y(model.yMin)} x2={model.x(model.xMax)} y2={model.y(model.yMax - 1)} stroke="var(--warn)" strokeDasharray="2 4" opacity="0.7" />
+          </>}
           {model.shown.map((p) => (
             <circle key={`${p.x}-${p.y}`} cx={model.x(p.x)} cy={model.y(p.y)} r="2" fill="var(--series-1)" opacity="0.55" />
           ))}

@@ -74,7 +74,7 @@ export function GraphiquesTab({
             })} />
           <ScatterChart title="Corrélation : humidité absolue salon contre entrant" diagonal
             xLabel="HA air entrant (g/m³)" yLabel="HA salon (g/m³)"
-            note="Chaque point est un relevé, compté un par un, pas pondéré par la durée. Au-dessus de la diagonale, le salon contient plus d’eau que l’air entrant : ventiler assèche en absolu. En dessous, ventiler humidifie en absolu."
+            note="Chaque point est un relevé, compté un par un, pas pondéré par la durée. Au-dessus de la diagonale, le salon contient plus d’eau que l’air entrant : ventiler assèche en absolu. En dessous, ventiler humidifie en absolu. Droites pointillées parallèles : ΔHA +1 et −1 g/m³, franchement sec au-dessus, franchement humide en dessous."
             points={rows.flatMap((r) => r.psychro.haIn !== null && r.psychro.haOut !== null
               ? [{ x: r.psychro.haOut, y: r.psychro.haIn }] : [])} />
           <ScatterChart title="Corrélation : écart d’humidité absolue selon l’humidité salon"
