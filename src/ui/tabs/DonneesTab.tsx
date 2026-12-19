@@ -10,7 +10,7 @@ import {
 } from '../../domain/period';
 import type { PreparedRow, QualityReport } from '../../domain/quality';
 import type { VmiRecord } from '../../domain/records';
-import { aiDiagnostic, analyticCsv, makeBackup, textReport } from '../../domain/reports';
+import { aiDiagnostic, analyticCsvBundle, makeBackup, textReport } from '../../domain/reports';
 import {
   base64ToBuffer, getArchive, requestPersistentStorage, saveImportedRecords,
   type PersistentStorageStatus, type SourceArchive,
@@ -19,6 +19,7 @@ import {
   historyRetentionLevel, HISTORY_MAX_ROWS, HISTORY_WARN_ROWS,
 } from '../../domain/history';
 import { Card, download } from '../common';
+import { nativeAppInfo } from '../native-services';
 
 const formatDate = (t: number): string => new Date(t).toLocaleDateString('fr-FR');
 const formatSize = (bytes: number): string => (bytes >= 1024 * 1024
@@ -222,9 +223,16 @@ export function DonneesTab({
       <h3>Rapports et exports (période : {periodLabel(periodSelection ?? presetPeriod(period))}, réglable dans Analyses)</h3>
       <div className="actions">
         <button type="button" disabled={periodRows.rows.length === 0}
-          onClick={() => void download('vmi-analytique.csv', analyticCsv(periodRows.rows),
-            'text/csv;charset=utf-8')}>
-          CSV analytique
+          onClick={() => void (async () => {
+            const info = await nativeAppInfo();
+            await download('vmi-analytique.zip', analyticCsvBundle(periodRows.rows, {
+              exportedAt: new Date(),
+              appVersion: info?.versionName ?? null,
+              appBuild: info?.versionCode ?? null,
+              timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+            }), 'application/zip');
+          })()}>
+          CSV analytique + dictionnaire (ZIP)
         </button>
         <button type="button" disabled={periodRows.rows.length === 0}
           onClick={() => void download('vmi-rapport.md',

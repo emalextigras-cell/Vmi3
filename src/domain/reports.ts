@@ -10,6 +10,7 @@
 import { usableValue, type PreparedRow, type QualityReport } from './quality';
 import { PERIOD_VERDICT_THRESHOLDS, type PeriodAnalysis } from './analysis';
 import { dedupeRecords, isValidRecord, type VmiRecord } from './records';
+import { zipStored } from './zip';
 
 const fr = (value: number | null, digits = 2): string =>
   value === null ? '' : value.toFixed(digits).replace('.', ',');
@@ -44,20 +45,26 @@ const EXCLUDED_FIELD_LABELS: Record<string, string> = {
  * Les valeurs brutes restent dans la sauvegarde et les archives sources,
  * pas dans ce CSV d'analyse.
  */
+export const ANALYTIC_CSV_SCHEMA_VERSION = 2;
+
+export const ANALYTIC_CSV_COLUMNS = [
+  'date_heure', 'salon_temp_C', 'salon_hum_rel_pct', 'salon_hum_abs_g_m3',
+  'salon_point_rosee_C', 'entrant_temp_C', 'entrant_hum_rel_pct',
+  'entrant_hum_abs_g_m3', 'delta_hum_abs_g_m3', 'sonde_p0_temp_C',
+  'sonde_p0_hum_rel_pct', 'exterieur_temp_C', 'mode_brut', 'vitesse_code',
+  'debit_m3_h', 'tachy_rpm', 'pwm', 'pression_moteur', 'cons_dp_brut',
+  'filtre_compteur_jours', 'prechauffage_taux_pct', 'evenement', 'indice_encrassement_pct',
+  'source', 'date_brute_vmi_plus', 'date_reconstruite',
+  'qualite_placeholder_suspect', 'champs_exclus_qualite',
+  'trmn_C_brut_moyenne_longue_supposee', 'sonde_p0_hum_abs_constructeur_non_utilisee',
+  'entrant_hum_abs_constructeur_non_utilisee', 'assistant_attenuation_brute_supposee',
+  'assistant_absent_att255', 'version_logicielle_vmi',
+  // Schéma v2, ajoutées en fin de ligne pour compatibilité positionnelle.
+  'saison_code_brut', 'horodatage_epoch_ms',
+] as const;
+
 export function analyticCsv(rows: PreparedRow[]): string {
-  const header = [
-    'date_heure', 'salon_temp_C', 'salon_hum_rel_pct', 'salon_hum_abs_g_m3',
-    'salon_point_rosee_C', 'entrant_temp_C', 'entrant_hum_rel_pct',
-    'entrant_hum_abs_g_m3', 'delta_hum_abs_g_m3', 'sonde_p0_temp_C',
-    'sonde_p0_hum_rel_pct', 'exterieur_temp_C', 'mode_brut', 'vitesse_code',
-    'debit_m3_h', 'tachy_rpm', 'pwm', 'pression_moteur', 'cons_dp_brut',
-    'filtre_compteur_jours', 'prechauffage_taux_pct', 'evenement', 'indice_encrassement_pct',
-    'source', 'date_brute_vmi_plus', 'date_reconstruite',
-    'qualite_placeholder_suspect', 'champs_exclus_qualite',
-    'trmn_C_brut_moyenne_longue_supposee', 'sonde_p0_hum_abs_constructeur_non_utilisee',
-    'entrant_hum_abs_constructeur_non_utilisee', 'assistant_attenuation_brute_supposee',
-    'assistant_absent_att255', 'version_logicielle_vmi',
-  ].join(';');
+  const header = ANALYTIC_CSV_COLUMNS.join(';');
   const lines = rows.map((row) => {
     const { record: r, psychro: p } = row;
     return [
@@ -76,10 +83,107 @@ export function analyticCsv(rows: PreparedRow[]): string {
       row.excludedFields.map((f) => EXCLUDED_FIELD_LABELS[f] ?? f).join('|'),
       fr(r.trmnC, 1), fr(r.probeManufacturerHa), fr(r.incomingManufacturerHa),
       fr(r.assistantAttenuation, 0), r.assistantAbsent ? 'oui' : 'non',
-      r.softwareVersion ?? '',
+      r.softwareVersion ?? '', fr(r.seasonCode, 0), String(r.t),
     ].join(';');
   });
   return `\uFEFF${[header, ...lines].join('\r\n')}\r\n`;
+}
+
+
+export interface AnalyticCsvExportMetadata {
+  exportedAt: Date;
+  appVersion: string | null;
+  appBuild: number | null;
+  timeZone: string;
+}
+
+const ANALYTIC_CSV_DICTIONARY: Record<
+  (typeof ANALYTIC_CSV_COLUMNS)[number], string
+> = {
+  date_heure: 'Date et heure locales du relevé, format AAAA-MM-JJ hh:mm:ss, sans décalage de fuseau. Voir horodatage_epoch_ms et date_reconstruite.',
+  salon_temp_C: 'Température de l’assistant VMI dans la grande entrée, appelée salon dans Vmi3, en °C. Cellule vide si placeholder suspect ou valeur exclue par qualité.',
+  salon_hum_rel_pct: 'Humidité relative de l’assistant VMI dans la grande entrée, en %. Cellule vide si placeholder suspect ou valeur exclue par qualité.',
+  salon_hum_abs_g_m3: 'Humidité absolue calculée par Vmi3 depuis salon_temp_C et salon_hum_rel_pct, approximation de Magnus, en g/m³.',
+  salon_point_rosee_C: 'Point de rosée calculé par Vmi3 depuis la température et l’humidité salon, inversion de Magnus, en °C. Sous 0 °C, point de gelée.',
+  entrant_temp_C: 'Température de la sonde P1, entrée d’air supposée d’après la documentation publique, en °C.',
+  entrant_hum_rel_pct: 'Humidité relative de la sonde P1, entrée d’air supposée, en %.',
+  entrant_hum_abs_g_m3: 'Humidité absolue calculée par Vmi3 depuis entrant_temp_C et entrant_hum_rel_pct, approximation de Magnus, en g/m³.',
+  delta_hum_abs_g_m3: 'salon_hum_abs_g_m3 moins entrant_hum_abs_g_m3, en g/m³. Positif : l’air entrant est plus sec en absolu que le salon, ventiler assèche en absolu. Négatif : ventiler humidifie en absolu.',
+  sonde_p0_temp_C: 'Température de la sonde P0, sortie résistances supposée d’après la documentation publique, en °C.',
+  sonde_p0_hum_rel_pct: 'Humidité relative de la sonde P0, sortie résistances supposée, en %.',
+  exterieur_temp_C: 'Température extérieure rapportée par la VMI, en °C. Chez Alexis, elle égalait entrant_temp_C sur les 2 006 relevés comparables du 11/10 au 19/12/2026 : ne pas la traiter comme une mesure indépendante sans nouvelle preuve.',
+  mode_brut: 'Code mode brut choisi par l’utilisateur ou la régulation. Ce n’est ni la vitesse manuelle ni le palier interne. Libellés publics supposés : 1 Eco, 2 Standard, 3 Confort, non confirmés sur le logiciel 6.4.2.',
+  vitesse_code: 'Code vitesse brut rapporté par la VMI. Signification exacte inconnue ; ce n’est pas prouvé être le palier interne 1 à 5.',
+  debit_m3_h: 'Débit rapporté par la VMI, en m³/h. Débit nominal ou théorique, pas un débit mesuré indépendamment.',
+  tachy_rpm: 'Régime moteur rapporté, en tours par minute.',
+  pwm: 'Commande moteur PWM brute, échelle pour mille d’après l’en-tête VMI+ PWM 1/1000.',
+  pression_moteur: 'Pression moteur rapportée par la VMI. Unité non établie dans la documentation disponible ; valeur brute à comparer seulement à débit comparable.',
+  cons_dp_brut: 'Cons Dp brut. Inconnu : consigne de pression différentielle supposée, unité non établie. Ne pas interpréter sans documentation VMI.',
+  filtre_compteur_jours: 'Compteur filtre en jours, établi par corrélation avec la durée de fonctionnement chez Alexis.',
+  prechauffage_taux_pct: 'Taux de fonctionnement du préchauffage rapporté, en %.',
+  evenement: 'Code événement brut. Inconnu : les codes observés chez Alexis sont 0, 1, 13, 20, 33 et 35, sans signification établie. Seul le VMI ou sa documentation peut les éclairer.',
+  indice_encrassement_pct: 'Indice rapporté en %. Signification non confirmée : chez Alexis il est resté à 90 pendant toute la période observée, donc ne pas le lire comme une progression mesurée d’encrassement.',
+  source: 'Provenance du relevé dans Vmi3 : ble pour historique Bluetooth, import pour fichier importé.',
+  date_brute_vmi_plus: 'Date brute telle que reçue de la VMI ou du fichier source, avant reconstruction éventuelle.',
+  date_reconstruite: 'oui si date_heure a été reconstruite parce que l’horloge VMI était fausse ; heure alors approximative. non sinon.',
+  qualite_placeholder_suspect: 'oui si le relevé ressemble au placeholder assistant absent, notamment salon 20 °C et 50 % avec atténuation 255 ; les températures et humidités concernées sont alors vides.',
+  champs_exclus_qualite: 'Noms des colonnes température ou humidité vidées par le contrôle qualité, séparés par |. Vide si aucun champ exclu.',
+  trmn_C_brut_moyenne_longue_supposee: 'TRMN brut en °C. Inconnu : moyenne longue de température extérieure supposée, formule non établie. Ne pas utiliser comme mesure sans preuve.',
+  sonde_p0_hum_abs_constructeur_non_utilisee: 'Humidité absolue constructeur P0 brute. Convention inconnue, écart systématique avec le calcul Magnus ; conservée pour trace, non utilisée par Vmi3.',
+  entrant_hum_abs_constructeur_non_utilisee: 'Humidité absolue constructeur P1 brute. Convention inconnue, écart systématique avec le calcul Magnus ; conservée pour trace, non utilisée par Vmi3.',
+  assistant_attenuation_brute_supposee: 'Atténuation assistant brute supposée. Inconnue hors valeur 255 ; ne pas interpréter les autres valeurs sans documentation VMI.',
+  assistant_absent_att255: 'oui si assistant_attenuation_brute_supposee vaut 255, absence de mesure assistant établie chez Alexis. non sinon.',
+  version_logicielle_vmi: 'Version logicielle rapportée par la VMI, par exemple 6.4.2 chez Alexis.',
+  saison_code_brut: 'Code saison brut. Libellés publics supposés : 0 été, 1 hiver, 2 intersaison, non confirmés sur le logiciel 6.4.2. Sert notamment à la règle de nuit bloquante.',
+  horodatage_epoch_ms: 'Horodatage retenu du relevé en millisecondes depuis l’époque Unix UTC. Évite l’ambiguïté de fuseau de date_heure ; si date_reconstruite vaut oui, il reste approximatif.',
+};
+
+/**
+ * Dictionnaire compagnon du CSV analytique. Il voyage dans le même
+ * ZIP que le CSV, avec schéma et version d’application, pour qu’un
+ * lecteur futur n’ait pas à deviner les colonnes brutes ou supposées.
+ */
+export function analyticCsvDictionary(
+  rows: PreparedRow[], metadata: AnalyticCsvExportMetadata,
+): string {
+  const times = rows.map((row) => row.record.t);
+  const from = times.length ? new Date(Math.min(...times)).toISOString() : 'inconnu';
+  const to = times.length ? new Date(Math.max(...times)).toISOString() : 'inconnu';
+  const app = metadata.appVersion === null
+    ? 'inconnue (export web ou version native non lue)'
+    : `${metadata.appVersion}${metadata.appBuild === null ? '' : `, build Android ${metadata.appBuild}`}`;
+  const lines = [
+    '# Dictionnaire du CSV analytique Vmi3',
+    '',
+    `- Fichier décrit : vmi-analytique.csv`,
+    `- Schéma CSV : version ${ANALYTIC_CSV_SCHEMA_VERSION}`,
+    `- Version d’application : ${app}`,
+    `- Exporté le : ${metadata.exportedAt.toISOString()}`,
+    `- Fuseau de date_heure : ${metadata.timeZone} ; horodatage_epoch_ms fait foi en UTC`,
+    `- Relevés exportés : ${rows.length}, de ${from} à ${to} en UTC`,
+    '- Format CSV : UTF-8 avec BOM, séparateur point-virgule, virgule décimale, cellule vide pour valeur absente ou exclue par qualité.',
+    '- Les températures et humidités passent par le contrôle qualité Vmi3 : placeholder suspect, pic isolé ou valeur implausible donne une cellule vide, jamais une fausse mesure. Les valeurs brutes restent dans la sauvegarde et les archives sources.',
+    '- Les colonnes dites inconnues ou supposées sont conservées pour trace. Ne pas leur inventer une signification.',
+    '',
+    '| Colonne | Définition |',
+    '|---|---|',
+    ...ANALYTIC_CSV_COLUMNS.map(
+      (column) => `| ${column} | ${ANALYTIC_CSV_DICTIONARY[column]} |`),
+    '',
+  ];
+  return lines.join('\n');
+}
+
+export function analyticCsvBundle(
+  rows: PreparedRow[], metadata: AnalyticCsvExportMetadata,
+): ArrayBuffer {
+  return zipStored([
+    { name: 'vmi-analytique.csv', content: analyticCsv(rows) },
+    {
+      name: 'vmi-analytique-dictionnaire.md',
+      content: analyticCsvDictionary(rows, metadata),
+    },
+  ], metadata.exportedAt);
 }
 
 /** Archive source originale telle que stockée (voir storage.ts). */

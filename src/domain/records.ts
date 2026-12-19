@@ -134,6 +134,7 @@ const ANALYTIC_ALIASES: Partial<Record<keyof typeof FALLBACK_COLUMN, string[]>> 
   motorPressure: ['pression moteur'],
   preheatDutyPct: ['prechauffage taux pct'],
   event: ['evenement'],
+  season: ['saison code brut'],
   trmnC: ['trmn c brut moyenne longue supposee'],
   probeManufacturerHa: ['vmi plus p0 hum abs brute', 'sonde p0 hum abs constructeur non utilisee'],
   incomingManufacturerHa: ['vmi plus p1 hum abs brute', 'entrant hum abs constructeur non utilisee'],

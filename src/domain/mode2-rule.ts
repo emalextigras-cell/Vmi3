@@ -211,6 +211,20 @@ function entryBlockers(c: Mode2Conditions, config: Mode2Config): { category: str
   return blockers;
 }
 
+/**
+ * Conditions instantanées d'entrée remplies, hors pause et état
+ * courant. Source unique pour le graphique de corrélation et le
+ * moteur de conseil : cette fonction expose les mêmes blocages que
+ * evaluateMode2 parti du mode 1, elle ne réécrit pas la règle.
+ * incomingTempC est l'air entrant P1 en historique/verdict frais,
+ * ou la température extérieure prévue dans le programme.
+ */
+export function conditionsEntreeInstantaneesRemplies(
+  c: Mode2Conditions, config: Mode2Config,
+): boolean {
+  return entryBlockers(c, config).length === 0;
+}
+
 /** Sorties de confort immédiates, avant la durée minimale. */
 function comfortExits(c: Mode2Conditions, config: Mode2Config): string[] {
   const exits: string[] = [];

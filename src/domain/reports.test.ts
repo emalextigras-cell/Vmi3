@@ -3,7 +3,9 @@ import { prepareRows } from './quality';
 import { analyzePeriods } from './analysis';
 import type { VmiRecord } from './records';
 import {
-  aiDiagnostic, analyticCsv, BACKUP_SOURCE_ARCHIVES_MAX_BYTES, makeBackup, parseBackup, textReport,
+  aiDiagnostic, analyticCsv, analyticCsvBundle, analyticCsvDictionary,
+  ANALYTIC_CSV_COLUMNS, ANALYTIC_CSV_SCHEMA_VERSION,
+  BACKUP_SOURCE_ARCHIVES_MAX_BYTES, makeBackup, parseBackup, textReport,
   type BackupSourceArchive,
 } from './reports';
 
@@ -65,6 +67,36 @@ describe('CSV analytique : qualité (audit externe, point 5)', () => {
     expect(cells[0]![col('champs_exclus_qualite')]).toContain('salon_temp_C');
     // Le reste du relevé n'est pas sacrifié.
     expect(cells[0]![col('entrant_temp_C')]).toBe('9,2');
+  });
+
+  it('schéma v2 : saison et epoch ajoutés en fin, dictionnaire complet', () => {
+    const { rows } = prepareRows([record({ seasonCode: 2 })]);
+    const { header, rows: cells } = csvCells(analyticCsv(rows));
+    expect(header).toEqual([...ANALYTIC_CSV_COLUMNS]);
+    expect(header.at(-2)).toBe('saison_code_brut');
+    expect(header.at(-1)).toBe('horodatage_epoch_ms');
+    expect(cells[0]!.at(-2)).toBe('2');
+    expect(cells[0]!.at(-1)).toBe(String(rows[0]!.record.t));
+
+    const metadata = {
+      exportedAt: new Date('2026-12-19T20:26:13.000Z'),
+      appVersion: '0.6.0', appBuild: 148, timeZone: 'Europe/Paris',
+    };
+    const dictionary = analyticCsvDictionary(rows, metadata);
+    expect(dictionary).toContain(`Schéma CSV : version ${ANALYTIC_CSV_SCHEMA_VERSION}`);
+    expect(dictionary).toContain('Version d’application : 0.6.0, build Android 148');
+    expect(dictionary).toContain('evenement | Code événement brut. Inconnu');
+    expect(dictionary).toContain('0, 1, 13, 20, 33 et 35');
+    for (const column of ANALYTIC_CSV_COLUMNS) {
+      expect(dictionary, column).toContain(`| ${column} |`);
+    }
+
+    const bundle = new Uint8Array(analyticCsvBundle(rows, metadata));
+    const text = new TextDecoder().decode(bundle);
+    expect(bundle.slice(0, 4)).toEqual(new Uint8Array([0x50, 0x4b, 0x03, 0x04]));
+    expect(text).toContain('vmi-analytique.csv');
+    expect(text).toContain('vmi-analytique-dictionnaire.md');
+    expect(text).toContain('Dictionnaire du CSV analytique Vmi3');
   });
 });
 

@@ -298,10 +298,12 @@ export function TimeChart({ title, unit, series, yMin, yMax, note }: Props): Rea
 
 export interface ScatterPoint { x: number; y: number; label?: string; highlight?: boolean }
 
-export function ScatterChart({ title, xLabel, yLabel, points, note, diagonal, vLine, hLine }: {
+export function ScatterChart({ title, xLabel, yLabel, points, note, diagonal, vLine, vLines, hLine }: {
   title: string; xLabel: string; yLabel: string;
   points: ScatterPoint[]; note?: string; diagonal?: boolean;
-  vLine?: number; hLine?: number;
+  vLine?: number;
+  vLines?: { value: number; secondary?: boolean }[];
+  hLine?: number;
 }): React.JSX.Element {
   const model = useMemo(() => {
     if (points.length === 0) return null;
@@ -339,6 +341,9 @@ export function ScatterChart({ title, xLabel, yLabel, points, note, diagonal, vL
             );
           })}
           {vLine !== undefined && <line x1={model.x(vLine)} y1={PAD.top} x2={model.x(vLine)} y2={H - PAD.bottom} stroke="var(--warn)" strokeDasharray="4 4" />}
+          {vLines?.map((line) => (
+            <line key={line.value} x1={model.x(line.value)} y1={PAD.top} x2={model.x(line.value)} y2={H - PAD.bottom} stroke="var(--warn)" strokeDasharray={line.secondary ? '2 5' : '4 4'} opacity={line.secondary ? 0.65 : 1} />
+          ))}
           {hLine !== undefined && <line x1={PAD.left} y1={model.y(hLine)} x2={W - PAD.right} y2={model.y(hLine)} stroke="var(--warn)" strokeDasharray="4 4" />}
           {diagonal && <>
             <line x1={model.x(model.xMin)} y1={model.y(model.yMin)} x2={model.x(model.xMax)} y2={model.y(model.yMax)} className="grid-line" strokeDasharray="4 4" />

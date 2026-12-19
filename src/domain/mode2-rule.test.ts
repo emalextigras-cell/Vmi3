@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
-  deltaHaThresholds, evaluateMode2, simulateMode2,
+  conditionsEntreeInstantaneesRemplies, deltaHaThresholds,
+  evaluateMode2, simulateMode2,
   type Mode2Conditions, type Mode2Config, type Mode2State,
 } from './mode2-rule';
 import { absoluteHumidity } from './psychrometry';
@@ -268,3 +269,60 @@ describe('étape 3 — bornes et cas tordus, raisons vérifiées', () => {
     expect(missing.reasons.join(' ')).toContain('inconnue');
   });
 });
+
+describe('conditions instantanées graphique = blocages moteur, hors pause', () => {
+  const base = (partial: Partial<Mode2Conditions> = {}): Mode2Conditions => cond({
+    t: at(20), salonTempC: 22, salonRhPct: 52, incomingTempC: 9,
+    incomingRhPct: 80, deltaHa: 2, seasonCode: 1, ...partial,
+  });
+  const coherent = (c: Mode2Conditions): boolean =>
+    conditionsEntreeInstantaneesRemplies(c, config)
+      === (evaluateMode2(mode1, c, config).action === 'entrer');
+
+  it('bornes exactes salon, HR, entrant P1 et ΔHA réel : égalité entre', () => {
+    const exactDelta = deltaHaThresholds(19.5, 6).entry!;
+    const exact = base({
+      salonTempC: 19.5, salonRhPct: 50, incomingTempC: 6,
+      deltaHa: exactDelta,
+    });
+    expect(conditionsEntreeInstantaneesRemplies(exact, config)).toBe(true);
+    expect(coherent(exact)).toBe(true);
+    for (const c of [
+      base({ salonTempC: 19.49, salonRhPct: 50, incomingTempC: 6, deltaHa: exactDelta }),
+      base({ salonTempC: 19.5, salonRhPct: 49.99, incomingTempC: 6, deltaHa: exactDelta }),
+      base({ salonTempC: 19.5, salonRhPct: 50, incomingTempC: 5.99, deltaHa: exactDelta }),
+      base({ salonTempC: 19.5, salonRhPct: 50, incomingTempC: 6, deltaHa: exactDelta - 0.001 }),
+    ]) {
+      expect(conditionsEntreeInstantaneesRemplies(c, config)).toBe(false);
+      expect(coherent(c)).toBe(true);
+    }
+  });
+
+  it('au-dessus du plancher +1 mais sous le seuil réel : pas vert', () => {
+    const c = base({ salonTempC: 22, incomingTempC: 2, deltaHa: 1.2 });
+    expect(deltaHaThresholds(22, 2).entry).toBeCloseTo(1.8);
+    expect(conditionsEntreeInstantaneesRemplies(c, config)).toBe(false);
+    expect(coherent(c)).toBe(true);
+  });
+
+  it('bornes nuit et saison : 21 h 59, 22 h 00, 5 h 59, 6 h 00, froid', () => {
+    const cases: [Mode2Conditions, boolean][] = [
+      [base({ t: at(21, 59), seasonCode: 1 }), true],
+      [base({ t: at(22, 0), seasonCode: 1 }), false],
+      [base({ t: at(5, 59), seasonCode: 1 }), false],
+      [base({ t: at(6, 0), seasonCode: 1 }), true],
+      [base({ t: at(23), seasonCode: null }), false],
+      [base({ t: at(23), seasonCode: 2, incomingTempC: 6 }), true],
+      [base({ t: at(23), seasonCode: 2, incomingTempC: 5.99 }), false],
+      [base({ t: at(23), seasonCode: 0, incomingTempC: 12 }), true],
+    ];
+    for (const [c, expected] of cases) {
+      expect(conditionsEntreeInstantaneesRemplies(c, config)).toBe(expected);
+      expect(coherent(c)).toBe(true);
+    }
+    const coldNight = evaluateMode2(
+      mode1, base({ t: at(23), seasonCode: 2, incomingTempC: 5.99 }), config);
+    expect(coldNight.category).toBe('nuit');
+  });
+});
+
