@@ -4,7 +4,9 @@ import { prepareRows } from './quality';
 import {
   applyAnalysisFloor, dailyProgramme, fetchForecast, forecastAgeLabel, nominalAirflow,
   parseAnalysisFloor, parseOpenMeteo, parseThresholds,
-  regulationSummary, summarizeBySeasonMode, zonedCivilTimeToUtc,
+  regulationSummary, startVerdict, summarizeBySeasonMode,
+  thresholdsDifferFromFrozenBase, thresholdsToDraft, validateThresholdDraft,
+  zonedCivilTimeToUtc,
   DEFAULT_THRESHOLDS, type Forecast,
 } from './regulation';
 
@@ -157,6 +159,7 @@ describe('programme journalier modes 1/2/3 et garde-fous', () => {
     const programme = dailyProgramme(rows, forecast(14, 99), DEFAULT_THRESHOLDS, base);
     expect(programme.windows.every((w) => w.mode === 1)).toBe(true);
   });
+
 
   it('sans réseau : repli historique explicite, programme complet 24 h', () => {
     const programme = dailyProgramme(rows, null, DEFAULT_THRESHOLDS, base);
@@ -644,7 +647,7 @@ describe('profil horaire salon, nuit, verdict de démarrage', () => {
     ]) {
       const waiting = startVerdict(input, DEFAULT_THRESHOLDS, at20);
       expect(waiting.status).toBe('indisponible');
-      expect(waiting.headline).toContain('connexion Bluetooth active');
+      expect(waiting.headline).toContain('Synchronise pour obtenir un verdict');
       expect(waiting.headline).not.toContain('connecte-toi');
       expect(waiting.reasons.join(' '))
         .not.toContain('Pas de connexion Bluetooth');
@@ -794,5 +797,105 @@ describe('bandeau garde-fou remplacé par le verdict frais', () => {
     }, DEFAULT_THRESHOLDS, now);
     expect(unavailable.status).toBe('indisponible');
     expect(visibleProgrammeBlockers(blockers, unavailable)).toEqual(blockers);
+  });
+});
+
+
+describe('lot 2 : états périmés et seuils sûrs', () => {
+  const rows = prepareRows(
+    Array.from({ length: 8 }, (_, i) => record({ t: base - (7 - i) * H }))).rows;
+
+  it('météo incomplète sur 24 h : repli historique explicite', () => {
+    const short: Forecast = {
+      fetchedAt: base - 12 * H,
+      hours: Array.from({ length: 12 }, (_, i) => ({
+        t: base + i * H, tempC: 12, rhPct: 40,
+      })),
+    };
+    const programme = dailyProgramme(rows, short, DEFAULT_THRESHOLDS, base);
+    expect(programme.source).toBe('historique');
+    expect(programme.sourceReason).toContain('repli historique explicite');
+    expect(programme.windows.reduce((sum, w) => sum + w.end - w.start, 0))
+      .toBe(24 * H);
+  });
+
+  it('synchronisation le matin, ouverture le soir : base 6 h réutilisée, âge affiché', () => {
+    // Dernier relevé il y a 12 h ; la médiane porte sur les 6 h de
+    // relevés terminées à ce dernier relevé. Le relevé extrême plus
+    // ancien que cette fenêtre ne doit pas entrer dans la médiane.
+    const evening = prepareRows([
+      record({ t: base - 19 * H, salonTemp: 10 }),
+      ...Array.from({ length: 7 }, (_, i) =>
+        record({ t: base - (18 - i) * H, salonTemp: 20 })),
+    ]).rows;
+    const programme = dailyProgramme(evening, forecast(12, 40), DEFAULT_THRESHOLDS, base);
+    expect(programme.recentBasisAvailable).toBe(true);
+    expect(programme.salonTempC).toBe(20);
+    expect(programme.latestHistoryAgeMs).toBe(12 * H);
+    expect(programme.historyAgeLabel).toContain('calculé sur des relevés d’il y a 12 h');
+    expect(programme.historyAgeLabel).toContain('médiane récente sur 6 h');
+  });
+
+  it('âge maximal programme : 26 h inclus, au-delà bloqueur explicite', () => {
+    const at26 = prepareRows(Array.from({ length: 7 }, (_, i) =>
+      record({ t: base - (32 - i) * H, salonTemp: 20 }))).rows;
+    const included = dailyProgramme(at26, forecast(12, 40), DEFAULT_THRESHOLDS, base);
+    expect(included.latestHistoryAgeMs).toBe(26 * H);
+    expect(included.recentBasisAvailable).toBe(true);
+
+    const old = prepareRows(Array.from({ length: 8 }, (_, i) =>
+      record({ t: base - (34 - i) * H, salonTemp: 16 }))).rows;
+    const programme = dailyProgramme(old, forecast(12, 40), DEFAULT_THRESHOLDS, base);
+    expect(programme.recentBasisAvailable).toBe(false);
+    expect(programme.salonTempC).toBeNull();
+    expect(programme.blockers.join(' ')).toContain('base salon récente');
+    expect(programme.blockers.join(' ')).toContain('âge maximal 26 h');
+    expect(programme.latestHistoryAgeMs).toBe(27 * H);
+  });
+
+  it('saison ancienne : nuit bloquée par prudence dans le programme', () => {
+    const oldSeason = prepareRows(Array.from({ length: 8 }, (_, i) =>
+      record({
+        t: base - (100 - i) * H, seasonCode: 2,
+        salonTemp: 22, salonHumidity: 52,
+      }))).rows;
+    const night = new Date(2026, 11, 14, 21).getTime();
+    const fc: Forecast = {
+      fetchedAt: night,
+      hours: Array.from({ length: 30 }, (_, i) => ({
+        t: night + i * H, tempC: 15, rhPct: 60,
+      })),
+    };
+    const programme = dailyProgramme(oldSeason, fc, DEFAULT_THRESHOLDS, night);
+    const at23 = programme.windows.find((w) =>
+      w.start <= night + 2 * H && w.end > night + 2 * H);
+    expect(at23?.mode).toBe(1);
+    expect(at23?.reason).toContain('saison VMI inconnue');
+  });
+
+  it('brouillon seuils : vide ou hors bornes jamais validé', () => {
+    const draft = thresholdsToDraft(DEFAULT_THRESHOLDS);
+    expect(validateThresholdDraft(draft).thresholds).toEqual(DEFAULT_THRESHOLDS);
+    expect(validateThresholdDraft({ ...draft, minSalonTempC: '' }).thresholds)
+      .toBeNull();
+    expect(validateThresholdDraft({ ...draft, minSalonTempC: '0' }).errors.join(' '))
+      .toContain('entre 10 et 30');
+    expect(thresholdsDifferFromFrozenBase(DEFAULT_THRESHOLDS)).toBe(false);
+    expect(thresholdsDifferFromFrozenBase({
+      ...DEFAULT_THRESHOLDS, minSalonTempC: 18.5,
+    })).toBe(true);
+    // Réglage stocké hors bornes : repli défaut pour cette clé.
+    expect(parseThresholds(JSON.stringify({ minSalonTempC: 0 })).minSalonTempC)
+      .toBe(19);
+  });
+
+  it('verdict gaté sur valeur acceptée périmée, wording explicite', () => {
+    const verdict = startVerdict({
+      connected: true, at: base - 16 * 60_000, salonTempC: 22,
+      salonRhPct: 52, incomingTempC: 9, incomingRhPct: 80, seasonCode: 1,
+    }, DEFAULT_THRESHOLDS, base);
+    expect(verdict.status).toBe('indisponible');
+    expect(verdict.headline).toContain('Synchronise pour obtenir un verdict');
+    expect(verdict.reasons.join(' ')).toContain('valeur acceptée trop ancienne');
   });
 });

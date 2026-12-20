@@ -596,10 +596,13 @@ export async function appendClockJournalEntry(
   return next;
 }
 
-// --- Journal décisions mode 2, branchement 19/12/2026 ---
-// Réutilise le store kv existant, aucun nouveau store, aucune migration
-// de schéma, historique intact. Écriture fire-and-forget côté appelant,
-// erreur rendue explicite, mode dégradé visible si ok=false.
+// --- Journal décisions mode 2 : persistance choisie, NON branchée ---
+// Conception unique retenue avant janvier : IndexedDB, store kv,
+// clé decision-logs-v1. Ces primitives ne sont appelées nulle part
+// dans l'interface au 20/12/2026 : aucun journal n'est en service,
+// aucune décision n'est persistée. Le branchement de janvier devra
+// ajouter appels, mode dégradé visible, export et test téléphone
+// avant de changer le wording affiché.
 export async function loadDecisionLogs(): Promise<{ ok: boolean; entries: unknown[] }> {
   try {
     const value = await transact(['kv'], 'readonly', (tx) => (

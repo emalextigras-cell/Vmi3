@@ -805,8 +805,11 @@ export class VmiBleSession {
           ['roomTemperature', decoded.temperature],
           ['roomHumidity', decoded.humidity],
         ], now);
+        const roomAcceptedAt = Math.min(
+          this.liveFields.roomTemperature.acceptedAt ?? now,
+          this.liveFields.roomHumidity.acceptedAt ?? now);
         this.data = {
-          ...this.data, roomAt: now, updatedAt: now,
+          ...this.data, roomAt: now, roomAcceptedAt, updatedAt: now,
           // Rien de publiable tant qu'un champ n'a aucune valeur acceptée
           // (1re trame hors plage) : on garde l'ancien affichage.
           ...(temperature !== null && humidity !== null
@@ -837,12 +840,17 @@ export class VmiBleSession {
             ? { ...probe, reading: { ...probe.reading, temperature: t, humidity: h } }
             : { ...probe, reading: null, status: 'absent' as const };
         };
+        const first = publish(resolved.first, 'probe1Temperature', 'probe1Humidity');
+        const second = publish(resolved.second, 'probe2Temperature', 'probe2Humidity');
+        const incomingAcceptedAt = second.reading
+          ? Math.min(
+            this.liveFields.probe2Temperature.acceptedAt ?? now,
+            this.liveFields.probe2Humidity.acceptedAt ?? now)
+          : undefined;
         this.data = {
           ...this.data, probesAt: now, updatedAt: now,
-          probes: {
-            first: publish(resolved.first, 'probe1Temperature', 'probe1Humidity'),
-            second: publish(resolved.second, 'probe2Temperature', 'probe2Humidity'),
-          },
+          ...(incomingAcceptedAt !== undefined ? { incomingAcceptedAt } : {}),
+          probes: { first, second },
         };
       }
       this.emit();

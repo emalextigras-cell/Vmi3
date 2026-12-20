@@ -1027,12 +1027,15 @@ describe('mise à l’heure et historique', () => {
     snap = session.snapshot();
     expect(snap.data.room).toMatchObject({ temperature: 20, humidity: 45 });
     expect(snap.data.roomAt).toBeTypeOf('number');
+    expect(snap.data.roomAcceptedAt).toBeTypeOf('number');
+    const acceptedAt = snap.data.roomAcceptedAt;
     expect(snap.data.rejected).toEqual([]);
 
     // Saut isolé : affichage inchangé, brute signalée, flux toujours vivant.
     command.emit(roomFrame(38, 45));
     snap = session.snapshot();
     expect(snap.data.room?.temperature).toBe(20);
+    expect(snap.data.roomAcceptedAt).toBe(acceptedAt);
     expect(snap.data.rejected).toEqual([
       expect.objectContaining({ field: 'roomTemperature', rawValue: 38, acceptedValue: 20 }),
     ]);
@@ -1052,6 +1055,7 @@ describe('mise à l’heure et historique', () => {
     expect(snap.data.probes?.first.reading).toMatchObject({ temperature: 30, humidity: 40 });
     expect(snap.data.probes?.second.reading).toMatchObject({ temperature: 5, humidity: 80 });
     expect(snap.data.probesAt).toBeTypeOf('number');
+    expect(snap.data.incomingAcceptedAt).toBeTypeOf('number');
     await session.disconnect();
   });
 });

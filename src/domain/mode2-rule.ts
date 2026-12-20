@@ -25,6 +25,7 @@
  * complète sur mesures fraîches avant reprise éventuelle.
  */
 import type { PreparedRow } from './quality';
+import { HISTORY_STATE_MAX_AGE_MS, isHistoryFresh } from './history-age';
 import {
   DELTA_HA_ENTREE_PAR_DEGRE, DELTA_HA_ENTREE_PLANCHER,
   DELTA_HA_SORTIE_PAR_DEGRE, DELTA_HA_SORTIE_PLANCHER,
@@ -383,21 +384,32 @@ export function deriveMode2State(rows: PreparedRow[], now: number): Mode2State {
     .sort((a, b) => a.record.t - b.record.t);
   const last = sorted[sorted.length - 1];
   if (!last) return { phase: 'mode1', since: now };
+  // Historique trop vieux : l'état réel est inconnu. Ne pas inventer
+  // une fenêtre mode 2 ou une pause à partir d'un relevé ancien.
+  if (!isHistoryFresh(last.record.t, now, HISTORY_STATE_MAX_AGE_MS)) {
+    return { phase: 'mode1', since: now };
+  }
   if (last.record.mode !== 1 && last.record.mode !== null && last.record.mode >= 2) {
     let since = last.record.t;
     for (let i = sorted.length - 1; i > 0; i--) {
       const prev = sorted[i - 1]!.record;
       const cur = sorted[i]!.record;
       if (prev.mode === null || prev.mode < 2) break;
-      if (cur.t - prev.t > 3 * 3_600_000) break;
+      if (cur.t - prev.t > HISTORY_STATE_MAX_AGE_MS) break;
       since = prev.t;
+    }
+    // Fenêtre maximale + pause écoulées : même si le dernier relevé
+    // mode 2 est récent dans un bloc ancien, l'état ne peut plus
+    // être cette fenêtre.
+    if (now >= since + MODE2_MAX_MS + MODE2_PAUSE_MS) {
+      return { phase: 'mode1', since: now };
     }
     return { phase: 'mode2', since };
   }
   const lastMode2 = [...sorted].reverse()
     .find((r) => r.record.mode !== null && r.record.mode >= 2);
   if (lastMode2 && now - lastMode2.record.t < MODE2_PAUSE_MS
-    && last.record.t - lastMode2.record.t <= 3 * 3_600_000) {
+    && last.record.t - lastMode2.record.t <= HISTORY_STATE_MAX_AGE_MS) {
     return { phase: 'pause', since: lastMode2.record.t };
   }
   return { phase: 'mode1', since: last.record.t };

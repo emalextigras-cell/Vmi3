@@ -1,8 +1,10 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import type { PreparedRow } from '../../domain/quality';
 import {
-  dailyProgramme, forecastAgeLabel, loadThresholds, nominalAirflow, saveThresholds,
-  startVerdict, summarizeBySeasonMode, visibleProgrammeBlockers,
+  dailyProgramme, DEFAULT_THRESHOLDS, forecastAgeLabel, loadThresholds,
+  nominalAirflow, saveThresholds, startVerdict, summarizeBySeasonMode,
+  thresholdsDifferFromFrozenBase, thresholdsToDraft, validateThresholdDraft,
+  visibleProgrammeBlockers,
   WEATHER_PLACE,
   type AnalysisFloor, type Forecast, type RegulationSummary,
   type TrialThresholds,
@@ -12,6 +14,7 @@ import type { ConditionsSnapshot } from '../../domain/conditions';
 import { modeLabel, seasonLabel, SOURCE_NOTE } from '../../domain/labels';
 import { transitionsPlainConclusion } from '../../domain/conclusions';
 import { deriveMode2State } from '../../domain/mode2-rule';
+import { recentSeasonCode } from '../../domain/history-age';
 
 const dayTime = (t: number): string => new Date(t).toLocaleString('fr-FR', {
   weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit',
@@ -50,9 +53,23 @@ export function RegulationSection({
   liveConditionsAt: number | undefined;
 }): React.JSX.Element {
   const [thresholds, setThresholds] = useState<TrialThresholds>(() => loadThresholds());
+  const [draft, setDraft] = useState(() => thresholdsToDraft(loadThresholds()));
+  const [thresholdMessage, setThresholdMessage] = useState<string | null>(null);
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    const tick = (): void => setNow(Date.now());
+    const timer = window.setInterval(tick, 60_000);
+    document.addEventListener('visibilitychange', tick);
+    window.addEventListener('focus', tick);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', tick);
+      window.removeEventListener('focus', tick);
+    };
+  }, []);
   const programme = useMemo(
-    () => dailyProgramme(recentRows, forecast, thresholds),
-    [recentRows, forecast, thresholds]);
+    () => dailyProgramme(recentRows, forecast, thresholds, now),
+    [recentRows, forecast, thresholds, now]);
   // Verdict calculé par l'application sur mesures fraîches live
   // seulement : déconnecté ou valeurs anciennes, indisponible dit.
   // « Connecté » vient de la session Bluetooth, jamais de la
@@ -70,13 +87,12 @@ export function RegulationSection({
     salonRhPct: live?.indoor.rh ?? null,
     incomingTempC: live?.incoming.temp ?? null,
     incomingRhPct: live?.incoming.rh ?? null,
-    state: deriveMode2State(recentRows, Date.now()),
+    state: deriveMode2State(recentRows, now),
     // Saison VMI la plus récente de l'historique : elle décide si
     // la nuit bloque (hiver Saison 1) ou peut proposer une
     // fenêtre bornée (été/intersaison douce).
-    seasonCode: [...recentRows].reverse()
-      .find((r) => r.record.seasonCode !== null)?.record.seasonCode ?? null,
-  }, thresholds);
+    seasonCode: recentSeasonCode(recentRows, now),
+  }, thresholds, now);
   // Un verdict frais remplace le bandeau garde-fou sur valeurs
   // récentes, qui peut contredire la mesure réelle.
   const blockers = visibleProgrammeBlockers(programme.blockers, verdict);
@@ -84,12 +100,26 @@ export function RegulationSection({
     () => summarizeBySeasonMode(recentRows), [recentRows]);
   const mode1Airflow = nominalAirflow(1);
 
-  const updateThreshold = (key: keyof TrialThresholds, value: string): void => {
-    const parsed = Number(value.replace(',', '.'));
-    if (!Number.isFinite(parsed)) return;
-    const next = { ...thresholds, [key]: parsed };
+  const applyThresholds = (next: TrialThresholds): void => {
+    if (thresholdsDifferFromFrozenBase(next) && !window.confirm(
+      'Ces seuils s’écartent de la base gelée (salon sortie 19 °C, '
+      + 'air entrant P1 / extérieur prévu sortie 5 °C, alerte HR 65 %, '
+      + 'saturation 95 %, mode 3 2,5 g/m³). Appliquer quand même ?')) {
+      setThresholdMessage('Seuils non appliqués : base gelée conservée.');
+      return;
+    }
     setThresholds(next);
+    setDraft(thresholdsToDraft(next));
     saveThresholds(next);
+    setThresholdMessage('Seuils appliqués.');
+  };
+  const applyDraft = (): void => {
+    const validated = validateThresholdDraft(draft);
+    if (!validated.thresholds) {
+      setThresholdMessage(`Seuils non appliqués : ${validated.errors.join(' ; ')}.`);
+      return;
+    }
+    applyThresholds(validated.thresholds);
   };
 
   return (
@@ -126,10 +156,11 @@ export function RegulationSection({
       <h3>1. Programme prévu (prochaines 24 h, prévision météo du jour)</h3>
       <p className="muted small">
         {programme.source === 'meteo'
-          ? `Météo Open-Meteo pour ${WEATHER_PLACE.label}, récupérée ${forecast ? forecastAgeLabel(forecast.fetchedAt) : 'à l’ouverture'} (appel unique à l’ouverture, pas de rafraîchissement pendant que l’application reste ouverte ; seules les coordonnées de la commune sortent du téléphone), croisée avec ton salon prévu d’après tes 7 derniers jours à la même heure (${programme.salonProfileReadings} relevé(s), hier comptant double, chauffe habituelle supposée ; l’entrée d’une fenêtre est décidée prudemment, sur un salon atteint environ deux jours sur trois : si ce soir tu ne chauffes pas comme d’habitude, le verdict de démarrage corrigera).`
+          ? `Météo Open-Meteo pour ${WEATHER_PLACE.label}, récupérée ${forecast ? forecastAgeLabel(forecast.fetchedAt, now) : 'à l’ouverture'} (appel unique à l’ouverture, pas de rafraîchissement pendant que l’application reste ouverte ; seules les coordonnées de la commune sortent du téléphone), croisée avec ton salon prévu d’après tes 7 derniers jours à la même heure (${programme.salonProfileReadings} relevé(s), hier comptant double, chauffe habituelle supposée ; l’entrée d’une fenêtre est décidée prudemment, sur un salon atteint environ deux jours sur trois : si ce soir tu ne chauffes pas comme d’habitude, le verdict de démarrage corrigera).`
           : forecastTried
             ? 'Sans réseau ou prévisions indisponibles : programme basé sur l’historique seul (profil par heure), dit explicitement. Il ne connaît pas la météo à venir.'
             : 'Prévisions météo en cours de récupération ; en attendant, programme basé sur l’historique seul.'}
+        {' '}Source : {programme.sourceReason}. Programme {programme.historyAgeLabel}.
         {' '}Conseil seulement, jamais automatique : tu changes les
         modes à la main. « Écart prévu franc » veut dire que l’écart
         prévu dépasse nettement le seuil, pas que la fenêtre est
@@ -202,56 +233,73 @@ export function RegulationSection({
       <details className="fold">
         <summary>Modifications en observation, sans pouvoir bloquant</summary>
         <p className="muted small">
-          Température prudente par dispersion, annonce limite dès 48 %,
-          stock d’humidité lent autour de 9 g/m³ : calculées et
-          affichées en observation, elles ne changent pas le verdict
-          frais. Fenêtre nocturne hors hiver : non validée.
-          Compteur de cycles depuis le dernier démarrage, logs non
-          persistés pour l’instant.
+          Température prudente par dispersion, annonce limite dès 48 %
+          et stock d’humidité lent autour de 9 g/m³ sont définies,
+          mais pas encore affichées ni journalisées. Elles ne changent
+          pas le verdict frais. Fenêtre nocturne hors hiver : non
+          validée. Journal par créneau : pas encore en service.
         </p>
       </details>
       <details className="fold">
         <summary>Seuils de garde-fou (heuristiques réglables)</summary>
+        <p className="muted small">
+          Brouillon seulement tant que tu n’as pas touché Appliquer :
+          vider un champ ne sauvegarde rien. Le verdict frais teste
+          l’air entrant P1 mesuré ; le programme teste l’extérieur
+          prévu par la météo. Même seuil, deux sources étiquetées.
+        </p>
         <div className="actions">
-          <label>Extérieur, sortie sous (°C){' '}
-            <input type="number" inputMode="decimal" step="0.5" value={thresholds.minOutdoorTempC}
-              onChange={(e) => updateThreshold('minOutdoorTempC', e.target.value)} />
+          <label>Air entrant P1 / extérieur prévu, sortie sous (°C){' '}
+            <input type="text" inputMode="decimal" value={draft.minOutdoorTempC}
+              onChange={(e) => setDraft({ ...draft, minOutdoorTempC: e.target.value })} />
           </label>
           <label>Salon, sortie sous (°C){' '}
-            <input type="number" inputMode="decimal" step="0.5" value={thresholds.minSalonTempC}
-              onChange={(e) => updateThreshold('minSalonTempC', e.target.value)} />
+            <input type="text" inputMode="decimal" value={draft.minSalonTempC}
+              onChange={(e) => setDraft({ ...draft, minSalonTempC: e.target.value })} />
           </label>
           <label>Alerte HR salon au-dessus de (%){' '}
-            <input type="number" inputMode="decimal" value={thresholds.maxSalonRhPct}
-              onChange={(e) => updateThreshold('maxSalonRhPct', e.target.value)} />
+            <input type="text" inputMode="decimal" value={draft.maxSalonRhPct}
+              onChange={(e) => setDraft({ ...draft, maxSalonRhPct: e.target.value })} />
           </label>
-          <label>Avertissement air entrant saturé dès (% HR){' '}
-            <input type="number" inputMode="decimal" value={thresholds.maxIncomingRhPct}
-              onChange={(e) => updateThreshold('maxIncomingRhPct', e.target.value)} />
+          <label>Avertissement air entrant P1 saturé dès (% HR){' '}
+            <input type="text" inputMode="decimal" value={draft.maxIncomingRhPct}
+              onChange={(e) => setDraft({ ...draft, maxIncomingRhPct: e.target.value })} />
           </label>
           <label>Mode 3 (hypothèse non validée, jamais observé) si ΔHA au-delà de (g/m³){' '}
-            <input type="number" inputMode="decimal" value={thresholds.mode3DeltaHa}
-              onChange={(e) => updateThreshold('mode3DeltaHa', e.target.value)} />
+            <input type="text" inputMode="decimal" value={draft.mode3DeltaHa}
+              onChange={(e) => setDraft({ ...draft, mode3DeltaHa: e.target.value })} />
           </label>
         </div>
+        <div className="actions">
+          <button type="button" className="primary" onClick={applyDraft}>
+            Appliquer les seuils
+          </button>
+          <button type="button" onClick={() => applyThresholds({ ...DEFAULT_THRESHOLDS })}>
+            Retour à la base gelée
+          </button>
+        </div>
+        {thresholdMessage && <p aria-live="polite">{thresholdMessage}</p>}
         <p className="muted small">
-          Règle mode 2 en langage simple : mode 1 par défaut. Entrée
-          seulement si salon assez chaud (démarrage à seuil + 0,5 °C,
-          soit 19,5 °C par défaut), assez humide (50 % HR ou plus),
-          air entrant plus sec en absolu (écart au moins
-          max(1,0 ; 0,09 × écart de température) g/m³), extérieur
-          à 6 °C ou plus. La nuit ne bloque qu’en hiver (Saison 1)
-          ou si l’extérieur est trop froid ; en été et intersaison
+          Règle mode 2 en langage simple, avec les seuils en vigueur :
+          mode 1 par défaut. Entrée seulement si salon assez chaud
+          (démarrage à {fmt(thresholds.minSalonTempC + 0.5, 1)} °C),
+          assez humide (50 % HR ou plus), air entrant plus sec en
+          absolu (écart au moins max(1,0 ; 0,09 × écart de
+          température) g/m³), air entrant P1 mesuré ou extérieur
+          prévu à {fmt(thresholds.minOutdoorTempC + 1, 1)} °C ou plus.
+          La nuit ne bloque qu’en hiver (Saison 1), saison inconnue,
+          ou si l’air entrant est trop froid ; en été et intersaison
           douce, une fenêtre nocturne bornée est possible sous les
-          mêmes garde-fous (non validée sur tes données).
-          Sortie si l’humidité redescend à 45 %, salon sous 19 °C,
-          extérieur sous 5 °C, nuit d’hiver, écart retombé sous
-          max(0,5 ; 0,045 × écart de température) après 1 h, ou
-          fenêtre de 4 h écoulée ; pause de 1 h ensuite, puis
-          nouvelle vérification sur mesures fraîches. Air entrant
-          saturé et HR salon au-dessus de 65 % : avertissement et
-          alerte affichés, pas de blocage silencieux. Ton réglage
-          stocké n’est jamais écrasé par un nouveau défaut.
+          mêmes garde-fous (non validée sur tes données). Sortie si
+          l’humidité redescend à 45 %, salon sous
+          {' '}{fmt(thresholds.minSalonTempC, 1)} °C, air entrant sous
+          {' '}{fmt(thresholds.minOutdoorTempC, 1)} °C, nuit bloquante,
+          écart retombé sous max(0,5 ; 0,045 × écart de température)
+          après 1 h, ou fenêtre de 4 h écoulée ; pause de 1 h ensuite,
+          puis nouvelle vérification sur mesures fraîches. Air entrant
+          saturé dès {fmt(thresholds.maxIncomingRhPct, 0)} % et HR salon
+          au-dessus de {fmt(thresholds.maxSalonRhPct, 0)} % :
+          avertissement et alerte affichés, pas de blocage silencieux.
         </p>
       </details>
 

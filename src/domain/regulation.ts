@@ -39,6 +39,10 @@ import {
   type Mode2Config, type Mode2Decision, type Mode2State,
 } from './mode2-rule';
 export { isNightHour } from './mode2-rule';
+import {
+  HISTORY_PROGRAMME_MAX_LATEST_AGE_MS, HISTORY_RECENT_BASIS_WINDOW_MS,
+  latestHistoryAgeMs, recentSeasonCode,
+} from './history-age';
 
 // --- Exclusion réversible des relevés mal datés ---------------------------
 
@@ -410,6 +414,45 @@ export const DEFAULT_THRESHOLDS: TrialThresholds = {
   mode3DeltaHa: 2.5,
 };
 
+/** Bornes plausibles de saisie : hors bornes, jamais enregistré. */
+export const THRESHOLD_BOUNDS: Record<keyof TrialThresholds, { min: number; max: number; label: string }> = {
+  minOutdoorTempC: { min: -20, max: 20, label: 'air entrant P1 / extérieur prévu, sortie' },
+  minSalonTempC: { min: 10, max: 30, label: 'salon, sortie' },
+  maxSalonRhPct: { min: 40, max: 90, label: 'alerte HR salon' },
+  maxIncomingRhPct: { min: 50, max: 100, label: 'avertissement air entrant saturé' },
+  mode3DeltaHa: { min: 0.5, max: 10, label: 'mode 3 ΔHA' },
+};
+
+export type ThresholdDraft = Record<keyof TrialThresholds, string>;
+
+export function thresholdsToDraft(t: TrialThresholds): ThresholdDraft {
+  return Object.fromEntries(
+    Object.entries(t).map(([k, v]) => [k, String(v).replace('.', ',')]),
+  ) as ThresholdDraft;
+}
+
+/** Valide un brouillon de seuils sans rien enregistrer. */
+export function validateThresholdDraft(
+  draft: ThresholdDraft,
+): { thresholds: TrialThresholds | null; errors: string[] } {
+  const errors: string[] = [];
+  const out = { ...DEFAULT_THRESHOLDS };
+  for (const key of Object.keys(DEFAULT_THRESHOLDS) as (keyof TrialThresholds)[]) {
+    const raw = draft[key]?.trim() ?? '';
+    const value = raw === '' ? NaN : Number(raw.replace(',', '.'));
+    const bound = THRESHOLD_BOUNDS[key];
+    if (!Number.isFinite(value) || value < bound.min || value > bound.max) {
+      errors.push(`${bound.label} : valeur entre ${bound.min} et ${bound.max} requise`);
+    } else out[key] = value;
+  }
+  return { thresholds: errors.length ? null : out, errors };
+}
+
+export function thresholdsDifferFromFrozenBase(t: TrialThresholds): boolean {
+  return (Object.keys(DEFAULT_THRESHOLDS) as (keyof TrialThresholds)[])
+    .some((key) => t[key] !== DEFAULT_THRESHOLDS[key]);
+}
+
 const THRESHOLDS_KEY = 'vmi3-trial-thresholds';
 
 export function parseThresholds(raw: string | null): TrialThresholds {
@@ -418,7 +461,9 @@ export function parseThresholds(raw: string | null): TrialThresholds {
     const v = JSON.parse(raw) as Partial<TrialThresholds>;
     const out = { ...DEFAULT_THRESHOLDS };
     for (const key of Object.keys(out) as (keyof TrialThresholds)[]) {
-      if (typeof v[key] === 'number' && Number.isFinite(v[key])) out[key] = v[key]!;
+      if (typeof v[key] === 'number' && Number.isFinite(v[key])
+        && v[key]! >= THRESHOLD_BOUNDS[key].min
+        && v[key]! <= THRESHOLD_BOUNDS[key].max) out[key] = v[key]!;
     }
     return out;
   } catch { return { ...DEFAULT_THRESHOLDS }; }
@@ -491,6 +536,15 @@ export interface DailyProgramme {
   salonRhPct: number | null;
   /** Relevés des 7 derniers jours ayant servi au profil horaire salon. */
   salonProfileReadings: number;
+  /** Pourquoi cette source : météo complète ou repli explicite. */
+  sourceReason: string;
+  /** Âge du dernier relevé historique, null si aucun. */
+  latestHistoryAgeMs: number | null;
+  /** Base salon récente disponible : médiane sur 6 h de relevés
+   * terminée au dernier relevé, âgé de 26 h maximum. */
+  recentBasisAvailable: boolean;
+  /** Provenance affichée : âge réel du dernier relevé utilisé. */
+  historyAgeLabel: string;
 }
 
 interface HourInput {
@@ -638,10 +692,29 @@ const HEADLINES: Record<string, string> = {
   inconnu: 'Conditions inconnues : rester en mode 1.',
 };
 
+/** Couverture météo utilisable : proche de 24 h contiguës dès l'heure courante. */
+export function forecastCoverageHours(
+  forecast: Forecast | null, now: number,
+): ForecastHour[] {
+  if (!forecast) return [];
+  const startHour = new Date(now); startHour.setMinutes(0, 0, 0);
+  const start = startHour.getTime();
+  const upcoming = forecast.hours
+    .filter((h) => h.t >= start && h.t < start + 24 * 3_600_000)
+    .sort((a, b) => a.t - b.t);
+  if (upcoming.length < 23) return [];
+  if (upcoming[0]!.t > start + 3_600_000) return [];
+  for (let i = 1; i < upcoming.length; i++) {
+    if (upcoming[i]!.t - upcoming[i - 1]!.t > 3_600_000) return [];
+  }
+  return upcoming;
+}
+
 /**
  * Programme des prochaines 24 h à partir de l'heure courante, fenêtres
  * fusionnées par mode et raison. Avec prévisions : ΔHA attendu =
- * HA salon récente (médiane 6 h) − HA extérieur prévu. Sans prévisions
+ * HA salon récente (médiane sur 6 h de relevés terminée au dernier
+ * relevé, âgé de 26 h maximum) − HA extérieur prévu. Sans prévisions
  * (repli) : ΔHA et températures du profil historique par heure.
  */
 export function dailyProgramme(
@@ -649,48 +722,79 @@ export function dailyProgramme(
   thresholds: TrialThresholds = DEFAULT_THRESHOLDS, now = Date.now(),
 ): DailyProgramme {
   const sorted = [...rows].sort((a, b) => a.record.t - b.record.t);
-  const recent = sorted.filter((r) => r.record.t >= now - 6 * 3_600_000);
-  const basis = recent.length >= 2 ? recent : sorted.slice(-6);
+  const historyAgeMs = latestHistoryAgeMs(sorted, now);
+  const latestAt = historyAgeMs === null ? null : now - historyAgeMs;
+  // Fenêtre de médiane inchangée : 6 h de relevés. Elle se termine au
+  // dernier relevé disponible, pas à l'heure d'ouverture : après une
+  // synchronisation le matin, l'ouverture le soir réutilise cette
+  // base en affichant son âge, tant que le dernier relevé a ≤ 26 h.
+  const recent = latestAt !== null
+    && historyAgeMs !== null
+    && historyAgeMs <= HISTORY_PROGRAMME_MAX_LATEST_AGE_MS
+    ? sorted.filter((r) => r.record.t <= latestAt
+      && r.record.t >= latestAt - HISTORY_RECENT_BASIS_WINDOW_MS)
+    : [];
+  const basis = recent.length >= 2 ? recent : [];
+  const historyAgeLabel = historyAgeMs === null
+    ? 'calculé sans relevé historique disponible'
+    : `calculé sur des relevés d’il y a ${Math.round(historyAgeMs / 3_600_000)} h`
+      + ` (médiane récente sur 6 h de relevés, âge maximal du dernier relevé ${HISTORY_PROGRAMME_MAX_LATEST_AGE_MS / 3_600_000} h)`;
   const salonTempC = medianOfNullable(basis.map((r) => usableValue(r, 'salonTemp')));
   const salonRhPct = medianOfNullable(basis.map((r) => usableValue(r, 'salonHumidity')));
   const salonHa = medianOfNullable(basis.map((r) => r.psychro.haIn));
   const volume = medianOfNullable(sorted.map((r) => r.record.volume));
   const profile = salonHourlyProfile(sorted, now);
-  const latestSeason = [...sorted].reverse()
-    .find((r) => r.record.seasonCode !== null)?.record.seasonCode ?? null;
+  const latestSeason = recentSeasonCode(sorted, now);
   const salonProfileReadings = profile.reduce((sum, h) => sum + h.count, 0);
   // Salon prévu à une heure : profil 7 j si au moins 2 relevés à
   // cette heure, sinon repli sur les valeurs récentes (dit dans l'UI).
+  // Base âgée de 6 à 26 h : elle prouve que l'historique est assez
+  // récent pour annoncer et son âge est affiché, mais ses valeurs du
+  // matin ou de la veille au soir ne remplacent pas le profil par
+  // heure pour une heure sans profil. Le repli sur la base ne vaut
+  // que si le dernier relevé a moins de 6 h.
+  const basisFresh = historyAgeMs !== null
+    && historyAgeMs <= HISTORY_RECENT_BASIS_WINDOW_MS;
   const predictedSalon = (t: number) => {
     const slot = profile[new Date(t).getHours()]!;
     const usable = slot.count >= 2;
     return {
-      tempC: usable && slot.tempC !== null ? slot.tempC : salonTempC,
+      tempC: usable && slot.tempC !== null ? slot.tempC
+        : basisFresh ? salonTempC : null,
       decisionTempC: usable && slot.decisionTempC !== null
-        ? slot.decisionTempC : salonTempC,
-      rhPct: usable && slot.rhPct !== null ? slot.rhPct : salonRhPct,
-      ha: usable && slot.ha !== null ? slot.ha : salonHa,
+        ? slot.decisionTempC : basisFresh ? salonTempC : null,
+      rhPct: usable && slot.rhPct !== null ? slot.rhPct
+        : basisFresh ? salonRhPct : null,
+      ha: usable && slot.ha !== null ? slot.ha
+        : basisFresh ? salonHa : null,
     };
   };
 
   const blockers: string[] = [];
   const alerts: string[] = [];
-  if (salonTempC !== null && salonTempC < thresholds.minSalonTempC + 0.5) {
+  if (basisFresh && salonTempC !== null && salonTempC < thresholds.minSalonTempC + 0.5) {
     blockers.push(`salon à ${fmtFr(salonTempC, 1)} °C (démarrage à partir de ${fmtFr(thresholds.minSalonTempC + 0.5, 1)} °C)`);
   }
-  if (salonRhPct !== null && salonRhPct > thresholds.maxSalonRhPct) {
+  if (basisFresh && salonRhPct !== null && salonRhPct > thresholds.maxSalonRhPct) {
     alerts.push(`alerte humidité haute : HR salon à ${fmtFr(salonRhPct)} % (au-dessus de ${fmtFr(thresholds.maxSalonRhPct)} %) : vérifier chauffe et sources d’humidité, pas un blocage en soi`);
   }
 
+  if (basis.length === 0) {
+    blockers.push(historyAgeMs === null
+      ? 'base salon récente absente : aucun relevé historique'
+      : `base salon récente absente ou trop ancienne : dernier relevé il y a ${Math.round(historyAgeMs / 3_600_000)} h, âge maximal ${HISTORY_PROGRAMME_MAX_LATEST_AGE_MS / 3_600_000} h`);
+  }
   const startHour = new Date(now);
   startHour.setMinutes(0, 0, 0);
   const hours: HourInput[] = [];
   let source: DailyProgramme['source'] = 'historique';
+  let sourceReason = forecast
+    ? 'prévisions météo incomplètes ou trop anciennes pour couvrir les prochaines 24 h : repli historique explicite'
+    : 'sans prévisions météo : repli historique explicite';
   if (forecast) {
-    const upcoming = forecast.hours
-      .filter((h) => h.t >= startHour.getTime() && h.t < startHour.getTime() + 24 * 3_600_000)
-      .sort((a, b) => a.t - b.t);
-    if (upcoming.length >= 12) {
+    const upcoming = forecastCoverageHours(forecast, now);
+    if (upcoming.length >= 23) {
+      sourceReason = `prévisions météo contiguës sur ${upcoming.length} h`;
       source = 'meteo';
       for (const h of upcoming) {
         const outHa = absoluteHumidity(h.tempC, h.rhPct);
@@ -877,14 +981,18 @@ export function dailyProgramme(
       renewalPerHour: airflow !== null && volume ? airflow / volume : null,
     };
   });
-  return { windows: merged, source, blockers, alerts, salonTempC, salonRhPct, salonProfileReadings };
+  return {
+    windows: merged, source, sourceReason, blockers, alerts, salonTempC,
+    salonRhPct, salonProfileReadings, latestHistoryAgeMs: historyAgeMs,
+    recentBasisAvailable: basis.length > 0, historyAgeLabel,
+  };
 }
 
 // --- Verdict de démarrage (mesures fraîches, connecté) ---------------------
 
 export interface StartVerdictInput {
   connected: boolean;
-  /** Horodatage des mesures (ms), undefined si aucune. */
+  /** Plus ancien horodatage accepté salon/entrant (ms), undefined si aucun. */
   at: number | undefined;
   salonTempC: number | null;
   salonRhPct: number | null;
@@ -900,39 +1008,6 @@ export interface StartVerdictInput {
   seasonCode?: number | null;
 }
 
-export interface StartVerdictInput {
-  connected: boolean;
-  /** Horodatage des mesures (ms), undefined si aucune. */
-  at: number | undefined;
-  salonTempC: number | null;
-  salonRhPct: number | null;
-  incomingTempC: number | null;
-  incomingRhPct: number | null;
-  /** État explicite de la règle (déduit de l'historique réel). */
-  state?: Mode2State;
-  /**
-   * Code Saison VMI le plus récent (0 été, 1 hiver, 2
-   * intersaison) ; absent/null = inconnu, nuit bloquée par
-   * prudence. Fourni par l'UI depuis l'historique.
-   */
-  seasonCode?: number | null;
-}
-
-/**
- * Correction de résolution de la température salon live : le
- * Bluetooth transmet des degrés entiers (19 °C) pendant que la
- * télécommande d'Alexis affiche 20 °C (cas répété, 18/12/2026).
- * La valeur entière est traitée comme tronquée : le calcul du
- * verdict (seuil salon, ΔT, humidité absolue) utilise +0,5 °C,
- * le centre de l'intervalle [19,0 ; 20,0[, et l'affichage dit
- * les deux valeurs. Rejeu du 18/12 : 46 h annoncées, 41
- * confirmées, aucun cas nuisible, contre 36/36 sans correction.
- * Ne s'applique qu'à une valeur entière (mesure live) ; une
- * température avec décimales (historique, profil) n'est pas
- * corrigée. Hypothèse de troncature non prouvée sur le firmware :
- * si un écart inverse apparaît, retirer cette correction.
- */
-export const LIVE_SALON_TEMP_CORRECTION_C = 0.5;
 
 export interface StartVerdict {
   status: 'pret' | 'pas-encore' | 'indisponible';
@@ -975,16 +1050,13 @@ export function startVerdict(
     // pas encore publiés) : ne jamais dire « connecte-toi » ni
     // « pas de connexion » alors que la bannière dit connecté
     // (bug 15/12, build 134).
-    headline: input.connected
-      ? 'Verdict de démarrage indisponible pour l’instant : connexion '
-        + 'Bluetooth active, en attente de mesures fraîches complètes '
-        + 'du salon et de l’air entrant.'
-      : 'Verdict de démarrage indisponible : connecte-toi à la VMI '
-        + 'pour que l’application vérifie les conditions réelles.',
+    headline: 'Synchronise pour obtenir un verdict : connexion et '
+      + 'mesures fraîches complètes du salon et de l’air entrant '
+      + 'requises pour vérifier les conditions réelles.',
   });
   if (!input.connected) return unavailable('Pas de connexion Bluetooth en cours.');
   if (input.at === undefined || now - input.at > VERDICT_MAX_AGE_MS) {
-    return unavailable('Mesures trop anciennes pour trancher honnêtement.');
+    return unavailable('Mesures salon ou air entrant périmées : valeur acceptée trop ancienne pour trancher honnêtement.');
   }
   const { salonTempC, salonRhPct, incomingTempC, incomingRhPct } = input;
   if (salonTempC === null || salonRhPct === null

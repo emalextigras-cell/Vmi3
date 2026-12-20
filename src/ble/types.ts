@@ -77,6 +77,10 @@ export interface LiveData {
   stateAt?: number;
   roomAt?: number;
   probesAt?: number;
+  /** Plus ancien horodatage des valeurs salon acceptées (T et HR). */
+  roomAcceptedAt?: number;
+  /** Plus ancien horodatage des valeurs air entrant P1 acceptées. */
+  incomingAcceptedAt?: number;
   /** Valeurs brutes actuellement écartées par le filtre anti-saut (une par
    * champ concerné, effacée dès que le champ accepte une valeur). */
   rejected?: RejectedLiveValue[];

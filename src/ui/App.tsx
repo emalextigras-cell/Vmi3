@@ -720,9 +720,9 @@ export function App(): React.JSX.Element {
           onAnalysisFloorChange={(floor) => { setAnalysisFloor(floor); saveAnalysisFloor(floor); }}
           forecast={forecast} forecastTried={forecastTried} conditions={conditions}
           connected={connected}
-          liveConditionsAt={snap.data.roomAt !== undefined
-            && snap.data.probesAt !== undefined
-            ? Math.min(snap.data.roomAt, snap.data.probesAt)
+          liveConditionsAt={snap.data.roomAcceptedAt !== undefined
+            && snap.data.incomingAcceptedAt !== undefined
+            ? Math.min(snap.data.roomAcceptedAt, snap.data.incomingAcceptedAt)
             : undefined} />
       )}
       {tab === 'historique' && (
