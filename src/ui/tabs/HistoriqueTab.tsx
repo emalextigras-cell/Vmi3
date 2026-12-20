@@ -9,12 +9,14 @@ import { download } from '../common';
 
 export function HistoriqueTab({
   session, history, connected, storedRows, eligibleCount, conflicts, duplicates,
-  falseClock,
+  falseClock, dataOperationLabel,
 }: {
   session: VmiBleSession; history: HistorySnapshot; connected: boolean;
   storedRows: HistorySnapshot['store']['rows']; eligibleCount: number;
   conflicts: number; duplicates: number; falseClock: FalseClockExcluded;
+  dataOperationLabel: string | null;
 }): React.JSX.Element {
+  const dataBusy = dataOperationLabel !== null;
   return (
     <section aria-label="Historique">
       <p className="muted small">
@@ -30,15 +32,15 @@ export function HistoriqueTab({
       </p>
       <div className="actions">
         <button type="button" className="primary"
-          disabled={!connected || history.status === 'downloading'}
+          disabled={!connected || history.status === 'downloading' || dataBusy}
           onClick={() => void session.downloadHistory()}>
-          {history.status === 'downloading' ? 'Téléchargement en cours…' : 'Télécharger l’historique'}
+          {history.status === 'downloading' ? 'Téléchargement en cours…' : dataBusy ? `${dataOperationLabel} en cours…` : 'Télécharger l’historique'}
         </button>
         {history.status === 'downloading' && (
           <button type="button" onClick={() => session.cancelHistory()}>Terminer et conserver les lignes reçues</button>
         )}
         <button type="button" className="secondary"
-          disabled={!connected || history.status === 'downloading'}
+          disabled={!connected || history.status === 'downloading' || dataBusy}
           onClick={() => void session.downloadHistory(true)}>
           Tout retélécharger (plusieurs minutes)
         </button>

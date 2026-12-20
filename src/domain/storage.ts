@@ -27,7 +27,8 @@ import {
 } from './history';
 import { dedupeRecords, isValidRecord, type VmiRecord } from './records';
 import {
-  appendClockJournal, isClockJournalEntry, type ClockJournalEntry,
+  appendClockJournal, isClockJournalEntry, CLOCK_JOURNAL_MAX,
+  type ClockJournalEntry,
 } from './clock-journal';
 
 const DB_NAME = 'vmi3';
@@ -37,6 +38,7 @@ const HISTORY_META_KEY = 'history-meta-v1';
 const IMPORTED_KEY = 'imported-records-v1';
 const CLOCK_JOURNAL_KEY = 'clock-journal-v1';
 const DECISION_LOGS_KEY = 'decision-logs-v1';
+const LAST_BACKUP_EXPORT_KEY = 'vmi3-last-backup-export-at';
 /** Ouverture bornée : une base bloquée (autre onglet) ne doit pas pendre l'UI. */
 const OPEN_TIMEOUT_MS = 15_000;
 
@@ -463,6 +465,36 @@ export async function saveArchive(archive: SourceArchive): Promise<boolean> {
   } catch { return false; }
 }
 
+export type ArchiveSaveResult = 'saved' | 'already-present' | 'conflict' | 'failed';
+
+/**
+ * Restauration d'archive sans écrasement : même SHA et même contenu =
+ * déjà présente ; même SHA mais contenu différent = conflit refusé,
+ * l'archive locale saine est conservée.
+ */
+export async function saveArchiveChecked(
+  archive: SourceArchive,
+): Promise<ArchiveSaveResult> {
+  try {
+    return await transact(['archives'], 'readwrite', (tx) => new Promise((resolve, reject) => {
+      const store = tx.objectStore('archives');
+      const request = store.get(archive.sha256);
+      request.onsuccess = () => {
+        const existing = request.result as SourceArchive | undefined;
+        if (existing) {
+          resolve(existing.base64 === archive.base64 && existing.size === archive.size
+            ? 'already-present' : 'conflict');
+          return;
+        }
+        const put = store.put(archive);
+        put.onsuccess = () => resolve('saved');
+        put.onerror = () => reject(put.error ?? new Error('Erreur IndexedDB'));
+      };
+      request.onerror = () => reject(request.error ?? new Error('Erreur IndexedDB'));
+    }));
+  } catch { return 'failed'; }
+}
+
 export async function listArchives(): Promise<Omit<SourceArchive, 'base64'>[]> {
   try {
     // Curseur plutôt que getAll : ne pas charger tous les contenus
@@ -518,6 +550,37 @@ export async function loadClockJournal(): Promise<ClockJournalEntry[]> {
       requestToPromise(tx.objectStore('kv').get(CLOCK_JOURNAL_KEY))));
     return Array.isArray(value) ? value.filter(isClockJournalEntry) : [];
   } catch { return []; }
+}
+
+/** Fusionne un journal restauré avec le journal local, borné et dédupliqué. */
+export async function mergeClockJournal(
+  restored: readonly ClockJournalEntry[],
+): Promise<{ ok: boolean; entries: ClockJournalEntry[] }> {
+  const byKey = new Map<string, ClockJournalEntry>();
+  for (const entry of [...await loadClockJournal(), ...restored]) {
+    byKey.set(`${entry.receivedAt}|${entry.rawDate}|${entry.rawTimestamp}`, entry);
+  }
+  const entries = [...byKey.values()]
+    .sort((a, b) => a.receivedAt - b.receivedAt)
+    .slice(-CLOCK_JOURNAL_MAX);
+  try {
+    await transact(['kv'], 'readwrite', async (tx) => {
+      tx.objectStore('kv').put(entries, CLOCK_JOURNAL_KEY);
+    });
+    return { ok: true, entries };
+  } catch { return { ok: false, entries }; }
+}
+
+/** Date du dernier export de sauvegarde lancé (pas une preuve de conservation). */
+export function loadLastBackupExportAt(): number | null {
+  try {
+    const value = Number(localStorage.getItem(LAST_BACKUP_EXPORT_KEY));
+    return Number.isFinite(value) && value > 0 ? value : null;
+  } catch { return null; }
+}
+
+export function saveLastBackupExportAt(at: number): void {
+  try { localStorage.setItem(LAST_BACKUP_EXPORT_KEY, String(at)); } catch { /* affichage */ }
 }
 
 /** Ajoute une entrée au journal persistant ; retourne la série à jour. */

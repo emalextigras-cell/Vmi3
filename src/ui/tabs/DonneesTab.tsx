@@ -1,5 +1,4 @@
 import { useEffect, useState, type RefObject } from 'react';
-import type { VmiBleSession } from '../../ble/session';
 import type { HistorySnapshot } from '../../ble/types';
 import type { PeriodAnalysis, WeeklyDiagnostic } from '../../domain/analysis';
 import type { ImportReport } from '../../domain/import';
@@ -10,9 +9,9 @@ import {
 } from '../../domain/period';
 import type { PreparedRow, QualityReport } from '../../domain/quality';
 import type { VmiRecord } from '../../domain/records';
-import { aiDiagnostic, analyticCsvBundle, makeBackup, textReport } from '../../domain/reports';
+import { aiDiagnostic, analyticCsvBundle, textReport } from '../../domain/reports';
 import {
-  base64ToBuffer, getArchive, requestPersistentStorage, saveImportedRecords,
+  base64ToBuffer, getArchive, requestPersistentStorage,
   type PersistentStorageStatus, type SourceArchive,
 } from '../../domain/storage';
 import {
@@ -27,13 +26,14 @@ const formatSize = (bytes: number): string => (bytes >= 1024 * 1024
   : `${Math.round(bytes / 1024)} Ko`);
 
 export function DonneesTab({
-  session, history, storedRows, imported, setImported, archives, importReport,
+  history, storedRows, imported, archives, importReport,
   dataMessage, setDataMessage, period, periodRows, periodAnalysis, weekly,
-  fileRef, backupRef, onImport, onRestore, importing, overview, periodSelection,
+  fileRef, backupRef, onImport, onRestore, onBackupExport, onEraseHistory,
+  onEraseImports, dataOperationLabel, dataReady, lastBackupExportAt,
+  overview, periodSelection,
 }: {
-  session: VmiBleSession; history: HistorySnapshot;
+  history: HistorySnapshot;
   storedRows: HistorySnapshot['store']['rows']; imported: VmiRecord[];
-  setImported: (records: VmiRecord[]) => void;
   archives: Omit<SourceArchive, 'base64'>[]; importReport: ImportReport | null;
   dataMessage: string | null; setDataMessage: (m: string | null) => void;
   period: PeriodId; periodRows: { rows: PreparedRow[]; quality: QualityReport };
@@ -41,16 +41,15 @@ export function DonneesTab({
   fileRef: RefObject<HTMLInputElement | null>;
   backupRef: RefObject<HTMLInputElement | null>;
   onImport: (file: File) => Promise<void>; onRestore: (file: File) => Promise<void>;
-  importing: boolean;
-  /**
-   * Vue d'ensemble globale (`buildDataOverview` dans App, sur les
-   * relevés éligibles fusionnés). Sans elle, la section affiche ce que
-   * les props actuelles permettent, étiqueté comme partiel/période.
-   */
+  onBackupExport: () => Promise<void>;
+  onEraseHistory: () => Promise<void>; onEraseImports: () => Promise<void>;
+  dataOperationLabel: string | null; dataReady: boolean;
+  lastBackupExportAt: number | null;
   overview?: DataOverview | undefined;
-  /** Période complète pour le libellé des exports ; repli sur `period`. */
   periodSelection?: PeriodSelection | undefined;
 }): React.JSX.Element {
+  const dataBusy = dataOperationLabel !== null;
+  const dataDisabled = dataBusy || !dataReady;
   const quality = overview?.quality ?? periodRows.quality;
   const qualityScope = overview?.quality
     ? 'toutes données éligibles' : 'période sélectionnée';
@@ -179,8 +178,8 @@ export function DonneesTab({
           e.target.value = '';
         }} />
       <div className="actions">
-        <button type="button" className="primary" disabled={importing} onClick={() => fileRef.current?.click()}>
-          {importing ? 'Import en cours…' : 'Importer CSV / XLSX'}
+        <button type="button" className="primary" disabled={dataDisabled} onClick={() => fileRef.current?.click()}>
+          {dataBusy ? `${dataOperationLabel} en cours…` : 'Importer CSV / XLSX'}
         </button>
       </div>
       <p className="muted small">
@@ -205,7 +204,7 @@ export function DonneesTab({
               <li key={archive.sha256}>
                 {archive.fileName} · {Math.round(archive.size / 1024)} Ko ·{' '}
                 {new Date(archive.importedAt).toLocaleDateString('fr-FR')}{' '}
-                <button type="button" className="chip" onClick={() => {
+                <button type="button" className="chip" disabled={dataBusy} onClick={() => {
                   void getArchive(archive.sha256).then((full) => {
                     if (full) void download(full.fileName, base64ToBuffer(full.base64),
                       'application/octet-stream');
@@ -256,23 +255,19 @@ export function DonneesTab({
           e.target.value = '';
         }} />
       <div className="actions">
-        <button type="button" onClick={() => void (async () => {
-          const full = (await Promise.all(
-            archives.map((a) => getArchive(a.sha256))))
-            .filter((a): a is SourceArchive => a !== null);
-          await download(
-            `vmi3-sauvegarde-${new Date().toISOString().slice(0, 10)}.json`,
-            JSON.stringify(makeBackup(
-              imported, storedRows, history.store.header,
-              full), null, 2),
-            'application/json;charset=utf-8');
-        })()}>
-          Télécharger la sauvegarde
+        <button type="button" disabled={dataDisabled} onClick={() => void onBackupExport()}>
+          {dataBusy ? `${dataOperationLabel} en cours…` : 'Télécharger la sauvegarde'}
         </button>
-        <button type="button" onClick={() => backupRef.current?.click()}>
+        <button type="button" disabled={dataDisabled} onClick={() => backupRef.current?.click()}>
           Restaurer une sauvegarde
         </button>
       </div>
+      <p className="muted small">
+        Dernier export de sauvegarde lancé : {lastBackupExportAt === null
+          ? 'aucun export lancé depuis cette installation.'
+          : `${new Date(lastBackupExportAt).toLocaleString('fr-FR')} `
+            + '(lancement seulement : vérifie que le fichier est conservé hors du téléphone).'}
+      </p>
       <p className="muted small">
         Stockage local persistant : {persistentStorage === null
           ? 'demande en cours…'
@@ -288,9 +283,12 @@ export function DonneesTab({
       </p>
       <p className="muted small">
         La VMI ne garde que ~800 relevés : sauvegarde régulièrement.
-        Contient relevés importés, historique BLE et fichiers originaux
-        importés (plafond 25 Mio d'originaux, sinon le fichier de
-        sauvegarde le signale). Restauration compatible Vmi3 v4/v5 et Vmi2 v1-v3.
+        Sauvegarde v6 : relevés importés, historique BLE, réglages et
+        fichiers originaux importés inclus partiellement si nécessaire
+        pour garder le JSON partageable ; toute exclusion d’archive est
+        chiffrée dans le manifeste et le message d’export. Restauration
+        compatible Vmi3 v4-v6 et Vmi2 v1-v3 ; les réglages ne sont
+        restaurés qu’après confirmation.
       </p>
       {dataMessage && <p aria-live="polite">{dataMessage}</p>}
 
@@ -316,7 +314,7 @@ export function DonneesTab({
 
       <h3>Effacement</h3>
       <div className="actions">
-        <button type="button" className="danger" disabled={storedRows.length === 0 && !history.storageError} onClick={() => {
+        <button type="button" className="danger" disabled={dataDisabled || (storedRows.length === 0 && !history.storageError)} onClick={() => {
           // Exactitude (audit) : l'historique BLE n'a PAS d'archive source,
           // contrairement aux imports — ne pas rassurer à tort. La copie
           // locale est la seule ; seuls les ~800 derniers relevés encore
@@ -329,24 +327,17 @@ export function DonneesTab({
             + 'exportée, seuls les ~800 derniers relevés encore dans la VMI '
             + 'pourront être retéléchargés.\n\n'
             + 'Pense à télécharger la sauvegarde ci-dessus avant. Continuer ?')) {
-            void session.clearHistory().then((ok) => {
-              setDataMessage(ok
-                ? 'Historique BLE local effacé.'
-                : 'Effacement incomplet : voir le message de stockage ci-dessus, les lignes sont conservées.');
-            });
+            void onEraseHistory();
           }
         }}>
           Effacer l’historique BLE local
         </button>
-        <button type="button" className="danger" disabled={imported.length === 0} onClick={() => {
+        <button type="button" className="danger" disabled={dataDisabled || imported.length === 0} onClick={() => {
           if (window.confirm(
             `Effacer les ${imported.length} relevé(s) importés ? `
             + 'Les fichiers originaux archivés sont conservés : tu pourras les '
             + 'retélécharger puis les réimporter. L’historique BLE n’est pas touché.')) {
-            setImported([]);
-            void saveImportedRecords([]).then((ok) => {
-              if (!ok) setDataMessage('Effacement non enregistré localement : les imports peuvent réapparaître au redémarrage.');
-            });
+            void onEraseImports();
           }
         }}>
           Effacer les imports

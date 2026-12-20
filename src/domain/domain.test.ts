@@ -369,12 +369,12 @@ describe('import et rapports', () => {
 });
 
 describe('audit 2026-12-13 : zones aveugles', () => {
-  it('aller-retour sauvegarde v5 et sauvegarde corrompue rejetée', () => {
+  it('aller-retour sauvegarde v6 et sauvegarde corrompue rejetée', () => {
     const backup = makeBackup([record({})], ['13/12/2026 08:00:00;1'], 'Date;Event;');
     const restored = parseBackup(JSON.stringify(backup));
     expect(restored.importedRecords).toHaveLength(1);
     expect(restored.historyLines).toHaveLength(1);
-    expect(restored.origin).toContain('v5');
+    expect(restored.origin).toContain('v6');
     expect(() => parseBackup('{"schema":"autre"}')).toThrow(/non reconnue/);
     expect(() => parseBackup('pas du json')).toThrow();
   });

@@ -1102,6 +1102,12 @@ export class VmiBleSession {
     return this.history.restoreLines(lines, header);
   }
 
+  async mergeRestoredClockJournal(
+    entries: Parameters<HistoryTransfer['mergeRestoredClockJournal']>[0],
+  ): Promise<boolean> {
+    return this.history.mergeRestoredClockJournal(entries);
+  }
+
   /** Annulation manuelle : la VMI peut continuer d'émettre, on ignore. */
   cancelHistory(): void { this.history.cancel(); }
 

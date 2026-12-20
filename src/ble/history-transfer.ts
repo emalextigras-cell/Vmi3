@@ -16,7 +16,7 @@ import {
 } from '../domain/history';
 import {
   appendClockJournalEntry, clearBleHistory, loadBleHistory,
-  loadClockJournal, saveBleHistoryRows,
+  loadClockJournal, mergeClockJournal, saveBleHistoryRows,
   type HistorySaveResult,
 } from '../domain/storage';
 import {
@@ -42,6 +42,10 @@ export interface HistoryRestoreResult {
   added: number;
   /** false si ni IndexedDB ni le secours local n'ont accepté l'écriture. */
   saved: boolean;
+  /** Lignes fournies mais illisibles, jamais fusionnées. */
+  rejected: number;
+  /** Raison d'un refus explicite, par exemple transfert en cours. */
+  refused?: string;
 }
 
 export interface HistoryTransferDeps {
@@ -115,6 +119,8 @@ export class HistoryTransfer {
   private finishing = false;
   /** Démarrage en cours (attente du chargement IndexedDB) : anti-doublon. */
   private starting = false;
+  /** Effacement/restauration en cours : interdit un démarrage concurrent. */
+  private mutating = false;
   /** Sauvegarde de fin de transfert en cours : les autres opérations l'attendent. */
   private pendingPersist: Promise<{ ok: boolean; note: string }> | null = null;
   /** L'erreur de stockage affichée vient d'une sauvegarde échouée (pas de la migration). */
@@ -386,8 +392,8 @@ export class HistoryTransfer {
       this.deps.log('history', 'ignoré : non connecté');
       return;
     }
-    if (this.assembler || this.starting) {
-      this.deps.log('history', 'ignoré : transfert déjà en cours');
+    if (this.assembler || this.starting || this.mutating) {
+      this.deps.log('history', 'ignoré : transfert ou opération de données déjà en cours');
       return;
     }
     this.starting = true;
@@ -593,6 +599,9 @@ export class HistoryTransfer {
    * (jamais d'effacement fantôme, jamais de résurrection silencieuse).
    */
   async clear(): Promise<boolean> {
+    if (this.mutating) return false;
+    this.mutating = true;
+    try {
     await this.ready;
     await this.pendingPersist?.catch(() => undefined);
     if (this.assembler || this.starting) {
@@ -633,6 +642,7 @@ export class HistoryTransfer {
     this.deps.log('history', 'historique local effacé par l’utilisateur');
     this.deps.emit();
     return true;
+    } finally { this.mutating = false; }
   }
 
   /** Restaure des lignes d'historique depuis une sauvegarde (fusion dédupliquée). */
@@ -640,28 +650,51 @@ export class HistoryTransfer {
     lines: (string | { line: string; partial: boolean; abandoned?: boolean })[],
     header: string | null,
   ): Promise<HistoryRestoreResult> {
-    await this.ready;
-    await this.pendingPersist?.catch(() => undefined);
-    const rows = lines.flatMap((item) => {
-      const parsed = parseHistoryRow(typeof item === 'string' ? item : item.line);
-      if (!parsed) return [];
-      // Chaîne seule = ancien format au statut inconnu : partielle,
-      // jamais certifiée par la restauration (audit Claude 17/12).
-      return [{
-        ...parsed,
-        partial: typeof item === 'string' ? true : item.partial,
-        ...(typeof item !== 'string' && item.partial && item.abandoned
-          ? { abandoned: true } : {}),
-      }];
-    });
-    const headerToSave = header && !this.store.header ? header : null;
-    if (headerToSave) this.store.header = headerToSave;
-    const added = mergeHistoryRows(this.store, rows);
-    const persisted = await this.persist(rows, headerToSave);
-    this.deps.log('history',
-      `restauration sauvegarde : ${added} ligne(s) ajoutée(s)${persisted.note}`);
+    if (this.assembler || this.starting || this.mutating) {
+      const refused = 'Restauration historique refusée pendant un transfert '
+        + 'ou une autre opération de données.';
+      this.deps.log('history.storage', refused);
+      return { added: 0, saved: false, rejected: lines.length, refused };
+    }
+    this.mutating = true;
+    try {
+      await this.ready;
+      await this.pendingPersist?.catch(() => undefined);
+      if (this.assembler || this.starting) {
+        const refused = 'Restauration historique refusée : un transfert a démarré.';
+        return { added: 0, saved: false, rejected: lines.length, refused };
+      }
+      let rejected = 0;
+      const rows = lines.flatMap((item) => {
+        const parsed = parseHistoryRow(typeof item === 'string' ? item : item.line);
+        if (!parsed) { rejected++; return []; }
+        return [{
+          ...parsed,
+          partial: typeof item === 'string' ? true : item.partial,
+          ...(typeof item !== 'string' && item.partial && item.abandoned
+            ? { abandoned: true } : {}),
+        }];
+      });
+      const headerToSave = header && !this.store.header ? header : null;
+      if (headerToSave) this.store.header = headerToSave;
+      const added = mergeHistoryRows(this.store, rows);
+      const persisted = await this.persist(rows, headerToSave);
+      this.deps.log('history',
+        `restauration sauvegarde : ${added} ligne(s) ajoutée(s), `
+        + `${rejected} rejetée(s)${persisted.note}`);
+      this.deps.emit();
+      return { added, saved: persisted.ok, rejected };
+    } finally { this.mutating = false; }
+  }
+
+  /** Fusionne le journal d'horloge restauré et rafraîchit le snapshot. */
+  async mergeRestoredClockJournal(
+    entries: readonly ClockJournalEntry[],
+  ): Promise<boolean> {
+    const merged = await mergeClockJournal(entries);
+    this.clockJournal = merged.entries;
     this.deps.emit();
-    return { added, saved: persisted.ok };
+    return merged.ok;
   }
 
   /** Annulation manuelle : la VMI peut continuer d'émettre, on ignore. */

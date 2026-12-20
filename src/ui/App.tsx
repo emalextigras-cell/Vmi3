@@ -17,12 +17,16 @@ import { latestConditions } from '../domain/conditions';
 import { latestSettings } from '../domain/settings';
 import { IMPORT_LIMITS, importFile, sha256Hex, type ImportReport } from '../domain/import';
 import {
-  bufferToBase64, listArchives, loadImportedRecords, saveArchive,
-  saveImportedRecords, type SourceArchive,
+  base64ToBuffer, bufferToBase64, getArchive, listArchives, loadClockJournal,
+  loadImportedRecords, loadLastBackupExportAt, saveArchiveChecked,
+  saveImportedRecords, saveLastBackupExportAt, type SourceArchive,
 } from '../domain/storage';
-import { parseBackup } from '../domain/reports';
+import {
+  BACKUP_MAX_FILE_BYTES, BACKUP_MAX_JSON_BYTES, makeBackup, parseBackup,
+} from '../domain/reports';
+import { DataOperationLock, type DataOperation } from '../domain/data-operation';
 import { dedupeRecords } from '../domain/records';
-import type { PeriodId } from './common';
+import { download, type PeriodId } from './common';
 import {
   periodLabel, presetPeriod, recordsTimeRange, selectPeriodRecords,
   type PeriodSelection,
@@ -30,8 +34,9 @@ import {
 import { buildAssistantSummary } from '../domain/assistant';
 import { codeAlerts, motorTrend } from '../domain/surveillance';
 import {
-  applyAnalysisFloor, fetchForecast, loadAnalysisFloor, regulationSummary,
-  saveAnalysisFloor, type AnalysisFloor, type Forecast,
+  applyAnalysisFloor, fetchForecast, loadAnalysisFloor, loadThresholds,
+  regulationSummary, saveAnalysisFloor, saveThresholds,
+  type AnalysisFloor, type Forecast,
 } from '../domain/regulation';
 import { buildDataOverview } from '../domain/overview';
 import { AccueilTab } from './tabs/AccueilTab';
@@ -76,7 +81,10 @@ export function App(): React.JSX.Element {
   const [importReport, setImportReport] = useState<ImportReport | null>(null);
   const [dataMessage, setDataMessage] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
-  const [importing, setImporting] = useState(false);
+  const [dataOperation, setDataOperation] = useState<DataOperation | null>(null);
+  const dataOperationLock = useRef(new DataOperationLock());
+  const [lastBackupExportAt, setLastBackupExportAt] =
+    useState<number | null>(() => loadLastBackupExportAt());
   const [analysisFloor, setAnalysisFloor] = useState<AnalysisFloor>(() => loadAnalysisFloor());
   const [forecast, setForecast] = useState<Forecast | null>(null);
   const [forecastTried, setForecastTried] = useState(false);
@@ -176,6 +184,35 @@ export function App(): React.JSX.Element {
   // historique est manuel, dans Historique et Données, car son flood
   // résiduel occupe le canal commande et met les mesures en pause.
 
+  const runDataOperation = useCallback(async (
+    label: string, operation: () => Promise<void>,
+  ): Promise<void> => {
+    if (!dataLoaded) {
+      setDataMessage(`${label} bloqué : chargement initial des données locales non terminé.`);
+      return;
+    }
+    if (!importedLoadOk) {
+      setDataMessage(`${label} bloqué : la lecture initiale des relevés importés a échoué, `
+        + 'continuer risquerait d’écraser les données existantes.');
+      return;
+    }
+    if (snap.history.status === 'downloading') {
+      setDataMessage(`${label} bloqué pendant le transfert d’historique.`);
+      return;
+    }
+    const acquired = dataOperationLock.current.tryAcquire(label);
+    if (!acquired) {
+      setDataMessage(`${label} bloqué : ${dataOperationLock.current.active?.label ?? 'une opération'} `
+        + 'est déjà en cours.');
+      return;
+    }
+    setDataOperation(acquired);
+    try { await operation(); } finally {
+      dataOperationLock.current.release(acquired);
+      setDataOperation(null);
+    }
+  }, [dataLoaded, importedLoadOk, snap.history.status]);
+
   const installUpdate = useCallback(async (): Promise<void> => {
     if (update?.status !== 'available') return;
     setUpdateBusy('Téléchargement de la mise à jour… 0 %');
@@ -260,77 +297,249 @@ export function App(): React.JSX.Element {
   }) : undefined), [allRecords, archives, tab]);
 
   const onImport = useCallback(async (file: File): Promise<void> => {
-    if (!importedLoadOk) {
-      setDataMessage('Import bloqué : la lecture initiale des relevés importés a échoué, '
-        + 'continuer risquerait d’écraser les données existantes.');
-      return;
-    }
-    setImporting(true);
-    setDataMessage(null);
-    try {
-      // Valider avant archivage : ne pas charger/archiver un fichier refusé.
-      const isCsv = /\.csv$/i.test(file.name);
-      const isXlsx = /\.xlsx$/i.test(file.name);
-      if (!isCsv && !isXlsx) throw new Error('Format non pris en charge : CSV ou XLSX VMI+ uniquement.');
-      if (isCsv && file.size > IMPORT_LIMITS.csvBytes) throw new Error('CSV refusé : plus de 5 Mio.');
-      if (isXlsx && file.size > IMPORT_LIMITS.xlsxBytes) throw new Error('XLSX refusé : plus de 10 Mio.');
-      const buffer = await file.arrayBuffer();
-      const sha = await sha256Hex(buffer);
-      const archived = await saveArchive({
-        sha256: sha, fileName: file.name, importedAt: Date.now(),
-        size: file.size, base64: bufferToBase64(buffer),
-      });
-      if (!archived) throw new Error('Archive source non enregistrée (stockage local indisponible ou plein) : import interrompu pour ne pas perdre l’original.');
-      const report = await importFile(file);
-      const next = dedupeRecords([...imported, ...report.records]).records;
-      setImported(next);
-      if (!await saveImportedRecords(next)) {
-        setDataMessage('Attention : relevés importés affichés mais NON enregistrés localement (stockage indisponible ou plein) — ils disparaîtront au redémarrage.');
-      }
-      setArchives(await listArchives());
-      setImportReport(report);
-    } catch (error) {
-      setDataMessage(error instanceof Error ? error.message : String(error));
-    } finally {
-      setImporting(false);
-    }
-  }, [imported, importedLoadOk]);
-
-  const onRestore = useCallback(async (file: File): Promise<void> => {
-    if (!importedLoadOk) {
-      setDataMessage('Restauration bloquée : la lecture initiale des relevés importés a échoué, '
-        + 'continuer risquerait d’écraser les données existantes.');
-      return;
-    }
-    try {
-      const restored = parseBackup(await file.text());
-      let archivesRestored = 0;
-      for (const archive of restored.sourceArchives) {
-        if (await saveArchive(archive)) archivesRestored++;
-      }
-      if (archivesRestored > 0) setArchives(await listArchives());
-      if (restored.importedRecords.length > 0) {
-        const next = dedupeRecords(
-          [...imported, ...restored.importedRecords]).records;
+    await runDataOperation('Import', async () => {
+      setDataMessage(null);
+      try {
+        const isCsv = /\.csv$/i.test(file.name);
+        const isXlsx = /\.xlsx$/i.test(file.name);
+        if (!isCsv && !isXlsx) throw new Error('Format non pris en charge : CSV ou XLSX VMI+ uniquement.');
+        if (isCsv && file.size > IMPORT_LIMITS.csvBytes) throw new Error('CSV refusé : plus de 5 Mio.');
+        if (isXlsx && file.size > IMPORT_LIMITS.xlsxBytes) throw new Error('XLSX refusé : plus de 10 Mio.');
+        const buffer = await file.arrayBuffer();
+        const sha = await sha256Hex(buffer);
+        const archived = await saveArchiveChecked({
+          sha256: sha, fileName: file.name, importedAt: Date.now(),
+          size: file.size, base64: bufferToBase64(buffer),
+        });
+        if (archived === 'conflict') {
+          throw new Error('Archive source en conflit : un contenu différent existe déjà '
+            + 'sous la même empreinte SHA-256 ; import interrompu, archive locale conservée.');
+        }
+        if (archived === 'failed') {
+          throw new Error('Archive source non enregistrée (stockage local indisponible ou plein) : '
+            + 'import interrompu pour ne pas perdre l’original.');
+        }
+        const report = await importFile(file);
+        const next = dedupeRecords([...imported, ...report.records]).records;
         setImported(next);
         if (!await saveImportedRecords(next)) {
-          setDataMessage('Attention : relevés restaurés affichés mais NON enregistrés localement (stockage indisponible ou plein).');
+          setDataMessage('Attention : relevés importés affichés mais NON enregistrés localement '
+            + '(stockage indisponible ou plein) — ils disparaîtront au redémarrage.');
+        }
+        setArchives(await listArchives());
+        setImportReport(report);
+      } catch (error) {
+        setDataMessage(error instanceof Error ? error.message : String(error));
+      }
+    });
+  }, [imported, runDataOperation]);
+
+  const onRestore = useCallback(async (file: File): Promise<void> => {
+    await runDataOperation('Restauration', async () => {
+      try {
+        if (file.size > BACKUP_MAX_FILE_BYTES) {
+          throw new Error(`Sauvegarde refusée avant lecture : ${file.size} octets, `
+            + `au-delà de la limite de ${BACKUP_MAX_FILE_BYTES / (1024 * 1024)} Mio.`);
+        }
+        const restored = parseBackup(await file.text());
+
+        // Vérification complète des archives avant toute écriture :
+        // base64 déjà validé par parseBackup, taille décodée et SHA-256
+        // recalculés ici, conflit avec l'existant détecté sans écraser.
+        const verifiedArchives: SourceArchive[] = [];
+        let archiveVerificationRejected = 0;
+        let archiveConflicts = 0;
+        let archivesAlreadyPresent = 0;
+        for (const archive of restored.sourceArchives) {
+          let buffer: ArrayBuffer;
+          try { buffer = base64ToBuffer(archive.base64); } catch {
+            archiveVerificationRejected++;
+            continue;
+          }
+          const actualSha = await sha256Hex(buffer);
+          if (!/^[0-9a-f]{64}$/i.test(archive.sha256)
+            || actualSha.toLowerCase() !== archive.sha256.toLowerCase()
+            || buffer.byteLength !== archive.size) {
+            archiveVerificationRejected++;
+            continue;
+          }
+          const existing = await getArchive(archive.sha256);
+          if (existing && (existing.base64 !== archive.base64
+            || existing.size !== archive.size)) {
+            archiveConflicts++;
+            continue;
+          }
+          if (existing) archivesAlreadyPresent++;
+          else verifiedArchives.push(archive);
+        }
+
+        const restoreSettings = restored.settings !== null && window.confirm(
+          'Cette sauvegarde contient des réglages : seuils, plancher d’analyse '
+          + 'et journal de décalage d’horloge.\n\n'
+          + 'Restaurer aussi ces réglages et remplacer les réglages actuels ?\n\n'
+          + 'Annuler restaure les données mais conserve les réglages actuels.');
+
+        let archivesRestored = 0;
+        let archiveSaveFailures = 0;
+        for (const archive of verifiedArchives) {
+          const result = await saveArchiveChecked(archive);
+          if (result === 'saved') archivesRestored++;
+          else if (result === 'already-present') archivesAlreadyPresent++;
+          else if (result === 'conflict') archiveConflicts++;
+          else archiveSaveFailures++;
+        }
+        if (archivesRestored > 0) setArchives(await listArchives());
+
+        let importedSaved = true;
+        if (restored.importedRecords.length > 0) {
+          const next = dedupeRecords(
+            [...imported, ...restored.importedRecords]).records;
+          setImported(next);
+          importedSaved = await saveImportedRecords(next);
+        }
+
+        const historyRestore = restored.historyRows.length
+          ? await session.restoreHistoryLines(restored.historyRows, restored.historyHeader)
+          : { added: 0, saved: true, rejected: 0 };
+
+        let settingsMessage = restored.settings === null
+          ? ' Réglages non restaurés : absents ou invalides dans cette sauvegarde, réglages actuels conservés.'
+          : ' Réglages non restaurés : confirmation refusée, réglages actuels conservés.';
+        if (restored.settings !== null && restoreSettings) {
+          saveThresholds(restored.settings.thresholds);
+          saveAnalysisFloor(restored.settings.analysisFloor);
+          setAnalysisFloor(restored.settings.analysisFloor);
+          const clockSaved = await session.mergeRestoredClockJournal(
+            restored.settings.clockJournal);
+          settingsMessage = ' Réglages restaurés après confirmation : seuils et plancher '
+            + `d’analyse remplacés, journal d’horloge fusionné${clockSaved ? '' : ' mais NON enregistré durablement'}.`;
+        }
+
+        const rejected = restored.report.rejected;
+        const rejectedTotal = rejected.importedRecords + rejected.historyRows
+          + rejected.sourceArchives + rejected.settings
+          + archiveVerificationRejected + historyRestore.rejected;
+        const sections = [...restored.report.sectionsNotRestored];
+        if (historyRestore.refused) sections.push('historique BLE');
+        if (!importedSaved) sections.push('enregistrement durable des relevés importés');
+        if (!historyRestore.saved && !historyRestore.refused) {
+          sections.push('enregistrement durable de l’historique BLE');
+        }
+        setDataMessage(`Restauration ${restored.origin} : `
+          + `${restored.importedRecords.length} relevé(s) importé(s) retenu(s), `
+          + `${historyRestore.added} ligne(s) d’historique ajoutée(s), `
+          + `${archivesRestored} archive(s) source restaurée(s), `
+          + `${archivesAlreadyPresent} déjà présente(s). `
+          + `Écartés : ${rejectedTotal} entrée(s) au total `
+          + `(relevés ${rejected.importedRecords}, historique `
+          + `${rejected.historyRows + historyRestore.rejected}, archives `
+          + `${rejected.sourceArchives + archiveVerificationRejected}, réglages ${rejected.settings}) ; `
+          + `conflits d’archive refusés ${archiveConflicts}, échecs d’écriture archive ${archiveSaveFailures}. `
+          + `Doublons exacts écartés : relevés ${restored.report.duplicates.importedRecords}, `
+          + `historique ${restored.report.duplicates.historyRows}.`
+          + (restored.report.manifestDiscrepancies.length
+            ? ` Écarts au manifeste : ${restored.report.manifestDiscrepancies.join(' ; ')}.`
+            : ' Manifeste concordant pour les compteurs déclarés.')
+          + (sections.length
+            ? ` Sections non restaurées ou non enregistrées durablement : ${[...new Set(sections)].join(', ')}.`
+            : '')
+          + settingsMessage
+          + (restored.excluded.length
+            ? ` Non inclus dans cette sauvegarde : ${restored.excluded.join(' ')}` : ''));
+      } catch (error) {
+        setDataMessage(error instanceof Error ? error.message : String(error));
+      }
+    });
+  }, [imported, runDataOperation, session]);
+
+  const onBackupExport = useCallback(async (): Promise<void> => {
+    await runDataOperation('Export de sauvegarde', async () => {
+      try {
+        const fullArchives: SourceArchive[] = [];
+        const missing: string[] = [];
+        for (const archive of archives) {
+          const full = await getArchive(archive.sha256);
+          if (full) fullArchives.push(full);
+          else missing.push(archive.fileName);
+        }
+        if (missing.length > 0) {
+          throw new Error(`Export de sauvegarde interrompu : ${missing.length} archive(s) `
+            + `attendue(s) illisible(s) ou introuvable(s) (${missing.join(', ')}). `
+            + 'Aucune sauvegarde incomplète n’a été produite.');
+        }
+        const backup = makeBackup(
+          imported, storedRows, history.store.header, fullArchives, {
+            thresholds: loadThresholds(),
+            analysisFloor,
+            clockJournal: await loadClockJournal(),
+          });
+        const json = JSON.stringify(backup, null, 2);
+        const bytes = new TextEncoder().encode(json).length;
+        const mib = (bytes / (1024 * 1024)).toFixed(1).replace('.', ',');
+        if (isNative() && bytes > BACKUP_MAX_JSON_BYTES) {
+          throw new Error(`Export de sauvegarde interrompu : JSON de ${mib} Mio, `
+            + 'au-delà du budget partageable de 30 Mio malgré l’exclusion des archives. '
+            + 'Exporte aussi le CSV brut et réduis l’historique local avant de réessayer.');
+        }
+        const summary = `Sauvegarde v6 prête : ${mib} Mio, `
+          + `${backup.contents.importedRecords} relevé(s) importé(s), `
+          + `${backup.contents.historyLines} ligne(s) d’historique, `
+          + `${backup.contents.sourceArchives} archive(s) incluse(s), `
+          + `${backup.contents.sourceArchivesExcluded} archive(s) exclue(s) `
+          + `(${(backup.contents.sourceArchivesExcludedBytes / (1024 * 1024)).toFixed(1).replace('.', ',')} Mio d’originaux), `
+          + 'réglages inclus.'
+          + (backup.contents.excluded.length
+            ? `\n\nExclusions : ${backup.contents.excluded.join(' ')}` : '')
+          + '\n\nLancer l’export ?';
+        if (!window.confirm(summary)) {
+          setDataMessage(`Export de sauvegarde annulé avant lancement : taille préparée ${mib} Mio.`);
           return;
         }
+        const launched = await download(
+          `vmi3-sauvegarde-${new Date().toISOString().slice(0, 10)}.json`,
+          json, 'application/json;charset=utf-8');
+        if (!launched) {
+          setDataMessage(`Export de sauvegarde non lancé : taille préparée ${mib} Mio.`);
+          return;
+        }
+        const at = Date.now();
+        saveLastBackupExportAt(at);
+        setLastBackupExportAt(at);
+        setDataMessage(`Export de sauvegarde lancé : ${mib} Mio, `
+          + `${backup.contents.importedRecords} relevé(s) importé(s), `
+          + `${backup.contents.historyLines} ligne(s) d’historique, `
+          + `${backup.contents.sourceArchives} archive(s) incluse(s), `
+          + `${backup.contents.sourceArchivesExcluded} archive(s) exclue(s) `
+          + `(${(backup.contents.sourceArchivesExcludedBytes / (1024 * 1024)).toFixed(1).replace('.', ',')} Mio d’originaux), `
+          + 'réglages inclus. Vérifie que le fichier est bien conservé hors du téléphone.');
+      } catch (error) {
+        setDataMessage(error instanceof Error ? error.message : String(error));
       }
-      const historyRestore = restored.historyRows.length
-        ? await session.restoreHistoryLines(restored.historyRows, restored.historyHeader)
-        : { added: 0, saved: true };
-      setDataMessage(`Restauration ${restored.origin} : `
-        + `${restored.importedRecords.length} relevé(s) importé(s), ${historyRestore.added} ligne(s) d’historique ajoutée(s), ${archivesRestored} archive(s) source restaurée(s).`
-        + (restored.excluded.length
-          ? ` Non inclus dans cette sauvegarde : ${restored.excluded.join(' ')}` : '')
-        + (historyRestore.saved ? ''
-          : ' ATTENTION : historique restauré affiché mais NON enregistré durablement (voir message de stockage) — exporte une sauvegarde.'));
-    } catch (error) {
-      setDataMessage(error instanceof Error ? error.message : String(error));
-    }
-  }, [imported, importedLoadOk, session]);
+    });
+  }, [analysisFloor, archives, history.store.header, imported, runDataOperation, storedRows]);
+
+  const onEraseHistory = useCallback(async (): Promise<void> => {
+    await runDataOperation('Effacement de l’historique BLE', async () => {
+      const ok = await session.clearHistory();
+      setDataMessage(ok
+        ? 'Historique BLE local effacé.'
+        : 'Effacement refusé ou incomplet : voir le message de stockage, les lignes sont conservées.');
+    });
+  }, [runDataOperation, session]);
+
+  const onEraseImports = useCallback(async (): Promise<void> => {
+    await runDataOperation('Effacement des imports', async () => {
+      const previous = imported;
+      setImported([]);
+      if (!await saveImportedRecords([])) {
+        setImported(previous);
+        setDataMessage('Effacement non enregistré localement : imports restaurés à l’écran '
+          + 'pour ne pas afficher un effacement fantôme.');
+      } else {
+        setDataMessage('Relevés importés effacés ; archives sources conservées.');
+      }
+    });
+  }, [imported, runDataOperation]);
 
   const copyDiagnostic = async (): Promise<void> => {
     try {
@@ -497,7 +706,8 @@ export function App(): React.JSX.Element {
       {tab === 'graphiques' && (
         <GraphiquesTab period={period} setPeriod={setPeriod}
           selection={selection} onSelectionChange={setSelection}
-          availableRange={availableRange} periodRows={periodRows} />
+          availableRange={availableRange} periodRows={periodRows}
+          analysisFloor={analysisFloor} floorExcluded={floored.excludedCount} />
       )}
       {tab === 'analyses' && (
         <AnalysesTab period={period} setPeriod={setPeriod}
@@ -520,14 +730,21 @@ export function App(): React.JSX.Element {
           <HistoriqueTab session={session} history={history} connected={connected}
             storedRows={storedRows} eligibleCount={allRecords.eligible.length}
             conflicts={allRecords.conflicts} duplicates={allRecords.duplicates}
-            falseClock={allRecords.falseClock} />
-          <DonneesTab session={session} history={history} storedRows={storedRows}
-            imported={imported} setImported={setImported} archives={archives}
+            falseClock={allRecords.falseClock}
+            dataOperationLabel={dataOperation?.label ?? null} />
+          <DonneesTab history={history} storedRows={storedRows}
+            imported={imported} archives={archives}
             importReport={importReport} dataMessage={dataMessage}
             setDataMessage={setDataMessage} period={period} periodRows={periodRows}
             periodAnalysis={periodAnalysis} weekly={weekly} fileRef={fileRef}
             backupRef={backupRef} onImport={onImport} onRestore={onRestore}
-            importing={importing} overview={overview} periodSelection={selection} />
+            onBackupExport={onBackupExport} onEraseHistory={onEraseHistory}
+            onEraseImports={onEraseImports}
+            dataOperationLabel={dataOperation?.label ?? null}
+            dataReady={dataLoaded && importedLoadOk
+              && history.status !== 'downloading'}
+            lastBackupExportAt={lastBackupExportAt}
+            overview={overview} periodSelection={selection} />
         </>
       )}
       </div>

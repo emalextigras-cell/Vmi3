@@ -1,6 +1,6 @@
 /**
  * Rapports et exports — repris de Vmi2 après audit :
- * CSV analytique, sauvegarde JSON v4 (lecture Vmi2 v1-v3 pour migration),
+ * CSV analytique, sauvegarde JSON v6 (lecture Vmi3 v4/v5 et Vmi2 v1-v3),
  * diagnostic IA assaini, rapport texte. Les archives sources originales
  * ne sont incluses dans la sauvegarde que si l'appelant les fournit
  * explicitement (opt-in) et sous un plafond de taille ; dans tous les
@@ -11,6 +11,10 @@ import { usableValue, type PreparedRow, type QualityReport } from './quality';
 import { PERIOD_VERDICT_THRESHOLDS, type PeriodAnalysis } from './analysis';
 import { dedupeRecords, isValidRecord, type VmiRecord } from './records';
 import { zipStored } from './zip';
+import {
+  isClockJournalEntry, CLOCK_JOURNAL_MAX, type ClockJournalEntry,
+} from './clock-journal';
+import type { AnalysisFloor, TrialThresholds } from './regulation';
 
 const fr = (value: number | null, digits = 2): string =>
   value === null ? '' : value.toFixed(digits).replace('.', ',');
@@ -195,25 +199,50 @@ export interface BackupSourceArchive {
   base64: string;
 }
 
+export interface BackupSettings {
+  thresholds: TrialThresholds;
+  analysisFloor: AnalysisFloor;
+  clockJournal: ClockJournalEntry[];
+}
+
 /**
- * Plafond d'inclusion des archives sources dans une sauvegarde : 25 Mio
- * de fichiers originaux (un import est déjà borné à 5 Mio en CSV et
- * 10 Mio en XLSX). Au-delà, les archives sont exclues et le manifeste
- * le dit — jamais de sauvegarde géante silencieuse, jamais d'exclusion
- * silencieuse non plus.
+ * Bornes de sauvegarde/restauration. Le JSON exporté vise 30 Mio pour
+ * garder une marge sous la limite native de partage (32 Mio décodés) :
+ * les archives sont incluses partiellement, dans l'ordre fourni, et
+ * chaque exclusion est chiffrée dans le manifeste. À la restauration,
+ * 40 Mio laisse relire une sauvegarde web un peu plus grosse sans
+ * charger un fichier arbitraire en mémoire.
  */
-export const BACKUP_SOURCE_ARCHIVES_MAX_BYTES = 25 * 1024 * 1024;
-const BACKUP_SOURCE_ARCHIVES_MAX_BASE64 = Math.ceil(BACKUP_SOURCE_ARCHIVES_MAX_BYTES / 3) * 4;
+export const BACKUP_MAX_JSON_BYTES = 30 * 1024 * 1024;
+export const BACKUP_MAX_FILE_BYTES = 40 * 1024 * 1024;
+export const BACKUP_SOURCE_ARCHIVES_MAX_BYTES = 20 * 1024 * 1024;
+export const BACKUP_LIMITS = {
+  importedRecords: 200_000,
+  historyRows: 200_000,
+  sourceArchives: 1_000,
+  historyLineChars: 10_000,
+  fileNameChars: 512,
+  excludedMessages: 50,
+  excludedMessageChars: 2_000,
+} as const;
+const BACKUP_SOURCE_ARCHIVES_MAX_BASE64 =
+  Math.ceil(BACKUP_SOURCE_ARCHIVES_MAX_BYTES / 3) * 4;
 
 const ARCHIVES_NOT_INCLUDED = 'Archives sources originales (fichiers CSV/XLSX importés) '
   + 'non incluses dans cette sauvegarde : les relevés importés en sont extraits et '
   + 'inclus, mais les fichiers d’origine restent uniquement dans l’app '
   + '(retéléchargeables depuis l’onglet Historique et Données tant qu’ils y sont).';
+const SETTINGS_NOT_INCLUDED = 'Réglages non inclus dans cette sauvegarde : seuils, '
+  + 'plancher d’analyse et journal de décalage d’horloge restent uniquement '
+  + 'dans l’application actuelle.';
 
 export interface BackupContents {
   importedRecords: number;
   historyLines: number;
   sourceArchives: number;
+  sourceArchivesExcluded: number;
+  sourceArchivesExcludedBytes: number;
+  settingsIncluded: boolean;
   /** Ce que la sauvegarde ne contient pas, en clair. */
   excluded: string[];
 }
@@ -224,33 +253,38 @@ export interface BackupHistoryRow {
   abandoned?: boolean;
 }
 
-export interface BackupV4 {
+export interface BackupV6 {
   schema: 'vmi3-backup';
-  version: 5;
+  version: 6;
   exportedAt: string;
   importedRecords: VmiRecord[];
   historyLines: string[];
   historyRows: BackupHistoryRow[];
   historyHeader: string | null;
   sourceArchives: BackupSourceArchive[];
+  settings: BackupSettings | null;
   contents: BackupContents;
 }
+/** Ancien nom conservé pour les appelants/tests existants. */
+export type BackupV4 = BackupV6;
+
+const mib = (bytes: number): string =>
+  (bytes / (1024 * 1024)).toFixed(1).replace('.', ',');
 
 /**
- * Sauvegarde manuelle v4. `sourceArchives` : fournir les archives pour
- * les inclure (borné, voir plafond ci-dessus), `[]` s'il n'y en a
- * aucune, ou omettre le paramètre si l'appelant ne les a pas chargées —
- * dans ce dernier cas le manifeste signale explicitement qu'elles ne
- * sont pas incluses. Relevés et lignes d'historique sont dédupliqués
- * (doublons exacts) pour qu'une sauvegarde ne grossisse pas à chaque
- * double import/restauration.
+ * Sauvegarde manuelle v6. `sourceArchives` : fournir les archives pour
+ * les inclure partiellement sous le budget JSON, `[]` s'il n'y en a
+ * aucune, ou omettre le paramètre si l'appelant ne les a pas chargées.
+ * `settings` suit la même logique : inclus seulement si fourni.
+ * Relevés et lignes d'historique sont dédupliqués (doublons exacts).
  */
 export function makeBackup(
   importedRecords: VmiRecord[],
   historyInput: (string | BackupHistoryRow)[],
   historyHeader: string | null,
   sourceArchives?: BackupSourceArchive[],
-): BackupV4 {
+  settings?: BackupSettings | null,
+): BackupV6 {
   const records = dedupeRecords(importedRecords).records;
   const byLine = new Map<string, BackupHistoryRow>();
   for (const item of historyInput) {
@@ -262,30 +296,77 @@ export function makeBackup(
   const historyRows = [...byLine.values()];
   const lines = historyRows.map((r) => r.line);
   const excluded: string[] = [];
-  let archives: BackupSourceArchive[] = [];
-  if (sourceArchives === undefined) {
-    excluded.push(ARCHIVES_NOT_INCLUDED);
-  } else if (sourceArchives.length > 0) {
-    const base64Chars = sourceArchives.reduce((sum, a) => sum + a.base64.length, 0);
-    if (base64Chars <= BACKUP_SOURCE_ARCHIVES_MAX_BASE64) {
-      archives = sourceArchives;
-    } else {
-      const mib = (base64Chars * 3 / 4 / (1024 * 1024)).toFixed(1).replace('.', ',');
-      excluded.push(`Archives sources originales non incluses : ${sourceArchives.length} `
-        + `fichier(s), ~${mib} Mio, au-delà du plafond de sauvegarde de `
-        + `${BACKUP_SOURCE_ARCHIVES_MAX_BYTES / (1024 * 1024)} Mio. Les relevés importés `
-        + 'sont inclus ; retélécharge les originaux depuis l’onglet Historique et Données si besoin.');
-    }
-  }
-  return {
-    schema: 'vmi3-backup', version: 5, exportedAt: new Date().toISOString(),
+  const includedSettings = settings ? {
+    thresholds: { ...settings.thresholds },
+    analysisFloor: { ...settings.analysisFloor },
+    clockJournal: settings.clockJournal.slice(-CLOCK_JOURNAL_MAX),
+  } : null;
+  if (!includedSettings) excluded.push(SETTINGS_NOT_INCLUDED);
+
+  const base: BackupV6 = {
+    schema: 'vmi3-backup', version: 6, exportedAt: new Date().toISOString(),
     importedRecords: records, historyLines: lines, historyRows, historyHeader,
-    sourceArchives: archives,
+    sourceArchives: [], settings: includedSettings,
     contents: {
       importedRecords: records.length, historyLines: lines.length,
-      sourceArchives: archives.length, excluded,
+      sourceArchives: 0, sourceArchivesExcluded: 0,
+      sourceArchivesExcludedBytes: 0,
+      settingsIncluded: includedSettings !== null, excluded,
     },
   };
+
+  if (sourceArchives === undefined) {
+    excluded.push(ARCHIVES_NOT_INCLUDED);
+    return base;
+  }
+
+  // Budget réel du JSON indenté tel qu'exporté par l'interface. On
+  // réserve la place du manifeste final et de chaque objet archive.
+  const baseBytes = new TextEncoder().encode(JSON.stringify(base, null, 2)).length;
+  let archiveBudget = Math.max(0, BACKUP_MAX_JSON_BYTES - baseBytes - 4096);
+  archiveBudget = Math.min(archiveBudget, BACKUP_SOURCE_ARCHIVES_MAX_BASE64);
+  const archives: BackupSourceArchive[] = [];
+  const excludedArchives: BackupSourceArchive[] = [];
+  for (const archive of sourceArchives) {
+    const serialized = JSON.stringify(archive, null, 2).length + 16;
+    if (serialized <= archiveBudget) {
+      archives.push(archive);
+      archiveBudget -= serialized;
+    } else {
+      excludedArchives.push(archive);
+    }
+  }
+  if (excludedArchives.length > 0) {
+    const bytes = excludedArchives.reduce((sum, a) => sum + a.size, 0);
+    excluded.push(`Archives sources originales exclues pour garder la sauvegarde `
+      + `partageable : ${excludedArchives.length} fichier(s), ${mib(bytes)} Mio `
+      + `d’originaux. ${archives.length} archive(s) incluse(s). Les relevés importés `
+      + 'sont inclus ; retélécharge les originaux exclus depuis Historique et Données si besoin.');
+  }
+  base.sourceArchives = archives;
+  base.contents.sourceArchives = archives.length;
+  base.contents.sourceArchivesExcluded = excludedArchives.length;
+  base.contents.sourceArchivesExcludedBytes =
+    excludedArchives.reduce((sum, a) => sum + a.size, 0);
+  return base;
+}
+
+export interface BackupRestoreReport {
+  declared: {
+    importedRecords: number | null;
+    historyLines: number | null;
+    sourceArchives: number | null;
+    settingsIncluded: boolean | null;
+  };
+  rejected: {
+    importedRecords: number;
+    historyRows: number;
+    sourceArchives: number;
+    settings: number;
+  };
+  duplicates: { importedRecords: number; historyRows: number };
+  manifestDiscrepancies: string[];
+  sectionsNotRestored: string[];
 }
 
 export interface RestoredBackup {
@@ -293,102 +374,255 @@ export interface RestoredBackup {
   historyLines: string[];
   historyRows: BackupHistoryRow[];
   historyHeader: string | null;
-  /** Archives sources incluses dans la sauvegarde (validées, bornées). */
+  /** Archives candidates : SHA-256 encore à recalculer avant écriture. */
   sourceArchives: BackupSourceArchive[];
+  settings: BackupSettings | null;
   /** Ce que la sauvegarde déclare ne pas contenir (manifeste). */
   excluded: string[];
   origin: string;
+  report: BackupRestoreReport;
 }
 
-function validSourceArchives(value: unknown): BackupSourceArchive[] {
-  if (!Array.isArray(value)) return [];
+const emptyReport = (): BackupRestoreReport => ({
+  declared: {
+    importedRecords: null, historyLines: null,
+    sourceArchives: null, settingsIncluded: null,
+  },
+  rejected: { importedRecords: 0, historyRows: 0, sourceArchives: 0, settings: 0 },
+  duplicates: { importedRecords: 0, historyRows: 0 },
+  manifestDiscrepancies: [], sectionsNotRestored: [],
+});
+
+function assertCount(value: unknown, label: string, max: number): unknown[] {
+  if (value === undefined || value === null) return [];
+  if (!Array.isArray(value)) throw new Error(`Sauvegarde illisible : ${label} n’est pas une liste.`);
+  if (value.length > max) {
+    throw new Error(`Sauvegarde refusée : ${label} contient ${value.length} entrées, `
+      + `au-delà de la limite de sécurité de ${max}.`);
+  }
+  return value;
+}
+
+function decodedBase64Size(base64: string): number | null {
+  if (base64.length % 4 !== 0) return null;
+  let padding = 0;
+  for (let i = 0; i < base64.length; i++) {
+    const code = base64.charCodeAt(i);
+    const isAlphaNum = (code >= 65 && code <= 90)
+      || (code >= 97 && code <= 122) || (code >= 48 && code <= 57);
+    if (code === 61) { // =
+      padding++;
+      if (padding > 2 || i < base64.length - 2) return null;
+    } else if (padding > 0 || !(isAlphaNum || code === 43 || code === 47)) {
+      return null;
+    }
+  }
+  return base64.length / 4 * 3 - padding;
+}
+
+function validSourceArchives(
+  value: unknown, report: BackupRestoreReport,
+): BackupSourceArchive[] {
+  const items = assertCount(value, 'archives sources', BACKUP_LIMITS.sourceArchives);
   const archives: BackupSourceArchive[] = [];
   let base64Chars = 0;
-  for (const item of value as Record<string, unknown>[]) {
-    if (!item || typeof item !== 'object') continue;
-    const { sha256, fileName, size } = item;
-    // Sauvegarde v2 : contenu en `contentBase64`, importedAt en ISO.
-    const base64 = typeof item.base64 === 'string' ? item.base64 : item.contentBase64;
-    const importedAt = typeof item.importedAt === 'number'
-      ? item.importedAt
-      : typeof item.importedAt === 'string' ? Date.parse(item.importedAt) : NaN;
-    if (typeof sha256 !== 'string' || sha256 === ''
-      || typeof fileName !== 'string'
+  for (const item of items) {
+    if (!item || typeof item !== 'object') { report.rejected.sourceArchives++; continue; }
+    const record = item as Record<string, unknown>;
+    const { sha256, fileName, size } = record;
+    const base64 = typeof record.base64 === 'string' ? record.base64 : record.contentBase64;
+    const importedAt = typeof record.importedAt === 'number'
+      ? record.importedAt
+      : typeof record.importedAt === 'string' ? Date.parse(record.importedAt) : NaN;
+    const decodedSize = typeof base64 === 'string' ? decodedBase64Size(base64) : null;
+    if (typeof sha256 !== 'string' || sha256 === '' || sha256.length > 128
+      || typeof fileName !== 'string' || fileName.length > BACKUP_LIMITS.fileNameChars
       || !Number.isFinite(importedAt)
-      || typeof size !== 'number' || !Number.isFinite(size) || size < 0
-      || typeof base64 !== 'string' || !/^[A-Za-z0-9+/]*={0,2}$/.test(base64)) continue;
-    // Le plafond est vérifié sur la longueur base64 réelle, pas sur le
-    // champ `size` déclaré (une sauvegarde fabriquée peut mentir).
-    if (base64Chars + base64.length > BACKUP_SOURCE_ARCHIVES_MAX_BASE64) continue;
+      || typeof size !== 'number' || !Number.isSafeInteger(size) || size < 0
+      || typeof base64 !== 'string' || decodedSize === null || decodedSize !== size
+      || base64Chars + base64.length > BACKUP_SOURCE_ARCHIVES_MAX_BASE64) {
+      report.rejected.sourceArchives++;
+      continue;
+    }
     base64Chars += base64.length;
     archives.push({ sha256, fileName, importedAt, size, base64 });
   }
   return archives;
 }
 
-/** Restauration : format Vmi3 v4, et lecture des sauvegardes Vmi2 v1-v3
- * (champ historique de relevés normalisés) pour migrer les données. */
+function validSettings(value: unknown, report: BackupRestoreReport): BackupSettings | null {
+  if (!value || typeof value !== 'object') { report.rejected.settings++; return null; }
+  const raw = value as Record<string, unknown>;
+  const thresholds = raw.thresholds as Record<string, unknown> | undefined;
+  const floor = raw.analysisFloor as Record<string, unknown> | undefined;
+  const journal = raw.clockJournal;
+  const thresholdKeys: (keyof TrialThresholds)[] = [
+    'minOutdoorTempC', 'minSalonTempC', 'maxSalonRhPct',
+    'maxIncomingRhPct', 'mode3DeltaHa',
+  ];
+  if (!thresholds || thresholdKeys.some((key) =>
+    typeof thresholds[key] !== 'number' || !Number.isFinite(thresholds[key]))
+    || !floor || typeof floor.enabled !== 'boolean'
+    || typeof floor.date !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(floor.date)
+    || !Array.isArray(journal) || journal.length > CLOCK_JOURNAL_MAX
+    || journal.some((entry) => !isClockJournalEntry(entry)
+      || entry.rawDate.length > 128)) {
+    report.rejected.settings++;
+    return null;
+  }
+  return {
+    thresholds: Object.fromEntries(
+      thresholdKeys.map((key) => [key, thresholds[key]])) as unknown as TrialThresholds,
+    analysisFloor: { enabled: floor.enabled, date: floor.date },
+    clockJournal: journal as ClockJournalEntry[],
+  };
+}
+
+function declaredCount(value: unknown): number | null {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0
+    ? value : null;
+}
+
+function compareManifest(
+  report: BackupRestoreReport, label: string,
+  declared: number | null, retained: number,
+): void {
+  if (declared !== null && declared !== retained) {
+    report.manifestDiscrepancies.push(
+      `${label} : manifeste ${declared}, entrées retenues ${retained}`);
+  }
+}
+
+/**
+ * Restauration bornée : Vmi3 v4-v6, et lecture des sauvegardes Vmi2
+ * v1-v3 pour migration. Les archives rendues restent candidates tant
+ * que l'appelant n'a pas recalculé leur SHA-256 avant écriture.
+ */
 export function parseBackup(json: string): RestoredBackup {
-  const data = JSON.parse(json) as Record<string, unknown>;
-  if (data.schema === 'vmi3-backup' && (data.version === 4 || data.version === 5)) {
-    const sourceArchives = validSourceArchives(data.sourceArchives);
+  if (json.length > BACKUP_MAX_FILE_BYTES) {
+    throw new Error(`Sauvegarde refusée : fichier de plus de `
+      + `${BACKUP_MAX_FILE_BYTES / (1024 * 1024)} Mio.`);
+  }
+  let parsed: unknown;
+  try { parsed = JSON.parse(json); } catch {
+    throw new Error('Sauvegarde illisible : JSON invalide.');
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw new Error('Sauvegarde non reconnue (ni Vmi3 v4-v6, ni Vmi2 v1-v3).');
+  }
+  const data = parsed as Record<string, unknown>;
+  const report = emptyReport();
+
+  if (data.schema === 'vmi3-backup'
+    && (data.version === 4 || data.version === 5 || data.version === 6)) {
+    const rawRecords = assertCount(
+      data.importedRecords, 'relevés importés', BACKUP_LIMITS.importedRecords);
+    const validRecords = rawRecords.filter(isValidRecord);
+    report.rejected.importedRecords = rawRecords.length - validRecords.length;
+    const importedRecords = dedupeRecords(validRecords).records;
+    report.duplicates.importedRecords = validRecords.length - importedRecords.length;
+
+    const rawHistoryRows = assertCount(
+      data.historyRows, 'lignes d’historique', BACKUP_LIMITS.historyRows);
+    const rawHistoryLines = assertCount(
+      data.historyLines, 'lignes d’historique', BACKUP_LIMITS.historyRows);
+    const rows = new Map<string, BackupHistoryRow>();
+    let historyCandidates = 0;
+    for (const item of rawHistoryRows) {
+      const row = item as Record<string, unknown> | null;
+      if (!row || typeof row.line !== 'string'
+        || row.line.length > BACKUP_LIMITS.historyLineChars) {
+        report.rejected.historyRows++;
+        continue;
+      }
+      historyCandidates++;
+      rows.set(row.line, {
+        line: row.line, partial: row.partial === true,
+        ...(row.partial === true && row.abandoned === true
+          ? { abandoned: true } : {}),
+      });
+    }
+    for (const line of rawHistoryLines) {
+      if (typeof line !== 'string' || line.length > BACKUP_LIMITS.historyLineChars) {
+        report.rejected.historyRows++;
+        continue;
+      }
+      historyCandidates++;
+      if (!rows.has(line)) rows.set(line, { line, partial: true });
+    }
+    const historyRows = [...rows.values()];
+    report.duplicates.historyRows = Math.max(0, historyCandidates - historyRows.length);
+
+    const sourceArchives = validSourceArchives(data.sourceArchives, report);
     const contents = data.contents as Record<string, unknown> | undefined;
+    report.declared.importedRecords = declaredCount(contents?.importedRecords);
+    report.declared.historyLines = declaredCount(contents?.historyLines);
+    report.declared.sourceArchives = declaredCount(contents?.sourceArchives);
+    report.declared.settingsIncluded =
+      typeof contents?.settingsIncluded === 'boolean' ? contents.settingsIncluded : null;
+    compareManifest(report, 'relevés importés',
+      report.declared.importedRecords, importedRecords.length);
+    compareManifest(report, 'lignes d’historique',
+      report.declared.historyLines, historyRows.length);
+    compareManifest(report, 'archives sources',
+      report.declared.sourceArchives, sourceArchives.length);
+
     const declaredExcluded = Array.isArray(contents?.excluded)
-      ? contents.excluded.filter((l): l is string => typeof l === 'string') : [];
+      ? contents.excluded
+        .filter((line): line is string => typeof line === 'string')
+        .slice(0, BACKUP_LIMITS.excludedMessages)
+        .map((line) => line.slice(0, BACKUP_LIMITS.excludedMessageChars))
+      : [];
+    const settings = data.version === 6 && data.settings !== null
+      && data.settings !== undefined
+      ? validSettings(data.settings, report) : null;
+    if (report.declared.settingsIncluded === true && settings === null) {
+      report.manifestDiscrepancies.push(
+        'réglages : manifeste inclus, section absente ou invalide');
+      report.sectionsNotRestored.push('réglages');
+    }
+    if (report.declared.settingsIncluded === false && settings !== null) {
+      report.manifestDiscrepancies.push(
+        'réglages : manifeste exclus, section pourtant présente');
+    }
+    const excluded = [...declaredExcluded];
+    if (settings === null && !excluded.some((line) => line.includes('Réglages'))) {
+      excluded.push(data.version === 6
+        ? SETTINGS_NOT_INCLUDED
+        : 'Réglages absents de cette ancienne sauvegarde : seuils, plancher '
+          + 'd’analyse et journal de décalage d’horloge ne sont pas restaurés.');
+      report.sectionsNotRestored.push('réglages');
+    }
+    if (sourceArchives.length === 0
+      && !excluded.some((line) => line.includes('Archives sources'))) {
+      excluded.push(ARCHIVES_NOT_INCLUDED);
+    }
     return {
-      // Doublons exacts écartés : restaurer deux fois la même sauvegarde
-      // (ou une sauvegarde déjà gonflée) ne duplique pas les relevés.
-      importedRecords: dedupeRecords(Array.isArray(data.importedRecords)
-        ? data.importedRecords.filter(isValidRecord) : []).records,
-      historyLines: [...new Set(Array.isArray(data.historyLines)
-        ? data.historyLines.filter((l): l is string => typeof l === 'string') : [])],
-      historyRows: (() => {
-        const rows = new Map<string, BackupHistoryRow>();
-        if (Array.isArray(data.historyRows)) {
-          for (const item of data.historyRows as Record<string, unknown>[]) {
-            if (!item || typeof item.line !== 'string') continue;
-            rows.set(item.line, {
-              line: item.line, partial: item.partial === true,
-              ...(item.partial === true && item.abandoned === true
-                ? { abandoned: true } : {}),
-            });
-          }
-        }
-        // Sauvegarde v4 : statut inconnu, jamais certifié par défaut.
-        if (Array.isArray(data.historyLines)) {
-          for (const line of data.historyLines) {
-            if (typeof line === 'string' && !rows.has(line)) {
-              rows.set(line, { line, partial: true });
-            }
-          }
-        }
-        return [...rows.values()];
-      })(),
-      historyHeader: typeof data.historyHeader === 'string' ? data.historyHeader : null,
-      sourceArchives,
-      // Ancienne sauvegarde v4 sans manifeste ni archives : le dire.
-      excluded: declaredExcluded.length > 0 || sourceArchives.length > 0
-        ? declaredExcluded : [ARCHIVES_NOT_INCLUDED],
+      importedRecords,
+      historyLines: historyRows.map((row) => row.line),
+      historyRows,
+      historyHeader: typeof data.historyHeader === 'string'
+        && data.historyHeader.length <= BACKUP_LIMITS.historyLineChars
+        ? data.historyHeader : null,
+      sourceArchives, settings, excluded,
       origin: `sauvegarde Vmi3 v${data.version}`,
+      report,
     };
   }
-  // Vmi2 : { version: 1|2|3, history|hist: relevés, ... }. Le format
-  // v2 réel (constaté le 14/12/2026) nomme le champ `hist`, les valeurs
-  // brutes *Raw, la date brute `rk`, et embarque sourceArchives
-  // (contentBase64), live, meta et stateTelemetry.
+
   const history = (data.history ?? data.records ?? data.hist) as unknown;
   if (Array.isArray(history)) {
+    const rawHistory = assertCount(history, 'relevés Vmi2', BACKUP_LIMITS.importedRecords);
     const records: VmiRecord[] = [];
     let factoryTest = 0;
-    for (const item of history as Record<string, unknown>[]) {
+    for (const rawItem of rawHistory) {
+      if (!rawItem || typeof rawItem !== 'object') {
+        report.rejected.importedRecords++;
+        continue;
+      }
+      const item = rawItem as Record<string, unknown>;
       const t = typeof item.t === 'number' && Number.isFinite(item.t) ? item.t : null;
-      if (t === null) continue;
-      // factoryTest Vmi2 : drapeau posé sur la seule date brute
-      // antérieure à l'installation, horloge fausse (2018) comprise —
-      // ce ne sont pas forcément des essais d'usine (vérifié
-      // 14/12/2026 : compteurs contigus de vraies journées). Non
-      // migrés tels quels (doublons/reconstructions sauvages) :
-      // écartés et signalés, les archives gardent les originaux.
+      if (t === null) { report.rejected.importedRecords++; continue; }
       if (item.factoryTest === true) { factoryTest++; continue; }
       const num = (...keys: string[]): number | null => {
         for (const key of keys) {
@@ -398,10 +632,11 @@ export function parseBackup(json: string): RestoredBackup {
         }
         return null;
       };
+      const rawDate = typeof item.rawDate === 'string' ? item.rawDate
+        : typeof item.rk === 'string' ? item.rk : isoLocal(t);
+      if (rawDate.length > 128) { report.rejected.importedRecords++; continue; }
       records.push({
-        t,
-        rawDate: typeof item.rawDate === 'string' ? item.rawDate
-          : typeof item.rk === 'string' ? item.rk : isoLocal(t),
+        t, rawDate,
         reconstructed: item.fixed === true || item.reconstructed === true,
         event: num('event', 'eventRaw'), mode: num('mode', 'vmiModeRaw'),
         consRes: num('consRes', 'consResRaw'),
@@ -426,7 +661,7 @@ export function parseBackup(json: string): RestoredBackup {
         assistantAttenuation: num('assistantAttenuation'),
         assistantAbsent: item.assistantAbsent === true,
         softwareVersion: typeof item.softwareVersion === 'string'
-          ? item.softwareVersion : null,
+          && item.softwareVersion.length <= 64 ? item.softwareVersion : null,
         outdoorTemp: num('tExt', 'outdoorTemp'),
         probeTemp: num('t1', 'probeTemp'), probeHumidity: num('h1', 'probeHumidity'),
         incomingTemp: num('te', 'incomingTemp'),
@@ -435,15 +670,21 @@ export function parseBackup(json: string): RestoredBackup {
         source: 'import',
       });
     }
-    const deduped = dedupeRecords(records).records;
-    const sourceArchives = validSourceArchives(data.sourceArchives);
-    const excluded: string[] = [];
+    const importedRecords = dedupeRecords(records).records;
+    report.duplicates.importedRecords = records.length - importedRecords.length;
+    const sourceArchives = validSourceArchives(data.sourceArchives, report);
+    const excluded: string[] = [
+      'Réglages absents de cette ancienne sauvegarde Vmi2 : seuils, plancher '
+      + 'd’analyse et journal de décalage d’horloge ne sont pas restaurés.',
+    ];
+    report.sectionsNotRestored.push('réglages');
     if (sourceArchives.length === 0) excluded.push(ARCHIVES_NOT_INCLUDED);
     if (factoryTest > 0) {
       excluded.push(`${factoryTest} relevé(s) factoryTest (marqués par Vmi2 sur `
         + 'date brute avant installation, horloge fausse comprise : pas '
         + 'forcément des essais d’usine) non migré(s) ; '
         + 'les archives sources conservées gardent les fichiers originaux.');
+      report.sectionsNotRestored.push(`${factoryTest} relevé(s) factoryTest`);
     }
     const notMigrated = ['live', 'stateTelemetry', 'meta']
       .filter((key) => data[key] !== undefined
@@ -451,14 +692,16 @@ export function parseBackup(json: string): RestoredBackup {
     if (notMigrated.length > 0) {
       excluded.push(`Sections ${notMigrated.join(', ')} de l’ancienne sauvegarde `
         + 'non migrées (pas d’équivalent Vmi3) ; elles restent dans le fichier d’origine.');
+      report.sectionsNotRestored.push(...notMigrated);
     }
     return {
-      importedRecords: deduped, historyLines: [], historyRows: [], historyHeader: null,
-      sourceArchives, excluded,
-      origin: `sauvegarde Vmi2 v${String(data.version ?? '?')} (${deduped.length} relevés)`,
+      importedRecords, historyLines: [], historyRows: [], historyHeader: null,
+      sourceArchives, settings: null, excluded,
+      origin: `sauvegarde Vmi2 v${String(data.version ?? '?')} (${importedRecords.length} relevés)`,
+      report,
     };
   }
-  throw new Error('Sauvegarde non reconnue (ni Vmi3 v4, ni Vmi2 v1-v3).');
+  throw new Error('Sauvegarde non reconnue (ni Vmi3 v4-v6, ni Vmi2 v1-v3).');
 }
 
 /** Doublons exacts hors relevés d’événement (event non nul exclu). */

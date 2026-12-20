@@ -124,7 +124,7 @@ describe('sauvegarde manuelle : archives sources et manifeste', () => {
       { line: 'partielle', partial: true, abandoned: true },
       { line: 'certifiee', partial: false },
     ], null, []);
-    expect(backup.version).toBe(5);
+    expect(backup.version).toBe(6);
     expect(parseBackup(JSON.stringify(backup)).historyRows).toEqual([
       { line: 'partielle', partial: true, abandoned: true },
       { line: 'certifiee', partial: false },
@@ -140,15 +140,17 @@ describe('sauvegarde manuelle : archives sources et manifeste', () => {
     const backup = makeBackup([record({})], [], null, [archive()]);
     expect(backup.sourceArchives).toHaveLength(1);
     expect(backup.contents.sourceArchives).toBe(1);
-    expect(backup.contents.excluded).toEqual([]);
+    expect(backup.contents.excluded.join(' ')).toContain('Réglages non inclus');
     const restored = parseBackup(JSON.stringify(backup));
     expect(restored.sourceArchives).toEqual([archive()]);
-    expect(restored.excluded).toEqual([]);
+    expect(restored.settings).toBeNull();
+    expect(restored.excluded.join(' ')).toContain('Réglages');
   });
 
-  it('aucune archive existante ([] explicite) : rien à signaler', () => {
+  it('aucune archive existante ([] explicite) : seuls les réglages absents sont signalés', () => {
     const backup = makeBackup([], [], null, []);
-    expect(backup.contents.excluded).toEqual([]);
+    expect(backup.contents.excluded).toHaveLength(1);
+    expect(backup.contents.excluded[0]).toContain('Réglages non inclus');
   });
 
   it('archives au-delà du plafond : exclues, manifeste chiffré', () => {
@@ -158,7 +160,8 @@ describe('sauvegarde manuelle : archives sources et manifeste', () => {
     });
     const backup = makeBackup([record({})], [], null, [huge]);
     expect(backup.sourceArchives).toEqual([]);
-    expect(backup.contents.excluded.join(' ')).toContain('plafond');
+    expect(backup.contents.excluded.join(' ')).toContain('partageable');
+    expect(backup.contents.sourceArchivesExcluded).toBe(1);
     expect(backup.importedRecords).toHaveLength(1);
   });
 
@@ -173,6 +176,7 @@ describe('sauvegarde manuelle : archives sources et manifeste', () => {
     ];
     const restored = parseBackup(JSON.stringify(tampered));
     expect(restored.sourceArchives).toEqual([archive()]);
+    expect(restored.report.rejected.sourceArchives).toBe(3);
   });
 
   it('ancienne sauvegarde v4 sans manifeste : exclusion signalée', () => {
@@ -182,6 +186,68 @@ describe('sauvegarde manuelle : archives sources et manifeste', () => {
     }));
     expect(restored.importedRecords).toHaveLength(1);
     expect(restored.excluded.join(' ')).toContain('non incluses');
+  });
+});
+
+describe('sauvegarde v6 : réglages, inclusion partielle, bilan restauration', () => {
+  const settings = {
+    thresholds: {
+      minOutdoorTempC: 5, minSalonTempC: 19, maxSalonRhPct: 65,
+      maxIncomingRhPct: 95, mode3DeltaHa: 2.5,
+    },
+    analysisFloor: { enabled: true, date: '2026-10-11' },
+    clockJournal: [{
+      receivedAt: 1_700_000_000_000, rawDate: '14/11/2023 22:13:20',
+      rawTimestamp: 1_700_000_000_000, durationDays: 200,
+      timeOfDayAdvanceMinutes: 94,
+    }],
+  };
+
+  it('inclut seuils, plancher et journal d’horloge, manifeste explicite', () => {
+    const backup = makeBackup([], [], null, [], settings);
+    expect(backup.version).toBe(6);
+    expect(backup.contents.settingsIncluded).toBe(true);
+    expect(backup.contents.excluded).toEqual([]);
+    const restored = parseBackup(JSON.stringify(backup));
+    expect(restored.settings).toEqual(settings);
+    expect(restored.report.manifestDiscrepancies).toEqual([]);
+  });
+
+  it('inclut les archives partiellement et chiffre les exclues', () => {
+    const small = archive();
+    const huge = archive({
+      sha256: 'def456', size: 21 * 1024 * 1024,
+      base64: 'QUJD'.repeat(7 * 1024 * 1024),
+    });
+    const backup = makeBackup([], [], null, [small, huge], settings);
+    expect(backup.sourceArchives).toEqual([small]);
+    expect(backup.contents.sourceArchivesExcluded).toBe(1);
+    expect(backup.contents.sourceArchivesExcludedBytes).toBe(huge.size);
+    expect(JSON.stringify(backup, null, 2).length)
+      .toBeLessThan(30 * 1024 * 1024);
+  });
+
+  it('compte rejets, doublons et écarts au manifeste', () => {
+    const backup = makeBackup([record({})], ['a'], null, [archive()], settings);
+    const tampered = JSON.parse(JSON.stringify(backup)) as Record<string, unknown>;
+    tampered.importedRecords = [record({}), record({}), { invalide: true }];
+    tampered.historyRows = [{ line: 'a', partial: false }, { line: 42 }];
+    tampered.historyLines = ['a', 42];
+    tampered.sourceArchives = [archive(), archive({ size: 999 })];
+    (tampered.contents as Record<string, unknown>).sourceArchives = 7;
+    const restored = parseBackup(JSON.stringify(tampered));
+    expect(restored.report.rejected.importedRecords).toBe(1);
+    expect(restored.report.rejected.historyRows).toBe(2);
+    expect(restored.report.rejected.sourceArchives).toBe(1);
+    expect(restored.report.duplicates.importedRecords).toBe(1);
+    expect(restored.report.manifestDiscrepancies.join(' ')).toContain('archives');
+  });
+
+  it('refuse les listes au-delà des bornes avant déduplication', () => {
+    expect(() => parseBackup(JSON.stringify({
+      schema: 'vmi3-backup', version: 6,
+      importedRecords: Array.from({ length: 200_001 }, () => ({})),
+    }))).toThrow('limite de sécurité');
   });
 });
 
