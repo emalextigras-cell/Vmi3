@@ -55,5 +55,17 @@ export default defineConfig({
   base: './',
   define: { __APP_VERSION__: JSON.stringify(process.env.npm_package_version ?? 'dev') },
   plugins: [react(), serviceWorkerPlugin()],
-  test: { environment: 'node', include: ['src/**/*.test.ts'] },
+  test: {
+    environment: 'node',
+    include: ['src/**/*.test.ts'],
+    coverage: {
+      provider: 'v8',
+      include: ['src/**/*.ts', 'src/**/*.tsx'],
+      thresholds: {
+        'src/domain/**': { lines: 90, branches: 83 },
+        'src/protocol/**': { lines: 90, branches: 80 },
+        'src/ble/**': { lines: 85, branches: 78 },
+      },
+    },
+  },
 });
