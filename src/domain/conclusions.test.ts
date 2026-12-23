@@ -12,9 +12,14 @@ const motor = (pwm: number, rpm: number, pressure: number): MotorTrend => ({
 
 describe('conclusions langage simple', () => {
   it('moteur stable : cas réel Alexis 15/12', () => {
-    expect(motorPlainConclusion(motor(0.3, 0, 0))).toContain('Moteur stable');
     expect(motorPlainConclusion(motor(0.3, 0, 0)))
-      .toContain('pas d’encrassement mesurable');
+      .toContain('Aucune dérive significative');
+    expect(motorPlainConclusion(motor(0.3, 0, 0)))
+      .toContain('ne prouve pas');
+  });
+  it('un seul indicateur : pas de conclusion', () => {
+    const one = { ...motor(0, 0, 0), rpmDriftPct: null, pressureDriftPct: null };
+    expect(motorPlainConclusion(one)).toContain('Pas assez');
   });
   it('moteur qui force plus : filtre à inspecter', () => {
     expect(motorPlainConclusion(motor(10, 5, 2))).toContain('force davantage');

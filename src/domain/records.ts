@@ -21,6 +21,9 @@ export interface VmiRecord {
   /** Date brute JJ/MM/AAAA hh:mm:ss telle que reçue. */
   rawDate: string;
   reconstructed: boolean;
+  /** Heure civile répétée au changement d'heure : première occurrence
+   * retenue, incertitude conservée au lieu d'être masquée. */
+  ambiguousLocalTime?: boolean;
   event: number | null;
   /** Code mode brut — ce n'est PAS la vitesse manuelle (audit Vmi2). */
   mode: number | null;
@@ -131,6 +134,7 @@ const ANALYTIC_ALIASES: Partial<Record<keyof typeof FALLBACK_COLUMN, string[]>> 
   motorPressure: ['pression moteur'],
   preheatDutyPct: ['prechauffage taux pct'],
   event: ['evenement'],
+  season: ['saison code brut'],
   trmnC: ['trmn c brut moyenne longue supposee'],
   probeManufacturerHa: ['vmi plus p0 hum abs brute', 'sonde p0 hum abs constructeur non utilisee'],
   incomingManufacturerHa: ['vmi plus p1 hum abs brute', 'entrant hum abs constructeur non utilisee'],
@@ -317,6 +321,7 @@ export function recordFromCells(
   const software = String(cells[mapping.softwareVersion] ?? '').trim();
   const record: VmiRecord = {
     t: parsed.t, rawDate, reconstructed: false,
+    ...(parsed.ambiguous ? { ambiguousLocalTime: true } : {}),
     event: num('event'), mode: num('mode'),
     consRes: num('consRes'), consHydroR: num('consHydroR'), consTmax: num('consTmax'),
     seasonCode: num('season'), systemStateCode: num('systemState'), failureCode: num('failure'),
@@ -484,13 +489,27 @@ export function reconstructClock(records: VmiRecord[], now = Date.now()): VmiRec
       voters.map((r) => epochOffset + (r.durationDays ?? 0) - dayNumber(r.t)));
     if (!offsetMode) continue;
     if (voters.length >= 2 && offsetMode.count <= voters.length / 2) continue;
-    for (const record of episode) {
+    // Le décalage peut changer durablement au milieu d'un épisode
+    // (audit ChatGPT 17/12 : 66 lignes sur 338 décalées d'un jour par
+    // le seul vote majoritaire). Un groupe contigu d'au moins trois
+    // lignes portant le même autre décalage garde le sien ; les
+    // écarts isolés restent neutralisés par le vote de l'épisode.
+    const ownOffset = episode.map(
+      (r) => epochOffset + (r.durationDays ?? 0) - dayNumber(r.t));
+    const appliedOffset = episode.map((_, i) => {
+      const value = ownOffset[i]!;
+      let start = i; let end = i;
+      while (start > 0 && ownOffset[start - 1] === value) start--;
+      while (end + 1 < ownOffset.length && ownOffset[end + 1] === value) end++;
+      return end - start + 1 >= 3 ? value : offsetMode.value;
+    });
+    for (const [index, record] of episode.entries()) {
       const duration = record.durationDays ?? 0;
       if (duration < minDuration - RECONSTRUCT_MAX_DAY_OFFSET
         || duration > maxDuration + RECONSTRUCT_MAX_DAY_OFFSET) continue;
       const raw = new Date(record.t);
       const rebuilt = new Date(
-        raw.getFullYear(), raw.getMonth(), raw.getDate() + offsetMode.value,
+        raw.getFullYear(), raw.getMonth(), raw.getDate() + appliedOffset[index]!,
         raw.getHours(), raw.getMinutes(), raw.getSeconds());
       if (rebuilt.getTime() > now + 2 * DAY_MS) continue;
       rebuiltByRecord.set(record, rebuilt.getTime());
@@ -582,6 +601,8 @@ export function isValidRecord(value: unknown): value is VmiRecord {
   }
   if (r.reconstructed === undefined) r.reconstructed = false;
   if (typeof r.reconstructed !== 'boolean') return false;
+  if (r.ambiguousLocalTime !== undefined
+    && typeof r.ambiguousLocalTime !== 'boolean') return false;
   if (r.assistantAbsent === undefined) r.assistantAbsent = false;
   if (typeof r.assistantAbsent !== 'boolean') return false;
   if (r.softwareVersion === undefined) r.softwareVersion = null;

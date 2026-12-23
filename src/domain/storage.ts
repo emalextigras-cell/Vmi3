@@ -27,8 +27,12 @@ import {
 } from './history';
 import { dedupeRecords, isValidRecord, type VmiRecord } from './records';
 import {
-  appendClockJournal, isClockJournalEntry, type ClockJournalEntry,
+  appendClockJournal, isClockJournalEntry, CLOCK_JOURNAL_MAX,
+  type ClockJournalEntry,
 } from './clock-journal';
+import {
+  mergeDecisionJournal, parseDecisionJournal, type DecisionJournal,
+} from './decision-journal';
 
 const DB_NAME = 'vmi3';
 const DB_VERSION = 2;
@@ -36,6 +40,8 @@ const HISTORY_STORE = 'history';
 const HISTORY_META_KEY = 'history-meta-v1';
 const IMPORTED_KEY = 'imported-records-v1';
 const CLOCK_JOURNAL_KEY = 'clock-journal-v1';
+const DECISION_LOGS_KEY = 'decision-logs-v1';
+const LAST_BACKUP_EXPORT_KEY = 'vmi3-last-backup-export-at';
 /** Ouverture bornée : une base bloquée (autre onglet) ne doit pas pendre l'UI. */
 const OPEN_TIMEOUT_MS = 15_000;
 
@@ -141,6 +147,38 @@ async function transact<T>(
     return result;
   } finally {
     db.close();
+  }
+}
+
+
+// --- Stockage persistant navigateur/WebView ---
+
+export type PersistentStorageStatus =
+  | 'persistent' | 'granted' | 'denied' | 'unsupported' | 'error';
+
+export interface PersistentStorageManager {
+  persisted?: () => Promise<boolean>;
+  persist?: () => Promise<boolean>;
+}
+
+/**
+ * Demande au navigateur/WebView de ne pas évincer les données locales
+ * sous pression de stockage. Best effort seulement : un refus ou une
+ * API absente ne bloque rien et ne remplace jamais une sauvegarde
+ * exportée hors du téléphone.
+ */
+export async function requestPersistentStorage(
+  manager: PersistentStorageManager | null | undefined = (
+    typeof navigator !== 'undefined' ? navigator.storage : undefined),
+): Promise<PersistentStorageStatus> {
+  if (!manager || typeof manager.persist !== 'function') return 'unsupported';
+  try {
+    if (typeof manager.persisted === 'function' && await manager.persisted()) {
+      return 'persistent';
+    }
+    return await manager.persist() ? 'granted' : 'denied';
+  } catch {
+    return 'error';
   }
 }
 
@@ -384,14 +422,27 @@ export async function clearBleHistory(): Promise<{ ok: boolean; storageError: st
 
 // --- Relevés importés et archives sources ---
 
-export async function loadImportedRecords(): Promise<VmiRecord[]> {
+export interface ImportedRecordsLoad {
+  records: VmiRecord[];
+  /** false = lecture impossible ou entrées invalides : ne pas écraser. */
+  ok: boolean;
+  invalidCount: number;
+}
+
+export async function loadImportedRecords(): Promise<ImportedRecordsLoad> {
   try {
     const value = await transact(['kv'], 'readonly', (tx) => (
       requestToPromise(tx.objectStore('kv').get(IMPORTED_KEY))));
-    // Déduplication à la relecture : nettoie aussi les doublons exacts
-    // déjà stockés par un double import/restauration antérieur.
-    return Array.isArray(value) ? dedupeRecords(value.filter(isValidRecord)).records : [];
-  } catch { return []; }
+    if (value === undefined) return { records: [], ok: true, invalidCount: 0 };
+    if (!Array.isArray(value)) return { records: [], ok: false, invalidCount: 1 };
+    const valid = value.filter(isValidRecord);
+    const invalidCount = value.length - valid.length;
+    return {
+      records: dedupeRecords(valid).records,
+      ok: invalidCount === 0,
+      invalidCount,
+    };
+  } catch { return { records: [], ok: false, invalidCount: 0 }; }
 }
 
 export async function saveImportedRecords(records: VmiRecord[]): Promise<boolean> {
@@ -415,6 +466,36 @@ export async function saveArchive(archive: SourceArchive): Promise<boolean> {
     });
     return true;
   } catch { return false; }
+}
+
+export type ArchiveSaveResult = 'saved' | 'already-present' | 'conflict' | 'failed';
+
+/**
+ * Restauration d'archive sans écrasement : même SHA et même contenu =
+ * déjà présente ; même SHA mais contenu différent = conflit refusé,
+ * l'archive locale saine est conservée.
+ */
+export async function saveArchiveChecked(
+  archive: SourceArchive,
+): Promise<ArchiveSaveResult> {
+  try {
+    return await transact(['archives'], 'readwrite', (tx) => new Promise((resolve, reject) => {
+      const store = tx.objectStore('archives');
+      const request = store.get(archive.sha256);
+      request.onsuccess = () => {
+        const existing = request.result as SourceArchive | undefined;
+        if (existing) {
+          resolve(existing.base64 === archive.base64 && existing.size === archive.size
+            ? 'already-present' : 'conflict');
+          return;
+        }
+        const put = store.put(archive);
+        put.onsuccess = () => resolve('saved');
+        put.onerror = () => reject(put.error ?? new Error('Erreur IndexedDB'));
+      };
+      request.onerror = () => reject(request.error ?? new Error('Erreur IndexedDB'));
+    }));
+  } catch { return 'failed'; }
 }
 
 export async function listArchives(): Promise<Omit<SourceArchive, 'base64'>[]> {
@@ -474,6 +555,37 @@ export async function loadClockJournal(): Promise<ClockJournalEntry[]> {
   } catch { return []; }
 }
 
+/** Fusionne un journal restauré avec le journal local, borné et dédupliqué. */
+export async function mergeClockJournal(
+  restored: readonly ClockJournalEntry[],
+): Promise<{ ok: boolean; entries: ClockJournalEntry[] }> {
+  const byKey = new Map<string, ClockJournalEntry>();
+  for (const entry of [...await loadClockJournal(), ...restored]) {
+    byKey.set(`${entry.receivedAt}|${entry.rawDate}|${entry.rawTimestamp}`, entry);
+  }
+  const entries = [...byKey.values()]
+    .sort((a, b) => a.receivedAt - b.receivedAt)
+    .slice(-CLOCK_JOURNAL_MAX);
+  try {
+    await transact(['kv'], 'readwrite', async (tx) => {
+      tx.objectStore('kv').put(entries, CLOCK_JOURNAL_KEY);
+    });
+    return { ok: true, entries };
+  } catch { return { ok: false, entries }; }
+}
+
+/** Date du dernier export de sauvegarde lancé (pas une preuve de conservation). */
+export function loadLastBackupExportAt(): number | null {
+  try {
+    const value = Number(localStorage.getItem(LAST_BACKUP_EXPORT_KEY));
+    return Number.isFinite(value) && value > 0 ? value : null;
+  } catch { return null; }
+}
+
+export function saveLastBackupExportAt(at: number): void {
+  try { localStorage.setItem(LAST_BACKUP_EXPORT_KEY, String(at)); } catch { /* affichage */ }
+}
+
 /** Ajoute une entrée au journal persistant ; retourne la série à jour. */
 export async function appendClockJournalEntry(
   entry: ClockJournalEntry,
@@ -485,4 +597,50 @@ export async function appendClockJournalEntry(
     });
   } catch { /* série rendue en mémoire, réessai au prochain transfert */ }
   return next;
+}
+
+// --- Journal décisions mode 2 : stockage typé, NON branché à l'UI ---
+// Conception retenue : IndexedDB, store kv, clé decision-logs-v1.
+// Ces fonctions ne sont appelées nulle part dans l'interface au
+// 22/12/2026 : aucun journal n'est en service, aucune décision n'est
+// persistée par l'application. Le branchement devra ajouter appels,
+// mode dégradé visible, export et test téléphone avant de changer le
+// wording affiché.
+export async function loadDecisionJournal(): Promise<{
+  ok: boolean; journal: DecisionJournal; discarded: number;
+}> {
+  try {
+    const value = await transact(['kv'], 'readonly', (tx) => (
+      requestToPromise(tx.objectStore('kv').get(DECISION_LOGS_KEY))));
+    const parsed = parseDecisionJournal(value);
+    return { ok: true, journal: parsed.journal, discarded: parsed.discarded };
+  } catch {
+    return { ok: false, journal: { executions: [], lines: [] }, discarded: 0 };
+  }
+}
+
+export async function saveDecisionJournal(
+  journal: DecisionJournal,
+): Promise<{ ok: boolean }> {
+  try {
+    await transact(['kv'], 'readwrite', async (tx) => {
+      tx.objectStore('kv').put(journal, DECISION_LOGS_KEY);
+    });
+    return { ok: true };
+  } catch { return { ok: false }; }
+}
+
+/**
+ * Fusionne puis enregistre. Si la lecture échoue, on n'écrase pas un
+ * journal existant illisible : ok=false, mode dégradé à afficher par
+ * l'appelant quand le branchement existera.
+ */
+export async function appendDecisionJournal(
+  incoming: DecisionJournal,
+): Promise<{ ok: boolean; journal: DecisionJournal; discarded: number }> {
+  const loaded = await loadDecisionJournal();
+  if (!loaded.ok) return { ok: false, journal: incoming, discarded: 0 };
+  const journal = mergeDecisionJournal(loaded.journal, incoming);
+  const saved = await saveDecisionJournal(journal);
+  return { ok: saved.ok, journal, discarded: loaded.discarded };
 }

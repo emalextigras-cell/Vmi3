@@ -53,8 +53,8 @@ export type VmiNotification =
   | { kind: 'history-count'; count: number; length: number }
   | { kind: 'ack'; length: number }
   | {
-      kind: 'state'; filter: number; days: number; volume: number; maxTemperature: number;
-      rawSpeed: number; boost: boolean; holiday: boolean; vacationDays: number;
+      kind: 'state'; filter: number; days: number; volume: number;
+      rawSpeed: number; boost: boolean; holiday: boolean;
       surventilation: boolean; preheatSetpoint: number; summerLimit: number;
       fixedAirflow: boolean; renewal: number; airChangesPerHour: number;
       airflowM3h: number; preheatOn: boolean; rawFrame: number[];
@@ -130,8 +130,8 @@ export function decodeNotification(input: Uint8Array | ArrayBuffer | number[]): 
       kind: 'state',
       rawFrame: Array.from(bytes.slice(0, frameLength)),
       filter: u16(28), days: u16(26), volume,
-      maxTemperature: u8(38), rawSpeed: u8(34),
-      boost: u8(44) === 1, holiday: u8(43) > 0, vacationDays: u8(43),
+      rawSpeed: u8(34),
+      boost: u8(44) === 1, holiday: u8(43) > 0, // octet 43 : vacances oui/non (source externe, à confirmer Purevent au retour)
       surventilation: u8(33) === 0, // Purevent 6.4.002 : 0 = surventilation active
       preheatSetpoint: u8(35), summerLimit: u8(38),
       fixedAirflow: u8(45) === 1, renewal,

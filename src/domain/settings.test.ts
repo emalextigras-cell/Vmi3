@@ -17,7 +17,7 @@ function record(partial: Partial<VmiRecord>): VmiRecord {
 const liveState: LiveStateInput = {
   airflowM3h: 121, airChangesPerHour: 0.36, rawSpeed: 3, volume: 337,
   filter: 42, days: 219, boost: false, surventilation: true, holiday: false,
-  vacationDays: 0, fixedAirflow: false, summerLimit: 25,
+  fixedAirflow: false, summerLimit: 25,
   preheatOn: true, preheatSetpoint: 12,
 };
 
@@ -59,6 +59,15 @@ describe('réglages / état VMI Accueil', () => {
     expect(s.modeCode).toBeNull();
     expect(s.filterIndexPct).toBeNull();
     expect(s.rpm).toBeNull();
+  });
+
+  it('live : vacances oui/non sans jours, limite été conservée', () => {
+    const s = latestSettings([], {
+      connected: true, at: 1000, state: { ...liveState, holiday: true },
+    })!;
+    expect(s.holiday).toBe(true);
+    expect(s.summerLimitC).toBe(25);
+    expect(s).not.toHaveProperty('vacationDays');
   });
 
   it('déconnecté : dernière session plus récente que l’historique retenue', () => {

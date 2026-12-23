@@ -120,6 +120,17 @@ describe('checkForUpdate', () => {
     }
   });
 
+  it('vérification bornée : fetch qui pend est annulé au délai maximal', async () => {
+    const fetchFn: UpdateFetch = (_url, init) => new Promise((_resolve, reject) => {
+      init?.signal?.addEventListener('abort', () => reject(new Error('abort')));
+    });
+    const result = await checkForUpdate(141, { fetchFn, timeoutMs: 5 });
+    expect(result).toEqual({
+      status: 'unknown', currentVersionCode: 141,
+      reason: 'network-error', httpStatus: null,
+    });
+  });
+
   it('404 (aucune Release encore) = unknown/no-release, sans exception', async () => {
     const result = await checkForUpdate(141, {
       fetchFn: fetchReturning({ message: 'Not Found' }, 404),

@@ -25,12 +25,20 @@
  * complète sur mesures fraîches avant reprise éventuelle.
  */
 import type { PreparedRow } from './quality';
+import { HISTORY_STATE_MAX_AGE_MS, isHistoryFresh } from './history-age';
+import {
+  DELTA_HA_ENTREE_PAR_DEGRE, DELTA_HA_ENTREE_PLANCHER,
+  DELTA_HA_SORTIE_PAR_DEGRE, DELTA_HA_SORTIE_PLANCHER,
+  DUREE_MAX_MODE2_MS, DUREE_MIN_MODE2_MS, MARGE_ENTREE_EXT_C,
+  MARGE_ENTREE_SALON_C, NUIT_DEBUT_H, NUIT_FIN_H, PAUSE_MODE2_MS,
+  SEUIL_ENTREE_HR_SALON_PCT, SEUIL_SORTIE_HR_SALON_PCT,
+} from './seuils';
 
-export const MODE2_ENTRY_RH_PCT = 50;
-export const MODE2_EXIT_RH_PCT = 45;
-export const MODE2_MIN_MS = 3_600_000;
-export const MODE2_MAX_MS = 4 * 3_600_000;
-export const MODE2_PAUSE_MS = 3_600_000;
+export const MODE2_ENTRY_RH_PCT = SEUIL_ENTREE_HR_SALON_PCT;
+export const MODE2_EXIT_RH_PCT = SEUIL_SORTIE_HR_SALON_PCT;
+export const MODE2_MIN_MS = DUREE_MIN_MODE2_MS;
+export const MODE2_MAX_MS = DUREE_MAX_MODE2_MS;
+export const MODE2_PAUSE_MS = PAUSE_MODE2_MS;
 
 export interface Mode2Config {
   /** Seuil salon de sortie, réglable (défaut 19 °C) ; entrée +0,5. */
@@ -41,7 +49,7 @@ export interface Mode2Config {
   salonRhAlertPct: number;
   /** Avertissement saturation entrante dès cette HR (défaut 95 %). */
   incomingSaturationRhPct: number;
-  /** Mode 3 seulement si ΔHA au-delà (g/m³), jamais observé chez Alexis. */
+  /** Mode 3 seulement si ΔHA au-delà (g/m³) ; observé en mai à 200 m³, bénéfice actuel non validé. */
   mode3DeltaHa: number;
 }
 
@@ -83,8 +91,36 @@ export interface Mode2Decision {
 
 export const isNightHour = (t: number): boolean => {
   const hour = new Date(t).getHours();
-  return hour >= 22 || hour < 6;
+  return hour >= NUIT_DEBUT_H || hour < NUIT_FIN_H;
 };
+
+/** Valeur non finie = inconnue, jamais favorable par accident. */
+const finiteOrNull = (v: number | null): number | null =>
+  v !== null && Number.isFinite(v) ? v : null;
+const finiteOr = (v: number, fallback: number): number =>
+  Number.isFinite(v) ? v : fallback;
+
+function sanitizeConditions(c: Mode2Conditions): Mode2Conditions {
+  return {
+    ...c,
+    salonTempC: finiteOrNull(c.salonTempC),
+    salonRhPct: finiteOrNull(c.salonRhPct),
+    incomingTempC: finiteOrNull(c.incomingTempC),
+    incomingRhPct: finiteOrNull(c.incomingRhPct),
+    deltaHa: finiteOrNull(c.deltaHa),
+    seasonCode: finiteOrNull(c.seasonCode),
+  };
+}
+
+function sanitizeConfig(config: Mode2Config): Mode2Config {
+  return {
+    salonExitTempC: finiteOr(config.salonExitTempC, 19),
+    outdoorExitTempC: finiteOr(config.outdoorExitTempC, 5),
+    salonRhAlertPct: finiteOr(config.salonRhAlertPct, 65),
+    incomingSaturationRhPct: finiteOr(config.incomingSaturationRhPct, 95),
+    mode3DeltaHa: finiteOr(config.mode3DeltaHa, 2.5),
+  };
+}
 
 /** Nuit hors hiver possible (été/intersaison), étiquetée non validée. */
 export const isMildSeasonNight = (c: Mode2Conditions): boolean =>
@@ -106,23 +142,35 @@ const fmtRh = (v: number): string =>
   fmtFr(v, Number.isInteger(v) ? 0 : 2).replace(/0$/, '');
 const signed = (v: number, digits = 2): string =>
   `${v >= 0 ? '+' : ''}${fmtFr(v, digits)}`;
+/** Écart juste sous son seuil : à 2 décimales les deux s'affichaient
+ * égaux (« +1,00 sous le seuil de +1,00 », vu le 16/12). Dans ce
+ * cas seulement, afficher 3 décimales pour les deux valeurs ; le
+ * diagnostic, lui, ne change pas. */
+const signedPair = (value: number, threshold: number): [string, string] => {
+  const digits = signed(value) === signed(threshold) && value !== threshold ? 3 : 2;
+  return [signed(value, digits), signed(threshold, digits)];
+};
 
 /** Seuils ΔHA proportionnels à |ΔT| (valeur absolue : protège aussi
  * contre les apports de chaleur d'un air entrant chaud en été). */
 export function deltaHaThresholds(
   salonTempC: number | null, incomingTempC: number | null,
 ): { entry: number | null; exit: number | null } {
-  if (salonTempC === null || incomingTempC === null) {
+  const salon = finiteOrNull(salonTempC);
+  const incoming = finiteOrNull(incomingTempC);
+  if (salon === null || incoming === null) {
     return { entry: null, exit: null };
   }
-  const absDeltaT = Math.abs(salonTempC - incomingTempC);
+  const absDeltaT = Math.abs(salon - incoming);
   return {
-    entry: Math.max(1, 0.09 * absDeltaT),
-    exit: Math.max(0.5, 0.045 * absDeltaT),
+    entry: Math.max(DELTA_HA_ENTREE_PLANCHER, DELTA_HA_ENTREE_PAR_DEGRE * absDeltaT),
+    exit: Math.max(DELTA_HA_SORTIE_PLANCHER, DELTA_HA_SORTIE_PAR_DEGRE * absDeltaT),
   };
 }
 
-function warningsFor(c: Mode2Conditions, config: Mode2Config): string[] {
+function warningsFor(raw: Mode2Conditions, rawConfig: Mode2Config): string[] {
+  const c = sanitizeConditions(raw);
+  const config = sanitizeConfig(rawConfig);
   const warnings: string[] = [];
   if (c.salonRhPct !== null && c.salonRhPct > config.salonRhAlertPct) {
     warnings.push(
@@ -141,11 +189,14 @@ function warningsFor(c: Mode2Conditions, config: Mode2Config): string[] {
   return warnings;
 }
 
-function entryBlockers(c: Mode2Conditions, config: Mode2Config): { category: string; text: string }[] {
+function entryBlockers(raw: Mode2Conditions, rawConfig: Mode2Config): { category: string; text: string }[] {
+  const c = sanitizeConditions(raw);
+  const config = sanitizeConfig(rawConfig);
   const blockers: { category: string; text: string }[] = [];
   const add = (category: string, text: string): void => { blockers.push({ category, text }); };
+  if (!Number.isFinite(c.t)) add('inconnu', 'heure de la mesure inconnue');
   const { entry } = deltaHaThresholds(c.salonTempC, c.incomingTempC);
-  const outdoorEntry = config.outdoorExitTempC + 1;
+  const outdoorEntry = config.outdoorExitTempC + MARGE_ENTREE_EXT_C;
   // Nuit bloquante seulement en hiver (Saison 1), saison inconnue
   // (prudence), ou extérieur trop froid sous le seuil d'entrée.
   // Été/intersaison douce : fenêtre nocturne possible, mêmes
@@ -167,7 +218,7 @@ function entryBlockers(c: Mode2Conditions, config: Mode2Config): { category: str
       `pas assez d’humidité à évacuer : salon à ${fmtRh(c.salonRhPct)} % HR, `
       + `entrée à partir de ${MODE2_ENTRY_RH_PCT} % (sortie à ${MODE2_EXIT_RH_PCT} %)`);
   }
-  const salonEntry = config.salonExitTempC + 0.5;
+  const salonEntry = config.salonExitTempC + MARGE_ENTREE_SALON_C;
   if (c.salonTempC === null) add('inconnu', 'température du salon inconnue');
   else if (c.salonTempC < salonEntry) {
     add('salon-froid',
@@ -188,16 +239,34 @@ function entryBlockers(c: Mode2Conditions, config: Mode2Config): { category: str
   if (c.deltaHa === null || entry === null) {
     add('inconnu', 'écart d’humidité absolue inconnu');
   } else if (c.deltaHa < entry) {
+    const [deltaTxt, entryTxt] = signedPair(c.deltaHa, entry);
     add('ecart-faible',
-      `écart ΔHA ${signed(c.deltaHa)} g/m³, sous le seuil d’entrée de `
-      + `${signed(entry)} g/m³ : monter le débit sécherait peu ou humidifierait`);
+      `écart ΔHA ${deltaTxt} g/m³, sous le seuil d’entrée de `
+      + `${entryTxt} g/m³ : monter le débit sécherait peu ou humidifierait`);
   }
   return blockers;
 }
 
+/**
+ * Conditions instantanées d'entrée remplies, hors pause et état
+ * courant. Source unique pour le graphique de corrélation et le
+ * moteur de conseil : cette fonction expose les mêmes blocages que
+ * evaluateMode2 parti du mode 1, elle ne réécrit pas la règle.
+ * incomingTempC est l'air entrant P1 en historique/verdict frais,
+ * ou la température extérieure prévue dans le programme.
+ */
+export function conditionsEntreeInstantaneesRemplies(
+  c: Mode2Conditions, config: Mode2Config,
+): boolean {
+  return entryBlockers(c, config).length === 0;
+}
+
 /** Sorties de confort immédiates, avant la durée minimale. */
-function comfortExits(c: Mode2Conditions, config: Mode2Config): string[] {
+function comfortExits(raw: Mode2Conditions, rawConfig: Mode2Config): string[] {
+  const c = sanitizeConditions(raw);
+  const config = sanitizeConfig(rawConfig);
   const exits: string[] = [];
+  if (!Number.isFinite(c.t)) exits.push('heure de la mesure inconnue : retour mode 1 par prudence');
   if (c.salonRhPct !== null && c.salonRhPct <= MODE2_EXIT_RH_PCT) {
     exits.push(
       `humidité du salon redescendue à ${fmtFr(c.salonRhPct, 0)} % HR `
@@ -229,8 +298,14 @@ function comfortExits(c: Mode2Conditions, config: Mode2Config): string[] {
 }
 
 export function evaluateMode2(
-  state: Mode2State, c: Mode2Conditions, config: Mode2Config,
+  rawState: Mode2State, rawConditions: Mode2Conditions, rawConfig: Mode2Config,
 ): Mode2Decision {
+  const c = sanitizeConditions(rawConditions);
+  const config = sanitizeConfig(rawConfig);
+  const state: Mode2State = {
+    phase: rawState.phase,
+    since: Number.isFinite(rawState.since) ? rawState.since : c.t,
+  };
   const warnings = warningsFor(c, config);
   const { entry, exit } = deltaHaThresholds(c.salonTempC, c.incomingTempC);
   const base = { warnings, entryDeltaHa: entry, exitDeltaHa: exit };
@@ -262,13 +337,25 @@ export function evaluateMode2(
         reasons: exits, nextState: { phase: 'pause', since: c.t },
       };
     }
+    // Inconnu ne vaut jamais favorable (audit ChatGPT 17/12) : sans
+    // mesures essentielles, on ne prolonge pas une fenêtre mode 2.
+    if (c.salonTempC === null || c.salonRhPct === null
+      || c.incomingTempC === null || c.deltaHa === null || exit === null) {
+      return {
+        ...base, phase: 'pause', action: 'sortir', mode: 1, category: 'sortie',
+        reasons: ['données essentielles inconnues : retour mode 1 par prudence, '
+          + 'nouvelle vérification complète quand les mesures reviennent'],
+        nextState: { phase: 'pause', since: c.t },
+      };
+    }
     if (c.deltaHa !== null && exit !== null && c.deltaHa < exit) {
       if (elapsed >= MODE2_MIN_MS) {
+        const [deltaTxt, exitTxt] = signedPair(c.deltaHa, exit);
         return {
           ...base, phase: 'pause', action: 'sortir', mode: 1, category: 'sortie',
           reasons: [
-            `écart ΔHA ${signed(c.deltaHa)} g/m³ retombé sous le seuil de `
-            + `sortie de ${signed(exit)} g/m³ : monter ne sèche plus assez `
+            `écart ΔHA ${deltaTxt} g/m³ retombé sous le seuil de `
+            + `sortie de ${exitTxt} g/m³ : monter ne sèche plus assez `
             + 'pour la chaleur perdue, retour mode 1 puis pause de 1 h'],
           nextState: { phase: 'pause', since: c.t },
         };
@@ -290,7 +377,7 @@ export function evaluateMode2(
       reasons: [
         `${nightLabel(c)}`
         + `fenêtre mode ${advisedMode()} en cours, conditions toujours `
-        + `favorables (ΔHA ${c.deltaHa === null ? 'inconnu' : `${signed(c.deltaHa)} g/m³`})`],
+        + `favorables (ΔHA ${signed(c.deltaHa)} g/m³)`],
       nextState: state,
     };
   }
@@ -341,22 +428,36 @@ export function deriveMode2State(rows: PreparedRow[], now: number): Mode2State {
     .sort((a, b) => a.record.t - b.record.t);
   const last = sorted[sorted.length - 1];
   if (!last) return { phase: 'mode1', since: now };
+  // Historique trop vieux : l'état réel est inconnu. Ne pas inventer
+  // une fenêtre mode 2 ou une pause à partir d'un relevé ancien.
+  if (!isHistoryFresh(last.record.t, now, HISTORY_STATE_MAX_AGE_MS)) {
+    return { phase: 'mode1', since: now };
+  }
   if (last.record.mode !== 1 && last.record.mode !== null && last.record.mode >= 2) {
     let since = last.record.t;
     for (let i = sorted.length - 1; i > 0; i--) {
       const prev = sorted[i - 1]!.record;
       const cur = sorted[i]!.record;
       if (prev.mode === null || prev.mode < 2) break;
-      if (cur.t - prev.t > 3 * 3_600_000) break;
+      if (cur.t - prev.t > HISTORY_STATE_MAX_AGE_MS) break;
       since = prev.t;
+    }
+    // Fenêtre maximale + pause écoulées : même si le dernier relevé
+    // mode 2 est récent dans un bloc ancien, l'état ne peut plus
+    // être cette fenêtre.
+    if (now >= since + MODE2_MAX_MS + MODE2_PAUSE_MS) {
+      return { phase: 'mode1', since: now };
     }
     return { phase: 'mode2', since };
   }
   const lastMode2 = [...sorted].reverse()
     .find((r) => r.record.mode !== null && r.record.mode >= 2);
   if (lastMode2 && now - lastMode2.record.t < MODE2_PAUSE_MS
-    && last.record.t - lastMode2.record.t <= 3 * 3_600_000) {
+    && last.record.t - lastMode2.record.t <= HISTORY_STATE_MAX_AGE_MS) {
     return { phase: 'pause', since: lastMode2.record.t };
   }
   return { phase: 'mode1', since: last.record.t };
 }
+
+/** Alias français de la fonction pure d'évaluation, étape 2 du 18/12/2026. Horloge portée par conditions.t, aucun Date.now() interne. */
+export const evaluerMode2 = evaluateMode2;

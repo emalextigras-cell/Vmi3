@@ -40,7 +40,6 @@ export interface SettingsSnapshot {
   boost: boolean | null;
   surventilation: boolean | null;
   holiday: boolean | null;
-  vacationDays: number | null;
   fixedAirflow: boolean | null;
   /** Limite été live / Cons TMax historique, °C. */
   summerLimitC: number | null;
@@ -66,7 +65,7 @@ export interface SettingsSnapshot {
 const EMPTY: Omit<SettingsSnapshot, 'source' | 'at'> = {
   airflowM3h: null, airChangesPerHour: null, modeCode: null, speedCode: null,
   volumeM3: null, filterDays: null, filterIndexPct: null, operatingDays: null,
-  boost: null, surventilation: null, holiday: null, vacationDays: null,
+  boost: null, surventilation: null, holiday: null,
   fixedAirflow: null, summerLimitC: null, preheatOn: null, preheatSetpointC: null,
   consRes: null, consHydroR: null, seasonCode: null, systemStateCode: null,
   failureCode: null, motorPressure: null, rpm: null, pwmPerMille: null,
@@ -80,7 +79,7 @@ export interface LiveStateInput {
   airflowM3h: number; airChangesPerHour: number; rawSpeed: number;
   volume: number; filter: number; days: number;
   boost: boolean; surventilation: boolean; holiday: boolean;
-  vacationDays: number; fixedAirflow: boolean; summerLimit: number;
+  fixedAirflow: boolean; summerLimit: number;
   preheatOn: boolean; preheatSetpoint: number;
 }
 
@@ -104,7 +103,6 @@ function fromLive(
     boost: state.boost,
     surventilation: state.surventilation,
     holiday: state.holiday,
-    vacationDays: state.vacationDays,
     fixedAirflow: state.fixedAirflow,
     summerLimitC: state.summerLimit,
     preheatOn: state.preheatOn,

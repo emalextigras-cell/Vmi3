@@ -138,8 +138,10 @@ export interface CheckForUpdateOptions {
   fetchFn?: UpdateFetch;
   /** URL de l'endpoint « dernière Release » (défaut : `LATEST_RELEASE_URL`). */
   url?: string;
-  /** Signal d'annulation optionnel, transmis tel quel à fetch. */
+  /** Signal d'annulation optionnel, combiné avec le délai maximal. */
   signal?: AbortSignal;
+  /** Délai maximal de vérification, 10 s par défaut. */
+  timeoutMs?: number;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -278,6 +280,12 @@ export async function checkForUpdate(
 
   const fetchFn: UpdateFetch =
     options.fetchFn ?? ((url, init) => fetch(url, init));
+  const timeoutMs = options.timeoutMs ?? 10_000;
+  const controller = new AbortController();
+  const abortFromCaller = (): void => controller.abort();
+  if (options.signal?.aborted) controller.abort();
+  else options.signal?.addEventListener('abort', abortFromCaller, { once: true });
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
   let response: UpdateFetchResponse;
   try {
     response = await fetchFn(options.url ?? LATEST_RELEASE_URL, {
@@ -288,10 +296,13 @@ export async function checkForUpdate(
         Accept: 'application/vnd.github+json',
         'X-GitHub-Api-Version': '2022-11-28',
       },
-      ...(options.signal === undefined ? {} : { signal: options.signal }),
+      signal: controller.signal,
     });
   } catch {
     return unknown('network-error');
+  } finally {
+    clearTimeout(timer);
+    options.signal?.removeEventListener('abort', abortFromCaller);
   }
 
   if (!response.ok) {

@@ -47,6 +47,25 @@ describe('protocole VMI', () => {
     }
   });
 
+  it('octet 43 vacances oui/non et octet 38 limite été unique', () => {
+    const payload = new Array<number>(55).fill(0);
+    payload[33] = 25; // octet 38 : limite été
+    payload[38] = 1; // octet 43 : vacances actif, pas un nombre de jours
+    const decoded = decodeNotification(notification(0x01, payload));
+    expect(decoded?.kind).toBe('state');
+    if (decoded?.kind === 'state') {
+      expect(decoded.holiday).toBe(true);
+      expect(decoded.summerLimit).toBe(25);
+      expect(decoded).not.toHaveProperty('vacationDays');
+      expect(decoded).not.toHaveProperty('maxTemperature');
+      expect(decoded.rawFrame[43]).toBe(1);
+      expect(decoded.rawFrame[38]).toBe(25);
+    }
+    payload[38] = 0;
+    const off = decodeNotification(notification(0x01, payload));
+    if (off?.kind === 'state') expect(off.holiday).toBe(false);
+  });
+
   it('décode pièce 0x02 et sondes 0x03', () => {
     const room = new Array<number>(10).fill(0);
     room[5] = 0x03; room[6] = 21; room[8] = 45; // octets 10, 11, 13

@@ -81,6 +81,20 @@ describe('protocole historique (capture VMI+)', () => {
     expect(lines.some((l) => l.includes('01/01/2026'))).toBe(false);
   });
 
+  it('fin sur ligne datée tronquée : incident compté, pas de fin propre', () => {
+    const lines: string[] = [];
+    const assembler = new HistoryAssembler((line, isHeader) => { if (!isHeader) lines.push(line); });
+    const feed = (seq: number, chunk: number, text: string): boolean => {
+      const decoded = decodeHistoryFrame(historyFrame(seq, chunk, text));
+      return decoded.valid ? assembler.accept(decoded.fragment) : false;
+    };
+    expect(feed(0, 0, 'Date;Event;\r\n')).toBe(true);
+    expect(feed(1, 0, '01/01/2026 10:00:00;1;2;')).toBe(true);
+    assembler.finish();
+    expect(lines).toEqual([]);
+    expect(assembler.stats.gaps).toBe(1);
+  });
+
   it('doublon identique ignoré sans lacune', () => {
     const assembler = new HistoryAssembler(() => {});
     const decoded = decodeHistoryFrame(historyFrame(0, 0, 'Date;Event;\r'));

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { absoluteHumidity, dewPoint } from './psychrometry';
+import { absoluteHumidity, dewPoint, saturationVaporPressure } from './psychrometry';
 import { median } from './statistics';
 import {
   falseClockExcluded, isEligible, mergeRecords, parseNumber, parseVmiDate,
@@ -30,6 +30,14 @@ describe('psychrométrie', () => {
   it('valeurs de référence 20 °C / 50 %', () => {
     expect(absoluteHumidity(20, 50)).toBeCloseTo(8.62, 1);
     expect(dewPoint(20, 50)).toBeCloseTo(9.26, 1);
+  });
+  it('sous zéro : coefficients glace, continuité à 0 °C', () => {
+    expect(saturationVaporPressure(0)).toBeCloseTo(6.112, 3);
+    // Sur glace à -10 °C ≈ 2,60 hPa, contre ≈ 2,87 hPa sur eau surfondue.
+    expect(saturationVaporPressure(-10)).toBeCloseTo(2.60, 2);
+    expect(absoluteHumidity(-10, 100)).toBeCloseTo(2.14, 2);
+    expect(dewPoint(-10, 100)).toBeCloseTo(-10, 1);
+    expect(dewPoint(-10, 50)).toBeLessThan(-10);
   });
   it('gardes de domaine', () => {
     expect(absoluteHumidity(20, 101)).toBeNull();
@@ -242,6 +250,25 @@ describe('relevés', () => {
     expect(new Date(rebuilt1.t).getDate()).toBe(12);
     expect(new Date(rebuilt2.t).getDate()).toBe(14);
   });
+  it('décalage durable différent dans un épisode : minorité non décalée d’un jour', () => {
+    const now = new Date(2026, 11, 20, 12).getTime();
+    const refs = [
+      record({ t: new Date(2026, 11, 12, 18).getTime(), rawDate: '12/12/2026 18:00:00', durationDays: 218 }),
+      record({ t: new Date(2026, 11, 13, 18).getTime(), rawDate: '13/12/2026 18:00:00', durationDays: 219 }),
+    ];
+    const majority = Array.from({ length: 6 }, (_, i) => record({
+      t: new Date(2018, 5, 10 + i, 12).getTime(),
+      rawDate: `${10 + i}/06/2018 12:00:00`, durationDays: 216 + i,
+    }));
+    const minority = Array.from({ length: 4 }, (_, i) => record({
+      t: new Date(2018, 5, 16 + i, 12).getTime(),
+      rawDate: `${16 + i}/06/2018 12:00:00`, durationDays: 221 + i,
+    }));
+    const result = reconstructClock([...majority, ...minority, ...refs], now);
+    expect(new Date(result.find((r) => r.rawDate.startsWith('15/06'))!.t).getDate()).toBe(15);
+    expect(new Date(result.find((r) => r.rawDate.startsWith('16/06'))!.t).getDate()).toBe(15);
+    expect(new Date(result.find((r) => r.rawDate.startsWith('19/06'))!.t).getDate()).toBe(18);
+  });
   it('doublons contradictoires exclus, identiques fusionnés', () => {
     const a = record({});
     const b = record({ salonTemp: null });
@@ -342,12 +369,12 @@ describe('import et rapports', () => {
 });
 
 describe('audit 2026-12-13 : zones aveugles', () => {
-  it('aller-retour sauvegarde v4 et sauvegarde corrompue rejetée', () => {
+  it('aller-retour sauvegarde v6 et sauvegarde corrompue rejetée', () => {
     const backup = makeBackup([record({})], ['13/12/2026 08:00:00;1'], 'Date;Event;');
     const restored = parseBackup(JSON.stringify(backup));
     expect(restored.importedRecords).toHaveLength(1);
     expect(restored.historyLines).toHaveLength(1);
-    expect(restored.origin).toContain('v4');
+    expect(restored.origin).toContain('v6');
     expect(() => parseBackup('{"schema":"autre"}')).toThrow(/non reconnue/);
     expect(() => parseBackup('pas du json')).toThrow();
   });
@@ -376,5 +403,37 @@ describe('colonnes comprises le 14/12/2026 (lecture seule)', () => {
     const r = recordFromLine(SAMPLE.replace(/049;$/, '255;'))!;
     expect(r.assistantAbsent).toBe(true);
     expect(r.assistantAttenuation).toBeNull();
+  });
+});
+
+
+describe('qualité et heures ambiguës (audits 17/12)', () => {
+  it('pic isolé détecté à espacement BLE réel (~50 min), pas à 2 h', () => {
+    const t0 = Date.UTC(2026, 11, 13, 8);
+    const spaced = prepareRows([
+      record({ t: t0, salonTemp: 20 }),
+      record({ t: t0 + 50 * 60_000, salonTemp: 35 }),
+      record({ t: t0 + 100 * 60_000, salonTemp: 20 }),
+    ]);
+    expect(spaced.quality.spikes).toBe(1);
+    expect(spaced.rows[1]!.excludedFields).toContain('salonTemp');
+    const far = prepareRows([
+      record({ t: t0, salonTemp: 20 }),
+      record({ t: t0 + 2 * 3_600_000, salonTemp: 35 }),
+      record({ t: t0 + 4 * 3_600_000, salonTemp: 20 }),
+    ]);
+    expect(far.quality.spikes).toBe(0);
+  });
+
+  it('heure répétée DST importée : comptée et signalée', () => {
+    const report = parseCsvText(
+      'Date;Event;Vol(m3);mode;Debit\n25/10/2026 02:30:00;35;337;1;121\n',
+      'dst.csv');
+    const paris = Intl.DateTimeFormat().resolvedOptions().timeZone;
+    if (paris === 'Europe/Paris') {
+      expect(report.ambiguousDates).toBe(1);
+      expect(report.records[0]!.ambiguousLocalTime).toBe(true);
+      expect(report.warnings.join(' ')).toContain('ambiguë');
+    }
   });
 });

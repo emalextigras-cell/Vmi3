@@ -176,6 +176,11 @@ function rowsToReport(
   // (Le double import du même fichier est dédupliqué à l'enregistrement,
   // voir saveImportedRecords ; les contradictoires restent pour
   // mergeRecords.)
+  const ambiguousDates = parsed.filter((r) => r.ambiguousLocalTime).length;
+  if (ambiguousDates > 0) {
+    warnings.push(`${ambiguousDates} heure(s) ambiguë(s) au changement d’heure : `
+      + 'première occurrence retenue, incertitude signalée dans le rapport.');
+  }
   const { records, duplicates } = dedupeRecords(parsed);
   if (duplicates > 0) {
     warnings.push(`${duplicates} doublon(s) exact(s) dans le fichier ignoré(s).`);
@@ -185,7 +190,7 @@ function rowsToReport(
   }
   return {
     fileName, kind, totalRows: dataRows.length, imported: records.length,
-    invalid, ambiguousDates: 0, headerFound, warnings, records,
+    invalid, ambiguousDates, headerFound, warnings, records,
   };
 }
 
