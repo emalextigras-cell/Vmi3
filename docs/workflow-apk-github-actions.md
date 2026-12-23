@@ -84,6 +84,19 @@ jobs:
           -PVMI3_STORE_FILE="$RUNNER_TEMP/vmi3-release.keystore"
           -PVMI3_STORE_PASSWORD="$ANDROID_KEYSTORE_PASSWORD"
           -PVMI3_KEY_ALIAS="$ANDROID_KEY_ALIAS"
+      - name: Vérifier l'identité et la signature de l'APK
+        env:
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+        run: |
+          apk=android/app/build/outputs/apk/release/app-release.apk
+          apksigner_bin="$(find "$ANDROID_HOME/build-tools" -name apksigner -type f | sort -V | tail -n 1)"
+          test -n "$apksigner_bin"
+          "$apksigner_bin" verify --verbose --print-certs "$apk" > "$RUNNER_TEMP/apksigner.txt"
+          apk_digest="$(sed -n 's/.*certificate SHA-256 digest: //p' "$RUNNER_TEMP/apksigner.txt" | head -n 1 | tr -d ': ' | tr '[:upper:]' '[:lower:]')"
+          key_digest="$(keytool -list -v -keystore "$RUNNER_TEMP/vmi3-release.keystore" -storepass "$ANDROID_KEYSTORE_PASSWORD" -alias "$ANDROID_KEY_ALIAS" | sed -n 's/.*SHA256: //p' | head -n 1 | tr -d ': ' | tr '[:upper:]' '[:lower:]')"
+          test -n "$apk_digest"
+          test "$apk_digest" = "$key_digest"
       - name: Publier l'APK
         uses: actions/upload-artifact@v4
         with:

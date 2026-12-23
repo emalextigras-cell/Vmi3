@@ -1,4 +1,21 @@
-# VMI3
+# Vmi3
+
+Lecture et analyse d'une VMI Ventilairsec Purevent, conseil seulement,
+aucun pilotage. Projet non officiel, sans lien avec Ventilairsec.
+
+Le fabricant ne fournit pas d'outil d'analyse pour les propriétaires.
+Vmi3 décode le protocole Bluetooth, conserve l'historique complet,
+affiche températures et humidités dedans/dehors, et conseille les
+heures où le mode 2 assèche vraiment, avec les raisons. Aucune
+commande de réglage, aucun contournement de l'accès professionnel.
+
+- Android natif (APK signé dans les releases) et version web.
+- 454 tests, rejeux sur diagnostics réels, critères de décision
+  écrits d'avance.
+- Protocole documenté avec niveaux de preuve : certain, probable,
+  inconnu. Une étiquette se gagne par l'observation.
+- Licence MIT. Contributions bienvenues, voir CONTRIBUTING.md.
+
 
 Application **React + TypeScript strict + Vite**, en version web (PWA GitHub
 Pages, Web Bluetooth) et **application Android native** (Capacitor, Bluetooth
@@ -27,7 +44,7 @@ fraîcheur par flux Bluetooth et filtre anti-saut signalé.
   éléments partagés (`ui/common.tsx`), graphiques SVG sans dépendance.
 
 Stockage : historique BLE en localStorage, imports et archives sources
-originales (SHA-256) en IndexedDB. Sauvegarde v4, restauration Vmi2 v1-v3.
+originales (SHA-256) en IndexedDB. Sauvegarde v6 vérifiée, restauration Vmi2 v1-v3.
 
 ## Développement
 

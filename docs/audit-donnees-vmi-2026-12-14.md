@@ -75,8 +75,10 @@ Points d'attention du décodage live :
   côté Urban, explicitement non décodé côté Purevent). La trame brute est
   conservée en mémoire (`rawFrame`) mais ni affichée ni persistée : si un
   champ inconnu bouge un jour, on ne le verra pas après coup.
-- `maxTemperature` et `summerLimit` lisent le même octet 38 ; seul
-  `summerLimit` est affiché, l'autre est un doublon mort.
+- `maxTemperature` et `summerLimit` lisaient le même octet 38 ; seul
+  `summerLimit` était affiché, l'autre était un doublon mort.
+  Corrigé en local le 22/12/2026 : `maxTemperature` retiré, octet 43
+  vacances affiché Oui/Non sans jours inventés, non publié.
 - Les localisations des sondes (`firstLocation`/`secondLocation`) sont
   décodées mais jamais utilisées : l'application suppose que l'emplacement
   1 est la sortie résistances et le 2 l'entrée d'air, sans vérifier la

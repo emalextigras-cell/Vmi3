@@ -123,3 +123,10 @@ pas SheetJS vendorisé.
 - Conclusion honnête : intégrité des paquets vérifiée, audit de
   vulnérabilités toujours impossible depuis cet environnement. Dependabot
   côté GitHub reste le moyen de le couvrir.
+
+## Provenance SheetJS vendorisé — contrôle local 20/12/2026
+
+- Fichier : `public/vendor/xlsx.full.min.js`, SheetJS 0.20.3 selon l'audit des dépendances, chargé seulement à l'import XLSX.
+- SHA-256 du fichier local : `cc015130aa8521e7f088f88898eba949ccdcbfb38df0bd129b44b7273c3a6f41`.
+- SRI SHA-384 dans `src/domain/import.ts` : `sha384-EnyY0/GSHQGSxSgMwaIPzSESbqoOLSexfnSMN2AP+39Ckmn92stwABZynq1JyzdT`, revérifié localement le 20/12/2026 contre le fichier vendorisé.
+- Limite : ce contrôle prouve que le fichier chargé est celui du dépôt, pas qu'il est exempt de vulnérabilité. SheetJS reste hors npm audit et Dependabot ; toute mise à jour doit remplacer le fichier, recalculer SHA-256 et SRI, puis relancer les tests d'import XLSX.
