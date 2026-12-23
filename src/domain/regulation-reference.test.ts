@@ -48,7 +48,6 @@ describe('rejeu en séquence, état porté', () => {
   it('une semaine horaire, chaque verdict dépend du précédent', () => {
     const base = new Date(2026, 11, 7, 0, 0).getTime();
     const samples = Array.from({ length: 168 }, (_, i) => {
-      const hour = i % 24;
       const wave = Math.sin(i / 9);
       return {
         t: base + i * 3_600_000,
