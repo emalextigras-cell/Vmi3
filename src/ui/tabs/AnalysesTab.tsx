@@ -13,7 +13,7 @@ import type { MotorTrend } from '../../domain/surveillance';
 import type {
   AnalysisFloor, Forecast, RegulationSummary,
 } from '../../domain/regulation';
-import { RegulationSection } from './RegulationSection';
+import { AnalysisFloorSection, RegulationSection } from './RegulationSection';
 import type { ConditionsSnapshot } from '../../domain/conditions';
 
 
@@ -54,15 +54,24 @@ export function AnalysesTab({
 }): React.JSX.Element {
   const effective = selection ?? presetPeriod(period);
   return (
-    <section role="tabpanel" aria-label="Analyses">
+    <section aria-label="Analyses">
       <PeriodSelector period={period} setPeriod={setPeriod}
         selection={effective}
         onSelectionChange={onSelectionChange ?? (() => undefined)}
         availableRange={availableRange} rowsCount={periodRows.rows.length} />
+      {analysisFloor && onAnalysisFloorChange && (
+        <RegulationSection regulation={regulation ?? null}
+          recentRows={recentRows ?? periodRows.rows}
+          forecast={forecast ?? null} forecastTried={forecastTried ?? false}
+          conditions={conditions ?? null}
+          connected={connected ?? false}
+          liveConditionsAt={liveConditionsAt} />
+      )}
+
       {periodRows.rows.length === 0
         ? <p className="muted">Aucun relevé sur la période : télécharge l’historique ou importe un export VMI+.</p>
         : <>
-          <h3>Hygrométrie observée (période choisie, passé)</h3>
+          <h3>Passé — hygrométrie observée (période choisie, {periodRows.rows.length} relevé(s))</h3>
           <p>{periodAnalysis.verdict}</p>
           <div className="grid">
             <Card label="ΔHA médian" value={`${fmt(periodAnalysis.medianDeltaHa, 2)} g/m³`} />
@@ -89,7 +98,7 @@ export function AnalysesTab({
                 : ''}
             </p>
           </details>
-          <h3>Santé moteur (PWM, régime, pression)</h3>
+          <h3>Santé moteur (période choisie, {periodRows.rows.length} relevé(s))</h3>
           {motor ? (
             <>
               <p><strong>{motorPlainConclusion(motor)}</strong></p>
@@ -119,7 +128,7 @@ export function AnalysesTab({
           )}
 
           <h3>Heures favorables à l’assèchement — observées sur la période (passé)</h3>
-          <p className="muted small">Passé moyen par heure, à ne pas confondre avec le programme prévu pour les prochaines 24 h ci-dessous, qui peut différer selon la météo du jour.</p>
+          <p className="muted small">Passé moyen par heure, à ne pas confondre avec le programme prévu pour les prochaines 24 h ci-dessus, qui peut différer selon la météo du jour.</p>
           {drying?.best && drying.worst ? (
             <>
               <p>
@@ -186,18 +195,7 @@ export function AnalysesTab({
             </div>
           </details>
 
-          {analysisFloor && onAnalysisFloorChange && (
-            <RegulationSection regulation={regulation ?? null}
-              recentRows={recentRows ?? periodRows.rows}
-              analysisFloor={analysisFloor} floorExcluded={floorExcluded ?? 0}
-              onAnalysisFloorChange={onAnalysisFloorChange}
-              forecast={forecast ?? null} forecastTried={forecastTried ?? false}
-              conditions={conditions ?? null}
-              connected={connected ?? false}
-              liveConditionsAt={liveConditionsAt} />
-          )}
-
-          <h3>Énergie ventilateur estimée</h3>
+          <h3>Énergie ventilateur estimée (période choisie)</h3>
           <p>
             {fmt(energy.kwh, 2)} kWh sur {fmt(energy.integratedHours)} h intégrées
             ({energy.excludedIntervals} intervalle(s) exclu(s)).
@@ -208,16 +206,21 @@ export function AnalysesTab({
             jamais une consommation totale.
           </p>
 
-          <h3>Diagnostic hebdomadaire</h3>
+          <h3>Diagnostic hebdomadaire (tout l’historique après plancher, pas la période choisie)</h3>
           <p>{weekly.statement}</p>
 
-          <h3>Qualité des données</h3>
+          <h3>Qualité des données (période choisie)</h3>
           <p className="muted">
             {periodRows.quality.total} relevés · {periodRows.quality.usablePairs} paires
             exploitables · {periodRows.quality.placeholders} placeholder(s) suspect(s) ·
             {' '}{periodRows.quality.spikes} pic(s) isolé(s) ·
             {' '}{periodRows.quality.implausible} valeur(s) implausible(s) exclue(s) par champ.
           </p>
+          {analysisFloor && onAnalysisFloorChange && (
+            <AnalysisFloorSection analysisFloor={analysisFloor}
+              floorExcluded={floorExcluded ?? 0}
+              onAnalysisFloorChange={onAnalysisFloorChange} />
+          )}
         </>}
     </section>
   );

@@ -117,7 +117,7 @@ function makeWorld(opts: {
   stopHang?: boolean; telemetryHangFromCall?: number; gattHangTimes?: number;
   clockAck?: boolean; historyInactivityMs?: number; historyNoLineMs?: number; historyMaxMs?: number; historyResponder?: (frame: Uint8Array, emit: (b: Uint8Array) => void) => void;
   pollIntervalMs?: number; watchdogMs?: number; silentState?: boolean; historyDrainSilenceMs?: number; historyDrainSafetyMs?: number; silentPoll?: boolean;
-  wakeLock?: WakeLockLike | null; visibility?: VisibilityLike | null;
+  wakeLock?: WakeLockLike | null; visibility?: VisibilityLike | null; now?: () => number;
 } = {}) {
   const order: string[] = [];
   const telemetry = new FakeChar({
@@ -214,6 +214,7 @@ function makeWorld(opts: {
   };
   const session = new VmiBleSession({
     bluetooth,
+    ...(opts.now ? { now: opts.now } : {}),
     locks: opts.withLocks === false ? null : locks,
     timeouts: {
       telemetryNotificationsMs: 30, commandNotificationsMs: 30, responseMs: 50,
@@ -627,6 +628,24 @@ describe('mise à l’heure et historique', () => {
     await session.disconnect();
   });
 
+  it('retour visible après arrière-plan prolongé : watchdog suspendu, sonde accordée', async () => {
+    const visibility = new FakeVisibility();
+    let now = Date.now();
+    const { session, command } = makeWorld({
+      visibility, pollIntervalMs: 10_000, watchdogMs: 35_000, now: () => now,
+    });
+    await session.connect();
+    const before = command.writes.filter((f) => f[5] === 3).length;
+    visibility.set('hidden');
+    now += 60_000;
+    visibility.set('visible');
+    await sleep(20);
+    expect(session.snapshot().status).toBe('connected');
+    expect(command.writes.filter((f) => f[5] === 3).length).toBeGreaterThan(before);
+    expect(session.snapshot().diagnostic.some((d) => d.step === 'watchdog')).toBe(false);
+    await session.disconnect();
+  });
+
   it('télécharge l’historique : séquence 0x2C/0x20/0x22, progression, stockage, polling suspendu', async () => {
     const row = (date: string, counter: number) =>
       `\n${date};1;2;3;4;5;6;7;8;9;10;${counter};`;
@@ -890,10 +909,11 @@ describe('mise à l’heure et historique', () => {
     });
     await session.connect();
     await sleep(20);
-    // Historique local préexistant certifié (restauration = partial
-    // false) : la borne s'arme. Le segment borné avec partielles est
-    // couvert dans history-transfer.test.
-    await session.restoreHistoryLines(known, 'Date;Event;Vol');
+    // Historique local préexistant explicitement certifié : la borne
+    // s'arme. Le segment borné avec partielles est couvert dans
+    // history-transfer.test.
+    await session.restoreHistoryLines(
+      known.map((line) => ({ line, partial: false })), 'Date;Event;Vol');
     await session.downloadHistory();
     const snap = session.snapshot();
     expect(snap.history.status).toBe('done');
@@ -1026,12 +1046,15 @@ describe('mise à l’heure et historique', () => {
     snap = session.snapshot();
     expect(snap.data.room).toMatchObject({ temperature: 20, humidity: 45 });
     expect(snap.data.roomAt).toBeTypeOf('number');
+    expect(snap.data.roomAcceptedAt).toBeTypeOf('number');
+    const acceptedAt = snap.data.roomAcceptedAt;
     expect(snap.data.rejected).toEqual([]);
 
     // Saut isolé : affichage inchangé, brute signalée, flux toujours vivant.
     command.emit(roomFrame(38, 45));
     snap = session.snapshot();
     expect(snap.data.room?.temperature).toBe(20);
+    expect(snap.data.roomAcceptedAt).toBe(acceptedAt);
     expect(snap.data.rejected).toEqual([
       expect.objectContaining({ field: 'roomTemperature', rawValue: 38, acceptedValue: 20 }),
     ]);
@@ -1051,6 +1074,7 @@ describe('mise à l’heure et historique', () => {
     expect(snap.data.probes?.first.reading).toMatchObject({ temperature: 30, humidity: 40 });
     expect(snap.data.probes?.second.reading).toMatchObject({ temperature: 5, humidity: 80 });
     expect(snap.data.probesAt).toBeTypeOf('number');
+    expect(snap.data.incomingAcceptedAt).toBeTypeOf('number');
     await session.disconnect();
   });
 });

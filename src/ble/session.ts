@@ -151,6 +151,7 @@ export class VmiBleSession {
   private diagnostic: DiagnosticEntry[] = [];
   private connectedAt: number | null = null;
   private lastValidFrameAt = 0;
+  private hiddenSince: number | null = null;
   private generation = 0;
   private releaseLock: (() => void) | null = null;
   private pollTimer: ReturnType<typeof setInterval> | null = null;
@@ -805,8 +806,11 @@ export class VmiBleSession {
           ['roomTemperature', decoded.temperature],
           ['roomHumidity', decoded.humidity],
         ], now);
+        const roomAcceptedAt = Math.min(
+          this.liveFields.roomTemperature.acceptedAt ?? now,
+          this.liveFields.roomHumidity.acceptedAt ?? now);
         this.data = {
-          ...this.data, roomAt: now, updatedAt: now,
+          ...this.data, roomAt: now, roomAcceptedAt, updatedAt: now,
           // Rien de publiable tant qu'un champ n'a aucune valeur acceptée
           // (1re trame hors plage) : on garde l'ancien affichage.
           ...(temperature !== null && humidity !== null
@@ -837,12 +841,17 @@ export class VmiBleSession {
             ? { ...probe, reading: { ...probe.reading, temperature: t, humidity: h } }
             : { ...probe, reading: null, status: 'absent' as const };
         };
+        const first = publish(resolved.first, 'probe1Temperature', 'probe1Humidity');
+        const second = publish(resolved.second, 'probe2Temperature', 'probe2Humidity');
+        const incomingAcceptedAt = second.reading
+          ? Math.min(
+            this.liveFields.probe2Temperature.acceptedAt ?? now,
+            this.liveFields.probe2Humidity.acceptedAt ?? now)
+          : undefined;
         this.data = {
           ...this.data, probesAt: now, updatedAt: now,
-          probes: {
-            first: publish(resolved.first, 'probe1Temperature', 'probe1Humidity'),
-            second: publish(resolved.second, 'probe2Temperature', 'probe2Humidity'),
-          },
+          ...(incomingAcceptedAt !== undefined ? { incomingAcceptedAt } : {}),
+          probes: { first, second },
         };
       }
       this.emit();
@@ -879,8 +888,20 @@ export class VmiBleSession {
     const visible = this.visibility?.visibilityState
       ? this.visibility.visibilityState === 'visible'
       : this.visibility?.hidden !== true;
-    if (!visible) return;
+    if (!visible) {
+      if (this.hiddenSince === null) this.hiddenSince = this.now();
+      return;
+    }
+    const hiddenDuration = this.hiddenSince === null
+      ? 0 : Math.max(0, this.now() - this.hiddenSince);
+    this.hiddenSince = null;
     if (this.status !== 'connected' && this.status !== 'degraded') return;
+    // Les timers sont bridés page masquée : suspendre l'échéance du
+    // watchdog pendant cette durée, puis accorder le cycle de sonde
+    // immédiat ci-dessous au lieu de déclarer la liaison morte d'emblée.
+    if (hiddenDuration > 0 && this.lastValidFrameAt > 0) {
+      this.lastValidFrameAt = Math.min(this.now(), this.lastValidFrameAt + hiddenDuration);
+    }
     this.log('visibility', this.history.active
       ? 'page visible : transfert en cours, polling toujours suspendu'
       : 'page visible : polling immédiat (timers éventuellement bridés en arrière-plan)');
@@ -1097,9 +1118,15 @@ export class VmiBleSession {
 
   /** Restaure des lignes d'historique depuis une sauvegarde. */
   async restoreHistoryLines(
-    lines: string[], header: string | null,
+    lines: (string | { line: string; partial: boolean; abandoned?: boolean })[], header: string | null,
   ): Promise<HistoryRestoreResult> {
     return this.history.restoreLines(lines, header);
+  }
+
+  async mergeRestoredClockJournal(
+    entries: Parameters<HistoryTransfer['mergeRestoredClockJournal']>[0],
+  ): Promise<boolean> {
+    return this.history.mergeRestoredClockJournal(entries);
   }
 
   /** Annulation manuelle : la VMI peut continuer d'émettre, on ignore. */

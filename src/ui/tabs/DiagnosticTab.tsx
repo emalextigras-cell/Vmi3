@@ -5,12 +5,12 @@ import { CodeAlerts } from '../common';
 import type { CodeAlert } from '../../domain/surveillance';
 
 export function DiagnosticTab({
-  snap, copied, copyDiagnostic, runUpdateCheck, update, updateBusy,
+  snap, copied, copyDiagnostic, runUpdateCheck, update, updateBusy, updateInstalling,
   installUpdate, appInfo, eligibleCount, alerts,
 }: {
   snap: SessionSnapshot; copied: boolean; copyDiagnostic: () => Promise<void>;
   runUpdateCheck: () => Promise<void>; update: UpdateCheckResult | null;
-  updateBusy: string | null; installUpdate: () => Promise<void>;
+  updateBusy: string | null; updateInstalling: boolean; installUpdate: () => Promise<void>;
   appInfo: { versionCode: number; versionName: string } | null;
   eligibleCount: number;
   alerts?: CodeAlert[] | undefined;
@@ -29,8 +29,8 @@ export function DiagnosticTab({
             Vérifier les mises à jour
           </button>
           {update?.status === 'available' && (
-            <button type="button" className="primary" onClick={() => void installUpdate()}>
-              Installer la version {update.latest.versionCode}
+            <button type="button" className="primary" disabled={updateInstalling} onClick={() => void installUpdate()}>
+              {updateInstalling ? 'Téléchargement en cours…' : `Installer la version ${update.latest.versionCode}`}
             </button>
           )}
         </div>

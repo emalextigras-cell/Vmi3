@@ -1,5 +1,4 @@
-import type { RefObject } from 'react';
-import type { VmiBleSession } from '../../ble/session';
+import { useEffect, useMemo, useState, type RefObject } from 'react';
 import type { HistorySnapshot } from '../../ble/types';
 import type { PeriodAnalysis, WeeklyDiagnostic } from '../../domain/analysis';
 import type { ImportReport } from '../../domain/import';
@@ -10,14 +9,17 @@ import {
 } from '../../domain/period';
 import type { PreparedRow, QualityReport } from '../../domain/quality';
 import type { VmiRecord } from '../../domain/records';
-import { aiDiagnostic, analyticCsv, makeBackup, textReport } from '../../domain/reports';
+import { aiDiagnostic, analyticCsvBundle, textReport } from '../../domain/reports';
+import { loadThresholds } from '../../domain/regulation';
 import {
-  base64ToBuffer, getArchive, saveImportedRecords, type SourceArchive,
+  base64ToBuffer, getArchive, requestPersistentStorage,
+  type PersistentStorageStatus, type SourceArchive,
 } from '../../domain/storage';
 import {
   historyRetentionLevel, HISTORY_MAX_ROWS, HISTORY_WARN_ROWS,
 } from '../../domain/history';
-import { Card, download } from '../common';
+import { Card, download, exportFile, type ExportAction } from '../common';
+import { isNative, nativeAppInfo } from '../native-services';
 
 const formatDate = (t: number): string => new Date(t).toLocaleDateString('fr-FR');
 const formatSize = (bytes: number): string => (bytes >= 1024 * 1024
@@ -25,13 +27,14 @@ const formatSize = (bytes: number): string => (bytes >= 1024 * 1024
   : `${Math.round(bytes / 1024)} Ko`);
 
 export function DonneesTab({
-  session, history, storedRows, imported, setImported, archives, importReport,
+  history, storedRows, imported, archives, importReport,
   dataMessage, setDataMessage, period, periodRows, periodAnalysis, weekly,
-  fileRef, backupRef, onImport, onRestore, importing, overview, periodSelection,
+  fileRef, backupRef, onImport, onRestore, onBackupExport, onEraseHistory,
+  onEraseImports, dataOperationLabel, dataReady, lastBackupExportAt,
+  overview, periodSelection,
 }: {
-  session: VmiBleSession; history: HistorySnapshot;
+  history: HistorySnapshot;
   storedRows: HistorySnapshot['store']['rows']; imported: VmiRecord[];
-  setImported: (records: VmiRecord[]) => void;
   archives: Omit<SourceArchive, 'base64'>[]; importReport: ImportReport | null;
   dataMessage: string | null; setDataMessage: (m: string | null) => void;
   period: PeriodId; periodRows: { rows: PreparedRow[]; quality: QualityReport };
@@ -39,16 +42,15 @@ export function DonneesTab({
   fileRef: RefObject<HTMLInputElement | null>;
   backupRef: RefObject<HTMLInputElement | null>;
   onImport: (file: File) => Promise<void>; onRestore: (file: File) => Promise<void>;
-  importing: boolean;
-  /**
-   * Vue d'ensemble globale (`buildDataOverview` dans App, sur les
-   * relevés éligibles fusionnés). Sans elle, la section affiche ce que
-   * les props actuelles permettent, étiqueté comme partiel/période.
-   */
+  onBackupExport: (action: ExportAction) => Promise<void>;
+  onEraseHistory: () => Promise<void>; onEraseImports: () => Promise<void>;
+  dataOperationLabel: string | null; dataReady: boolean;
+  lastBackupExportAt: number | null;
   overview?: DataOverview | undefined;
-  /** Période complète pour le libellé des exports ; repli sur `period`. */
   periodSelection?: PeriodSelection | undefined;
 }): React.JSX.Element {
+  const dataBusy = dataOperationLabel !== null;
+  const dataDisabled = dataBusy || !dataReady;
   const quality = overview?.quality ?? periodRows.quality;
   const qualityScope = overview?.quality
     ? 'toutes données éligibles' : 'période sélectionnée';
@@ -57,8 +59,45 @@ export function DonneesTab({
   const archivesSize = archives.reduce((sum, archive) => sum + archive.size, 0);
   const lastArchiveAt = archives.length
     ? Math.max(...archives.map((archive) => archive.importedAt)) : null;
+  const [persistentStorage, setPersistentStorage] =
+    useState<PersistentStorageStatus | null>(null);
+  useEffect(() => {
+    let cancelled = false;
+    void requestPersistentStorage().then((status) => {
+      if (!cancelled) setPersistentStorage(status);
+    });
+    return () => { cancelled = true; };
+  }, []);
   const noLocalData = !overview && storedRows.length === 0
     && imported.length === 0 && archives.length === 0;
+  const humanReport = useMemo(() => (periodRows.rows.length === 0 ? ''
+    : textReport(periodRows.rows, periodRows.quality, periodAnalysis, weekly.statement,
+      Date.now(), { thresholds: loadThresholds() })),
+  [periodRows, periodAnalysis, weekly.statement]);
+  const diagnosticJson = useMemo(() => (periodRows.rows.length === 0 ? ''
+    : aiDiagnostic(periodRows.rows, periodRows.quality, periodAnalysis)),
+  [periodRows, periodAnalysis]);
+  const native = isNative();
+  const exportButtons = (
+    label: string,
+    make: () => Promise<{ name: string; content: string | ArrayBuffer; type: string }>,
+  ) => native ? (
+    <>
+      <button type="button" disabled={dataDisabled || periodRows.rows.length === 0}
+        onClick={() => void make().then((f) => exportFile(f.name, f.content, f.type, 'save'))}>
+        Enregistrer {label}
+      </button>
+      <button type="button" disabled={dataDisabled || periodRows.rows.length === 0}
+        onClick={() => void make().then((f) => exportFile(f.name, f.content, f.type, 'share'))}>
+        Partager {label}
+      </button>
+    </>
+  ) : (
+    <button type="button" disabled={dataDisabled || periodRows.rows.length === 0}
+      onClick={() => void make().then((f) => exportFile(f.name, f.content, f.type, 'share'))}>
+      Télécharger {label}
+    </button>
+  );
 
   return (
     <section aria-label="Données">
@@ -168,8 +207,8 @@ export function DonneesTab({
           e.target.value = '';
         }} />
       <div className="actions">
-        <button type="button" className="primary" disabled={importing} onClick={() => fileRef.current?.click()}>
-          {importing ? 'Import en cours…' : 'Importer CSV / XLSX'}
+        <button type="button" className="primary" disabled={dataDisabled} onClick={() => fileRef.current?.click()}>
+          {dataBusy ? `${dataOperationLabel} en cours…` : 'Importer CSV / XLSX'}
         </button>
       </div>
       <p className="muted small">
@@ -180,7 +219,9 @@ export function DonneesTab({
       {importReport && (
         <p aria-live="polite">
           {importReport.fileName} : {importReport.imported} relevé(s) importé(s)
-          sur {importReport.totalRows} ligne(s), {importReport.invalid} invalide(s).
+          sur {importReport.totalRows} ligne(s), {importReport.invalid} invalide(s)
+          {importReport.ambiguousDates > 0
+            ? `, ${importReport.ambiguousDates} heure(s) ambiguë(s) signalée(s)` : ''}.
           {importReport.warnings.map((w) => <span key={w} className="warning"> {w}</span>)}
         </p>
       )}
@@ -192,7 +233,7 @@ export function DonneesTab({
               <li key={archive.sha256}>
                 {archive.fileName} · {Math.round(archive.size / 1024)} Ko ·{' '}
                 {new Date(archive.importedAt).toLocaleDateString('fr-FR')}{' '}
-                <button type="button" className="chip" onClick={() => {
+                <button type="button" className="chip" disabled={dataBusy} onClick={() => {
                   void getArchive(archive.sha256).then((full) => {
                     if (full) void download(full.fileName, base64ToBuffer(full.base64),
                       'application/octet-stream');
@@ -208,25 +249,53 @@ export function DonneesTab({
       )}
 
       <h3>Rapports et exports (période : {periodLabel(periodSelection ?? presetPeriod(period))}, réglable dans Analyses)</h3>
+      <p className="muted small">
+        {native
+          ? 'Enregistrer ouvre le sélecteur de fichiers Android, où tu choisis le dossier et le nom. Partager envoie le fichier à une autre application. Le rapport et le diagnostic se lisent aussi directement ci-dessous.'
+          : 'Sur le web, ces boutons téléchargent le fichier dans le navigateur. Le rapport et le diagnostic se lisent aussi directement ci-dessous.'}
+      </p>
       <div className="actions">
-        <button type="button" disabled={periodRows.rows.length === 0}
-          onClick={() => void download('vmi-analytique.csv', analyticCsv(periodRows.rows),
-            'text/csv;charset=utf-8')}>
-          CSV analytique
-        </button>
-        <button type="button" disabled={periodRows.rows.length === 0}
-          onClick={() => void download('vmi-rapport.md',
-            textReport(periodRows.rows, periodRows.quality, periodAnalysis, weekly.statement),
-            'text/markdown;charset=utf-8')}>
-          Rapport texte
-        </button>
-        <button type="button" disabled={periodRows.rows.length === 0}
-          onClick={() => void download('vmi-diagnostic-ia.json',
-            aiDiagnostic(periodRows.rows, periodRows.quality, periodAnalysis),
-            'application/json;charset=utf-8')}>
-          Diagnostic IA (JSON assaini)
-        </button>
+        {exportButtons('le ZIP analytique', async () => {
+          const info = await nativeAppInfo();
+          return {
+            name: 'vmi-analytique.zip',
+            content: analyticCsvBundle(periodRows.rows, {
+              exportedAt: new Date(),
+              appVersion: info?.versionName ?? null,
+              appBuild: info?.versionCode ?? null,
+              timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+            }),
+            type: 'application/zip',
+          };
+        })}
+        {exportButtons('le rapport', async () => ({
+          name: 'vmi-rapport.txt', content: humanReport,
+          type: 'text/plain;charset=utf-8',
+        }))}
+        {exportButtons('le diagnostic IA', async () => ({
+          name: 'vmi-diagnostic-ia.json', content: diagnosticJson,
+          type: 'application/json;charset=utf-8',
+        }))}
       </div>
+      {humanReport && (
+        <details className="fold">
+          <summary>Lire le rapport dans Vmi3</summary>
+          <pre className="report-preview">{humanReport}</pre>
+          <p className="muted small">
+            Même texte que l’export .txt : aucun programme du jour ni verdict
+            sur mesures fraîches n’y est fabriqué.
+          </p>
+        </details>
+      )}
+      {diagnosticJson && (
+        <details className="fold">
+          <summary>Lire le diagnostic IA dans Vmi3</summary>
+          <pre className="report-preview">{diagnosticJson}</pre>
+          <p className="muted small">
+            Même JSON assaini que l’export, sans payload brut ni archive source.
+          </p>
+        </details>
+      )}
 
       <h3>Sauvegarde</h3>
       <input ref={backupRef} type="file" accept=".json" hidden
@@ -236,28 +305,54 @@ export function DonneesTab({
           e.target.value = '';
         }} />
       <div className="actions">
-        <button type="button" onClick={() => void (async () => {
-          const full = (await Promise.all(
-            archives.map((a) => getArchive(a.sha256))))
-            .filter((a): a is SourceArchive => a !== null);
-          await download(
-            `vmi3-sauvegarde-${new Date().toISOString().slice(0, 10)}.json`,
-            JSON.stringify(makeBackup(
-              imported, storedRows.map((r) => r.line), history.store.header,
-              full), null, 2),
-            'application/json;charset=utf-8');
-        })()}>
-          Télécharger la sauvegarde
-        </button>
-        <button type="button" onClick={() => backupRef.current?.click()}>
+        {native ? (
+          <>
+            <button type="button" disabled={dataDisabled}
+              onClick={() => void onBackupExport('save')}>
+              {dataBusy ? `${dataOperationLabel} en cours…` : 'Enregistrer la sauvegarde'}
+            </button>
+            <button type="button" disabled={dataDisabled}
+              onClick={() => void onBackupExport('share')}>
+              Partager la sauvegarde
+            </button>
+          </>
+        ) : (
+          <button type="button" disabled={dataDisabled}
+            onClick={() => void onBackupExport('share')}>
+            {dataBusy ? `${dataOperationLabel} en cours…` : 'Télécharger la sauvegarde'}
+          </button>
+        )}
+        <button type="button" disabled={dataDisabled} onClick={() => backupRef.current?.click()}>
           Restaurer une sauvegarde
         </button>
       </div>
       <p className="muted small">
+        Dernier export de sauvegarde abouti ou lancé : {lastBackupExportAt === null
+          ? 'aucun export lancé depuis cette installation.'
+          : `${new Date(lastBackupExportAt).toLocaleString('fr-FR')} `
+            + '(enregistrement confirmé après écriture, partage ou téléchargement seulement lancé : vérifie que le fichier est conservé hors du téléphone).'}
+      </p>
+      <p className="muted small">
+        Stockage local persistant : {persistentStorage === null
+          ? 'demande en cours…'
+          : persistentStorage === 'persistent' || persistentStorage === 'granted'
+            ? 'accordé par le navigateur/WebView.'
+            : persistentStorage === 'denied'
+              ? 'refusé par le navigateur/WebView.'
+              : persistentStorage === 'unsupported'
+                ? 'non disponible dans ce navigateur/WebView.'
+                : 'demande en échec.'}{' '}
+        Même accordé, il ne remplace pas une sauvegarde exportée hors du
+        téléphone.
+      </p>
+      <p className="muted small">
         La VMI ne garde que ~800 relevés : sauvegarde régulièrement.
-        Contient relevés importés, historique BLE et fichiers originaux
-        importés (plafond 25 Mio d'originaux, sinon le fichier de
-        sauvegarde le signale). Restauration compatible Vmi3 v4 et Vmi2 v1-v3.
+        Sauvegarde v6 : relevés importés, historique BLE, réglages et
+        fichiers originaux importés inclus partiellement si nécessaire
+        pour garder le JSON partageable ; toute exclusion d’archive est
+        chiffrée dans le manifeste et le message d’export. Restauration
+        compatible Vmi3 v4-v6 et Vmi2 v1-v3 ; les réglages ne sont
+        restaurés qu’après confirmation.
       </p>
       {dataMessage && <p aria-live="polite">{dataMessage}</p>}
 
@@ -283,7 +378,7 @@ export function DonneesTab({
 
       <h3>Effacement</h3>
       <div className="actions">
-        <button type="button" className="danger" disabled={storedRows.length === 0 && !history.storageError} onClick={() => {
+        <button type="button" className="danger" disabled={dataDisabled || (storedRows.length === 0 && !history.storageError)} onClick={() => {
           // Exactitude (audit) : l'historique BLE n'a PAS d'archive source,
           // contrairement aux imports — ne pas rassurer à tort. La copie
           // locale est la seule ; seuls les ~800 derniers relevés encore
@@ -296,24 +391,17 @@ export function DonneesTab({
             + 'exportée, seuls les ~800 derniers relevés encore dans la VMI '
             + 'pourront être retéléchargés.\n\n'
             + 'Pense à télécharger la sauvegarde ci-dessus avant. Continuer ?')) {
-            void session.clearHistory().then((ok) => {
-              setDataMessage(ok
-                ? 'Historique BLE local effacé.'
-                : 'Effacement incomplet : voir le message de stockage ci-dessus, les lignes sont conservées.');
-            });
+            void onEraseHistory();
           }
         }}>
           Effacer l’historique BLE local
         </button>
-        <button type="button" className="danger" disabled={imported.length === 0} onClick={() => {
+        <button type="button" className="danger" disabled={dataDisabled || imported.length === 0} onClick={() => {
           if (window.confirm(
             `Effacer les ${imported.length} relevé(s) importés ? `
             + 'Les fichiers originaux archivés sont conservés : tu pourras les '
             + 'retélécharger puis les réimporter. L’historique BLE n’est pas touché.')) {
-            setImported([]);
-            void saveImportedRecords([]).then((ok) => {
-              if (!ok) setDataMessage('Effacement non enregistré localement : les imports peuvent réapparaître au redémarrage.');
-            });
+            void onEraseImports();
           }
         }}>
           Effacer les imports

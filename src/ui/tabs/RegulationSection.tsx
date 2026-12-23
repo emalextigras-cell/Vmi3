@@ -1,8 +1,10 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import type { PreparedRow } from '../../domain/quality';
 import {
-  dailyProgramme, loadThresholds, nominalAirflow, saveThresholds,
-  startVerdict, summarizeBySeasonMode, visibleProgrammeBlockers,
+  dailyProgramme, DEFAULT_THRESHOLDS, forecastAgeLabel, loadThresholds,
+  nominalAirflow, saveThresholds, startVerdict, summarizeBySeasonMode,
+  thresholdsDifferFromFrozenBase, thresholdsToDraft, validateThresholdDraft,
+  visibleProgrammeBlockers,
   WEATHER_PLACE,
   type AnalysisFloor, type Forecast, type RegulationSummary,
   type TrialThresholds,
@@ -12,6 +14,7 @@ import type { ConditionsSnapshot } from '../../domain/conditions';
 import { modeLabel, seasonLabel, SOURCE_NOTE } from '../../domain/labels';
 import { transitionsPlainConclusion } from '../../domain/conclusions';
 import { deriveMode2State } from '../../domain/mode2-rule';
+import { recentSeasonCode } from '../../domain/history-age';
 
 const dayTime = (t: number): string => new Date(t).toLocaleString('fr-FR', {
   weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit',
@@ -27,15 +30,11 @@ const hourOnly = (t: number): string =>
  * change les modes à la main. Garde-fous heuristiques réglables.
  */
 export function RegulationSection({
-  regulation, recentRows, analysisFloor, floorExcluded,
-  onAnalysisFloorChange, forecast, forecastTried, conditions,
+  regulation, recentRows, forecast, forecastTried, conditions,
   connected, liveConditionsAt,
 }: {
   regulation: RegulationSummary | null;
   recentRows: PreparedRow[];
-  analysisFloor: AnalysisFloor;
-  floorExcluded: number;
-  onAnalysisFloorChange: (floor: AnalysisFloor) => void;
   forecast: Forecast | null;
   forecastTried: boolean;
   conditions: ConditionsSnapshot | null;
@@ -50,9 +49,23 @@ export function RegulationSection({
   liveConditionsAt: number | undefined;
 }): React.JSX.Element {
   const [thresholds, setThresholds] = useState<TrialThresholds>(() => loadThresholds());
+  const [draft, setDraft] = useState(() => thresholdsToDraft(loadThresholds()));
+  const [thresholdMessage, setThresholdMessage] = useState<string | null>(null);
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    const tick = (): void => setNow(Date.now());
+    const timer = window.setInterval(tick, 60_000);
+    document.addEventListener('visibilitychange', tick);
+    window.addEventListener('focus', tick);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', tick);
+      window.removeEventListener('focus', tick);
+    };
+  }, []);
   const programme = useMemo(
-    () => dailyProgramme(recentRows, forecast, thresholds),
-    [recentRows, forecast, thresholds]);
+    () => dailyProgramme(recentRows, forecast, thresholds, now),
+    [recentRows, forecast, thresholds, now]);
   // Verdict calculé par l'application sur mesures fraîches live
   // seulement : déconnecté ou valeurs anciennes, indisponible dit.
   // « Connecté » vient de la session Bluetooth, jamais de la
@@ -70,13 +83,12 @@ export function RegulationSection({
     salonRhPct: live?.indoor.rh ?? null,
     incomingTempC: live?.incoming.temp ?? null,
     incomingRhPct: live?.incoming.rh ?? null,
-    state: deriveMode2State(recentRows, Date.now()),
+    state: deriveMode2State(recentRows, now),
     // Saison VMI la plus récente de l'historique : elle décide si
     // la nuit bloque (hiver Saison 1) ou peut proposer une
     // fenêtre bornée (été/intersaison douce).
-    seasonCode: [...recentRows].reverse()
-      .find((r) => r.record.seasonCode !== null)?.record.seasonCode ?? null,
-  }, thresholds);
+    seasonCode: recentSeasonCode(recentRows, now),
+  }, thresholds, now);
   // Un verdict frais remplace le bandeau garde-fou sur valeurs
   // récentes, qui peut contredire la mesure réelle.
   const blockers = visibleProgrammeBlockers(programme.blockers, verdict);
@@ -84,56 +96,74 @@ export function RegulationSection({
     () => summarizeBySeasonMode(recentRows), [recentRows]);
   const mode1Airflow = nominalAirflow(1);
 
-  const updateThreshold = (key: keyof TrialThresholds, value: string): void => {
-    const parsed = Number(value.replace(',', '.'));
-    if (!Number.isFinite(parsed)) return;
-    const next = { ...thresholds, [key]: parsed };
+  const applyThresholds = (next: TrialThresholds): void => {
+    if (thresholdsDifferFromFrozenBase(next) && !window.confirm(
+      'Ces seuils s’écartent de la base gelée (salon sortie 19 °C, '
+      + 'air entrant P1 / extérieur prévu sortie 5 °C, alerte HR 65 %, '
+      + 'saturation 95 %, mode 3 2,5 g/m³). Appliquer quand même ?')) {
+      setThresholdMessage('Seuils non appliqués : base gelée conservée.');
+      return;
+    }
     setThresholds(next);
+    setDraft(thresholdsToDraft(next));
     saveThresholds(next);
+    setThresholdMessage('Seuils appliqués.');
+  };
+  const applyDraft = (): void => {
+    const validated = validateThresholdDraft(draft);
+    if (!validated.thresholds) {
+      setThresholdMessage(`Seuils non appliqués : ${validated.errors.join(' ; ')}.`);
+      return;
+    }
+    applyThresholds(validated.thresholds);
   };
 
   return (
     <>
-      <h3>Relevés mal datés exclus des analyses</h3>
-      <div className="actions">
-        <label>
-          <input type="checkbox" checked={analysisFloor.enabled}
-            onChange={(e) => onAnalysisFloorChange(
-              { ...analysisFloor, enabled: e.target.checked })} />{' '}
-          Ne pas analyser avant le
-        </label>
-        <input type="date" value={analysisFloor.date} aria-label="Date plancher d’analyse"
-          onChange={(e) => {
-            if (e.target.value) {
-              onAnalysisFloorChange({ ...analysisFloor, date: e.target.value });
-            }
-          }} />
+      <h3>Aujourd’hui — décision du jour</h3>
+      <div className="card" aria-live="polite">
+        {(() => {
+          const next = programme.windows.find((w) => w.mode >= 2 && w.end > now);
+          return (
+            <>
+              <p>
+                <strong>Annonce du programme :</strong>{' '}
+                {next
+                  ? `prochaine fenêtre conseillée ${modeLabel(next.mode)} `
+                    + `${dayTime(next.start)} → ${hourOnly(next.end)}`
+                    + `${next.limit ? ' (marge juste, dans le bruit)' : ' (marge large)'}`
+                    + ` — ${next.headline}`
+                  : 'aucune fenêtre mode 2 dans les prochaines 24 h — rester en mode 1.'}
+              </p>
+              <p className="muted small">
+                Programme {programme.historyAgeLabel} ; profil salon 7 derniers jours
+                ({programme.salonProfileReadings} relevé(s)).
+                {' '}Raison principale : {next?.headline ?? blockers[0] ?? programme.sourceReason}.
+              </p>
+              {verdict.status === 'indisponible'
+                ? (
+                  <p className="muted small">
+                    Synchronise pour obtenir un verdict sur mesures fraîches.
+                  </p>
+                )
+                : <p><strong>Verdict frais :</strong> {verdict.headline}</p>}
+            </>
+          );
+        })()}
       </div>
-      <p className="muted small">
-        {analysisFloor.enabled
-          ? `${floorExcluded} relevé(s) antérieur(s) au ${new Date(`${analysisFloor.date}T00:00:00`).toLocaleDateString('fr-FR')} exclu(s) des analyses : journées mal datées par l’horloge de l’époque. Données conservées en local et dans les archives, jamais détruites ; décoche pour tout réinclure.`
-          : 'Exclusion désactivée : tous les relevés, y compris mal datés, entrent dans les analyses.'}
-      </p>
-      <p className="muted small">
-        Saison 0 (été documenté) n’est jamais exclue : chez toi, le bloc
-        observé est un épisode chaud réel de mi-octobre (air entrant
-        jusqu’à 28,4 °C, entre deux blocs Saison 2), pas des essais
-        d’usine — l’ancienne étiquette venait de la date brute fausse
-        (2018). Le plancher de date ci-dessus reste le seul filtre des
-        journées mal datées, et le vrai été ne sera pas écarté.
-      </p>
 
       <h3>1. Programme prévu (prochaines 24 h, prévision météo du jour)</h3>
       <p className="muted small">
         {programme.source === 'meteo'
-          ? `Météo Open-Meteo pour ${WEATHER_PLACE.label} (seules les coordonnées de la commune sortent du téléphone), croisée avec ton salon prévu d’après tes 7 derniers jours à la même heure (${programme.salonProfileReadings} relevé(s), hier comptant double, chauffe habituelle supposée ; l’entrée d’une fenêtre est décidée prudemment, sur un salon atteint au moins trois jours sur quatre : si ce soir tu ne chauffes pas comme d’habitude, le verdict de démarrage corrigera).`
+          ? `Météo Open-Meteo pour ${WEATHER_PLACE.label}, récupérée ${forecast ? forecastAgeLabel(forecast.fetchedAt, now) : 'à l’ouverture'} (appel unique à l’ouverture, pas de rafraîchissement pendant que l’application reste ouverte ; seules les coordonnées de la commune sortent du téléphone), croisée avec ton salon prévu d’après tes 7 derniers jours à la même heure (${programme.salonProfileReadings} relevé(s), hier comptant double, chauffe habituelle supposée ; l’entrée d’une fenêtre est décidée prudemment, sur un salon atteint environ deux jours sur trois : si ce soir tu ne chauffes pas comme d’habitude, le verdict de démarrage corrigera).`
           : forecastTried
             ? 'Sans réseau ou prévisions indisponibles : programme basé sur l’historique seul (profil par heure), dit explicitement. Il ne connaît pas la météo à venir.'
             : 'Prévisions météo en cours de récupération ; en attendant, programme basé sur l’historique seul.'}
+        {' '}Source : {programme.sourceReason}. Programme {programme.historyAgeLabel}.
         {' '}Conseil seulement, jamais automatique : tu changes les
-        modes à la main. « Écart prévu franc » veut dire que l’écart
+        modes à la main. « Marge large » veut dire que l’écart
         prévu dépasse nettement le seuil, pas que la fenêtre est
-        garantie ; « limite » veut dire dans le bruit, mode 1 par
+        garantie ; « marge juste » veut dire dans le bruit, mode 1 par
         défaut. Dans les deux cas, à confirmer au démarrage sur
         mesures fraîches.
       </p>
@@ -165,7 +195,7 @@ export function RegulationSection({
                 <td><strong>{modeLabel(window.mode)}</strong></td>
                 <td>
                   {window.nominalAirflow === null
-                    ? 'inconnu (mode jamais observé)'
+                    ? 'inconnu à 337 m³ (mode 3 observé en mai à 200 m³)'
                     : `${fmt(window.nominalAirflow, 0)} m³/h`
                       + (window.renewalPerHour !== null
                         ? ` (${fmt(window.renewalPerHour, 2)} vol/h)` : '')
@@ -180,7 +210,16 @@ export function RegulationSection({
                     <span className="muted small">
                       {window.details.join(' ; ')}.
                       {window.salonTempC !== null
-                        ? ` Salon prévu ~${fmt(window.salonTempC, 1)} °C (d’après tes 7 derniers jours à cette heure).` : ''}
+                        ? ` En moyenne sur le créneau : salon prévu ~${fmt(window.salonTempC, 1)} °C`
+                          + (window.salonRhPct !== null
+                            ? ` / ${fmt(window.salonRhPct, 1)} % HR` : '')
+                          + ' (profil de tes 7 derniers jours)'
+                          + (window.outdoorTempC !== null
+                            ? `, air entrant prévu ~${fmt(window.outdoorTempC, 1)} °C`
+                              + (window.outdoorRhPct !== null
+                                ? ` / ${fmt(window.outdoorRhPct, 0)} % HR` : '')
+                            : '')
+                          + '.' : ''}
                       {window.startConditions ? ` ${window.startConditions}` : ''}
                     </span>
                   </details>
@@ -191,47 +230,75 @@ export function RegulationSection({
         </table>
       </div>
       <details className="fold">
+        <summary>Modifications en observation, sans pouvoir bloquant</summary>
+        <p className="muted small">
+          Température prudente par dispersion, annonce limite dès 48 %
+          et stock d’humidité lent autour de 9 g/m³ sont définies,
+          mais pas encore affichées ni journalisées. Elles ne changent
+          pas le verdict frais. Fenêtre nocturne hors hiver : non
+          validée. Journal par créneau : pas encore en service.
+        </p>
+      </details>
+      <details className="fold">
         <summary>Seuils de garde-fou (heuristiques réglables)</summary>
+        <p className="muted small">
+          Brouillon seulement tant que tu n’as pas touché Appliquer :
+          vider un champ ne sauvegarde rien. Le verdict frais teste
+          l’air entrant P1 mesuré ; le programme teste l’extérieur
+          prévu par la météo. Même seuil, deux sources étiquetées.
+        </p>
         <div className="actions">
-          <label>Extérieur, sortie sous (°C){' '}
-            <input type="number" inputMode="decimal" step="0.5" value={thresholds.minOutdoorTempC}
-              onChange={(e) => updateThreshold('minOutdoorTempC', e.target.value)} />
+          <label>Air entrant P1 / extérieur prévu, sortie sous (°C){' '}
+            <input type="text" inputMode="decimal" value={draft.minOutdoorTempC}
+              onChange={(e) => setDraft({ ...draft, minOutdoorTempC: e.target.value })} />
           </label>
           <label>Salon, sortie sous (°C){' '}
-            <input type="number" inputMode="decimal" step="0.5" value={thresholds.minSalonTempC}
-              onChange={(e) => updateThreshold('minSalonTempC', e.target.value)} />
+            <input type="text" inputMode="decimal" value={draft.minSalonTempC}
+              onChange={(e) => setDraft({ ...draft, minSalonTempC: e.target.value })} />
           </label>
           <label>Alerte HR salon au-dessus de (%){' '}
-            <input type="number" inputMode="decimal" value={thresholds.maxSalonRhPct}
-              onChange={(e) => updateThreshold('maxSalonRhPct', e.target.value)} />
+            <input type="text" inputMode="decimal" value={draft.maxSalonRhPct}
+              onChange={(e) => setDraft({ ...draft, maxSalonRhPct: e.target.value })} />
           </label>
-          <label>Avertissement air entrant saturé dès (% HR){' '}
-            <input type="number" inputMode="decimal" value={thresholds.maxIncomingRhPct}
-              onChange={(e) => updateThreshold('maxIncomingRhPct', e.target.value)} />
+          <label>Avertissement air entrant P1 saturé dès (% HR){' '}
+            <input type="text" inputMode="decimal" value={draft.maxIncomingRhPct}
+              onChange={(e) => setDraft({ ...draft, maxIncomingRhPct: e.target.value })} />
           </label>
-          <label>Mode 3 si ΔHA au-delà de (g/m³){' '}
-            <input type="number" inputMode="decimal" value={thresholds.mode3DeltaHa}
-              onChange={(e) => updateThreshold('mode3DeltaHa', e.target.value)} />
+          <label>Mode 3 (observé en mai à 200 m³, bénéfice actuel non validé) si ΔHA au-delà de (g/m³){' '}
+            <input type="text" inputMode="decimal" value={draft.mode3DeltaHa}
+              onChange={(e) => setDraft({ ...draft, mode3DeltaHa: e.target.value })} />
           </label>
         </div>
+        <div className="actions">
+          <button type="button" className="primary" onClick={applyDraft}>
+            Appliquer les seuils
+          </button>
+          <button type="button" onClick={() => applyThresholds({ ...DEFAULT_THRESHOLDS })}>
+            Retour à la base gelée
+          </button>
+        </div>
+        {thresholdMessage && <p aria-live="polite">{thresholdMessage}</p>}
         <p className="muted small">
-          Règle mode 2 en langage simple : mode 1 par défaut. Entrée
-          seulement si salon assez chaud (démarrage à seuil + 0,5 °C,
-          soit 19,5 °C par défaut), assez humide (50 % HR ou plus),
-          air entrant plus sec en absolu (écart au moins
-          max(1,0 ; 0,09 × écart de température) g/m³), extérieur
-          à 6 °C ou plus. La nuit ne bloque qu’en hiver (Saison 1)
-          ou si l’extérieur est trop froid ; en été et intersaison
+          Règle mode 2 en langage simple, avec les seuils en vigueur :
+          mode 1 par défaut. Entrée seulement si salon assez chaud
+          (démarrage à {fmt(thresholds.minSalonTempC + 0.5, 1)} °C),
+          assez humide (50 % HR ou plus), air entrant plus sec en
+          absolu (écart au moins max(1,0 ; 0,09 × écart de
+          température) g/m³), air entrant P1 mesuré ou extérieur
+          prévu à {fmt(thresholds.minOutdoorTempC + 1, 1)} °C ou plus.
+          La nuit ne bloque qu’en hiver (Saison 1), saison inconnue,
+          ou si l’air entrant est trop froid ; en été et intersaison
           douce, une fenêtre nocturne bornée est possible sous les
-          mêmes garde-fous (non validée sur tes données).
-          Sortie si l’humidité redescend à 45 %, salon sous 19 °C,
-          extérieur sous 5 °C, nuit d’hiver, écart retombé sous
-          max(0,5 ; 0,045 × écart de température) après 1 h, ou
-          fenêtre de 4 h écoulée ; pause de 1 h ensuite, puis
-          nouvelle vérification sur mesures fraîches. Air entrant
-          saturé et HR salon au-dessus de 65 % : avertissement et
-          alerte affichés, pas de blocage silencieux. Ton réglage
-          stocké n’est jamais écrasé par un nouveau défaut.
+          mêmes garde-fous (non validée sur tes données). Sortie si
+          l’humidité redescend à 45 %, salon sous
+          {' '}{fmt(thresholds.minSalonTempC, 1)} °C, air entrant sous
+          {' '}{fmt(thresholds.minOutdoorTempC, 1)} °C, nuit bloquante,
+          écart retombé sous max(0,5 ; 0,045 × écart de température)
+          après 1 h, ou fenêtre de 4 h écoulée ; pause de 1 h ensuite,
+          puis nouvelle vérification sur mesures fraîches. Air entrant
+          saturé dès {fmt(thresholds.maxIncomingRhPct, 0)} % et HR salon
+          au-dessus de {fmt(thresholds.maxSalonRhPct, 0)} % :
+          avertissement et alerte affichés, pas de blocage silencieux.
         </p>
       </details>
 
@@ -292,7 +359,8 @@ export function RegulationSection({
         )}
       </details>
 
-      <h3>3. Comparaison par saison, puis par mode</h3>
+      <details className="fold">
+        <summary><strong>3. Comparaison par saison, puis par mode</strong> — descriptif, non comparable ({recentRows.length} relevé(s), tout l’historique après plancher)</summary>
       <p className="muted small">
         La VMI fournit le code Saison dans chaque relevé : comparer les
         modes sans la saison reviendrait à comparer octobre à décembre.
@@ -340,6 +408,50 @@ export function RegulationSection({
           </p>
         </div>
       ))}
+          </details>
     </>
+  );
+}
+
+export function AnalysisFloorSection({
+  analysisFloor, floorExcluded, onAnalysisFloorChange,
+}: {
+  analysisFloor: AnalysisFloor;
+  floorExcluded: number;
+  onAnalysisFloorChange: (floor: AnalysisFloor) => void;
+}): React.JSX.Element {
+  return (
+    <details className="fold">
+      <summary>Plancher d’analyse — relevés mal datés exclus</summary>
+      
+      <div className="actions">
+        <label>
+          <input type="checkbox" checked={analysisFloor.enabled}
+            onChange={(e) => onAnalysisFloorChange(
+              { ...analysisFloor, enabled: e.target.checked })} />{' '}
+          Ne pas analyser avant le
+        </label>
+        <input type="date" value={analysisFloor.date} aria-label="Date plancher d’analyse"
+          onChange={(e) => {
+            if (e.target.value) {
+              onAnalysisFloorChange({ ...analysisFloor, date: e.target.value });
+            }
+          }} />
+      </div>
+      <p className="muted small">
+        {analysisFloor.enabled
+          ? `${floorExcluded} relevé(s) antérieur(s) au ${new Date(`${analysisFloor.date}T00:00:00`).toLocaleDateString('fr-FR')} exclu(s) des analyses : journées mal datées par l’horloge de l’époque. Données conservées en local et dans les archives, jamais détruites ; décoche pour tout réinclure.`
+          : 'Exclusion désactivée : tous les relevés, y compris mal datés, entrent dans les analyses.'}
+      </p>
+      <p className="muted small">
+        Saison 0 (été documenté) n’est jamais exclue : chez toi, le bloc
+        observé est un épisode chaud réel de mi-octobre (air entrant
+        jusqu’à 28,4 °C, entre deux blocs Saison 2), pas des essais
+        d’usine — l’ancienne étiquette venait de la date brute fausse
+        (2018). Le plancher de date ci-dessus reste le seul filtre des
+        journées mal datées, et le vrai été ne sera pas écarté.
+      </p>
+
+    </details>
   );
 }

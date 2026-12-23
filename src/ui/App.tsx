@@ -17,12 +17,16 @@ import { latestConditions } from '../domain/conditions';
 import { latestSettings } from '../domain/settings';
 import { IMPORT_LIMITS, importFile, sha256Hex, type ImportReport } from '../domain/import';
 import {
-  bufferToBase64, listArchives, loadImportedRecords, saveArchive,
-  saveImportedRecords, type SourceArchive,
+  base64ToBuffer, bufferToBase64, getArchive, listArchives, loadClockJournal,
+  loadImportedRecords, loadLastBackupExportAt, saveArchiveChecked,
+  saveImportedRecords, saveLastBackupExportAt, type SourceArchive,
 } from '../domain/storage';
-import { parseBackup } from '../domain/reports';
+import {
+  BACKUP_MAX_FILE_BYTES, BACKUP_MAX_JSON_BYTES, makeBackup, parseBackup,
+} from '../domain/reports';
+import { DataOperationLock, type DataOperation } from '../domain/data-operation';
 import { dedupeRecords } from '../domain/records';
-import type { PeriodId } from './common';
+import { exportFile, type ExportAction, type PeriodId } from './common';
 import {
   periodLabel, presetPeriod, recordsTimeRange, selectPeriodRecords,
   type PeriodSelection,
@@ -30,8 +34,9 @@ import {
 import { buildAssistantSummary } from '../domain/assistant';
 import { codeAlerts, motorTrend } from '../domain/surveillance';
 import {
-  applyAnalysisFloor, fetchForecast, loadAnalysisFloor, regulationSummary,
-  saveAnalysisFloor, type AnalysisFloor, type Forecast,
+  applyAnalysisFloor, fetchForecast, loadAnalysisFloor, loadThresholds,
+  regulationSummary, saveAnalysisFloor, saveThresholds,
+  type AnalysisFloor, type Forecast,
 } from '../domain/regulation';
 import { buildDataOverview } from '../domain/overview';
 import { AccueilTab } from './tabs/AccueilTab';
@@ -76,16 +81,40 @@ export function App(): React.JSX.Element {
   const [importReport, setImportReport] = useState<ImportReport | null>(null);
   const [dataMessage, setDataMessage] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
-  const [importing, setImporting] = useState(false);
+  const [dataOperation, setDataOperation] = useState<DataOperation | null>(null);
+  const dataOperationLock = useRef(new DataOperationLock());
+  const [lastBackupExportAt, setLastBackupExportAt] =
+    useState<number | null>(() => loadLastBackupExportAt());
   const [analysisFloor, setAnalysisFloor] = useState<AnalysisFloor>(() => loadAnalysisFloor());
   const [forecast, setForecast] = useState<Forecast | null>(null);
   const [forecastTried, setForecastTried] = useState(false);
   const [dataLoaded, setDataLoaded] = useState(false);
+  const [importedLoadOk, setImportedLoadOk] = useState(true);
   const [appInfo, setAppInfo] = useState<{ versionCode: number; versionName: string } | null>(null);
   const [update, setUpdate] = useState<UpdateCheckResult | null>(null);
   const [updateBusy, setUpdateBusy] = useState<string | null>(null);
+  const [updateInstalling, setUpdateInstalling] = useState(false);
+  const updateCheckInProgress = useRef(false);
+  const updateInstallInProgress = useRef(false);
   const fileRef = useRef<HTMLInputElement>(null);
   const backupRef = useRef<HTMLInputElement>(null);
+  const tabRefs = useRef(new Map<TabId, HTMLButtonElement>());
+  useEffect(() => {
+    tabRefs.current.get(tab)?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  }, [tab]);
+  const onTabKeyDown = (event: React.KeyboardEvent<HTMLButtonElement>): void => {
+    const index = TABS.findIndex((t) => t.id === tab);
+    let next: number | null = null;
+    if (event.key === 'ArrowRight') next = (index + 1) % TABS.length;
+    else if (event.key === 'ArrowLeft') next = (index - 1 + TABS.length) % TABS.length;
+    else if (event.key === 'Home') next = 0;
+    else if (event.key === 'End') next = TABS.length - 1;
+    if (next === null) return;
+    event.preventDefault();
+    const id = TABS[next]!.id;
+    setTab(id);
+    tabRefs.current.get(id)?.focus();
+  };
 
   useEffect(() => session.subscribe(setSnap), [session]);
   // Météo Open-Meteo à l'ouverture (Saint-Saud-Lacoussière) : seules les
@@ -95,12 +124,22 @@ export function App(): React.JSX.Element {
     void fetchForecast().then((result) => { setForecast(result); setForecastTried(true); });
   }, []);
   useEffect(() => {
-    void loadImportedRecords().then((records) => { setImported(records); setDataLoaded(true); });
+    void loadImportedRecords().then((loaded) => {
+      setImported(loaded.records); setImportedLoadOk(loaded.ok); setDataLoaded(true);
+      if (!loaded.ok) {
+        setDataMessage('Lecture des relevés importés impossible ou entrées invalides : '
+          + 'import et restauration bloqués pour ne pas écraser les données existantes. '
+          + 'Redémarre l’application ; si le message persiste, exporte une sauvegarde avant tout effacement.');
+      }
+    });
     void listArchives().then(setArchives);
   }, []);
 
   const lastUpdateCheckAtRef = useRef(0);
   const runUpdateCheck = useCallback(async (): Promise<void> => {
+    if (updateCheckInProgress.current) return;
+    updateCheckInProgress.current = true;
+    try {
     lastUpdateCheckAtRef.current = Date.now();
     const info = appInfo ?? await nativeAppInfo();
     if (!info) {
@@ -115,6 +154,9 @@ export function App(): React.JSX.Element {
     }
     setAppInfo(info);
     setUpdate(await checkForUpdate(info.versionCode));
+    } finally {
+      updateCheckInProgress.current = false;
+    }
   }, [appInfo]);
 
   // Vérification au démarrage puis à chaque retour au premier plan
@@ -151,16 +193,50 @@ export function App(): React.JSX.Element {
   // historique est manuel, dans Historique et Données, car son flood
   // résiduel occupe le canal commande et met les mesures en pause.
 
+  const runDataOperation = useCallback(async (
+    label: string, operation: () => Promise<void>,
+  ): Promise<void> => {
+    if (!dataLoaded) {
+      setDataMessage(`${label} bloqué : chargement initial des données locales non terminé.`);
+      return;
+    }
+    if (!importedLoadOk) {
+      setDataMessage(`${label} bloqué : la lecture initiale des relevés importés a échoué, `
+        + 'continuer risquerait d’écraser les données existantes.');
+      return;
+    }
+    if (snap.history.status === 'downloading') {
+      setDataMessage(`${label} bloqué pendant le transfert d’historique.`);
+      return;
+    }
+    const acquired = dataOperationLock.current.tryAcquire(label);
+    if (!acquired) {
+      setDataMessage(`${label} bloqué : ${dataOperationLock.current.active?.label ?? 'une opération'} `
+        + 'est déjà en cours.');
+      return;
+    }
+    setDataOperation(acquired);
+    try { await operation(); } finally {
+      dataOperationLock.current.release(acquired);
+      setDataOperation(null);
+    }
+  }, [dataLoaded, importedLoadOk, snap.history.status]);
+
   const installUpdate = useCallback(async (): Promise<void> => {
-    if (update?.status !== 'available') return;
+    if (update?.status !== 'available' || updateInstallInProgress.current) return;
+    updateInstallInProgress.current = true;
+    setUpdateInstalling(true);
     setUpdateBusy('Téléchargement de la mise à jour… 0 %');
     try {
-      await nativeDownloadAndInstall(update.latest.downloadUrl, (percent) => {
+      await nativeDownloadAndInstall(update.latest.downloadUrl, update.latest.versionCode, (percent) => {
         setUpdateBusy(`Téléchargement de la mise à jour… ${percent} %`);
       });
       setUpdateBusy('Installeur Android ouvert : confirme l’installation, tes données sont conservées.');
     } catch (error) {
       setUpdateBusy(error instanceof Error ? error.message : String(error));
+    } finally {
+      updateInstallInProgress.current = false;
+      setUpdateInstalling(false);
     }
   }, [update]);
 
@@ -168,9 +244,24 @@ export function App(): React.JSX.Element {
   const busy = BUSY[snap.status];
   const history = snap.history;
   const storedRows = history.store.rows;
+  // Isolation transfert/analyses (audit Claude 17/12) : le snapshot BLE
+  // copie les lignes à chaque émission. Sans stabilisation, React
+  // recalculait toute la chaîne d'analyse pendant le flood. On garde
+  // donc la dernière référence utile hors transfert, et on ne la
+  // remplace que si le contenu change réellement.
+  const analysisRowsRef = useRef(storedRows);
+  const analysisSignatureRef = useRef('');
+  const signature = `${storedRows.length}|${storedRows[0]?.key ?? ''}|`
+    + `${storedRows.at(-1)?.key ?? ''}|${storedRows.filter((r) => r.partial).length}|`
+    + `${storedRows.filter((r) => r.abandoned).length}`;
+  if (history.status !== 'downloading' && signature !== analysisSignatureRef.current) {
+    analysisRowsRef.current = storedRows;
+    analysisSignatureRef.current = signature;
+  }
+  const analysisRows = analysisRowsRef.current;
 
   const allRecords = useMemo(() => {
-    const ble = storedRows
+    const ble = analysisRows
       .map((row) => recordFromLine(row.line, 'ble'))
       .filter((r): r is VmiRecord => r !== null);
     const merged = mergeRecords(reconstructClock([...ble, ...imported]));
@@ -179,7 +270,7 @@ export function App(): React.JSX.Element {
       eligible: merged.records.filter((r) => isEligible(r)),
       falseClock: falseClockExcluded(merged.records),
     };
-  }, [storedRows, imported]);
+  }, [analysisRows, imported]);
 
   // Plancher d'analyse réversible : relevés mal datés avant la date
   // choisie exclus des analyses (jamais du stockage ni des archives).
@@ -220,67 +311,251 @@ export function App(): React.JSX.Element {
   }) : undefined), [allRecords, archives, tab]);
 
   const onImport = useCallback(async (file: File): Promise<void> => {
-    setImporting(true);
-    setDataMessage(null);
-    try {
-      // Valider avant archivage : ne pas charger/archiver un fichier refusé.
-      const isCsv = /\.csv$/i.test(file.name);
-      const isXlsx = /\.xlsx$/i.test(file.name);
-      if (!isCsv && !isXlsx) throw new Error('Format non pris en charge : CSV ou XLSX VMI+ uniquement.');
-      if (isCsv && file.size > IMPORT_LIMITS.csvBytes) throw new Error('CSV refusé : plus de 5 Mio.');
-      if (isXlsx && file.size > IMPORT_LIMITS.xlsxBytes) throw new Error('XLSX refusé : plus de 10 Mio.');
-      const buffer = await file.arrayBuffer();
-      const sha = await sha256Hex(buffer);
-      const archived = await saveArchive({
-        sha256: sha, fileName: file.name, importedAt: Date.now(),
-        size: file.size, base64: bufferToBase64(buffer),
-      });
-      if (!archived) throw new Error('Archive source non enregistrée (stockage local indisponible ou plein) : import interrompu pour ne pas perdre l’original.');
-      const report = await importFile(file);
-      const next = dedupeRecords([...imported, ...report.records]).records;
-      setImported(next);
-      if (!await saveImportedRecords(next)) {
-        setDataMessage('Attention : relevés importés affichés mais NON enregistrés localement (stockage indisponible ou plein) — ils disparaîtront au redémarrage.');
-      }
-      setArchives(await listArchives());
-      setImportReport(report);
-    } catch (error) {
-      setDataMessage(error instanceof Error ? error.message : String(error));
-    } finally {
-      setImporting(false);
-    }
-  }, [imported]);
-
-  const onRestore = useCallback(async (file: File): Promise<void> => {
-    try {
-      const restored = parseBackup(await file.text());
-      let archivesRestored = 0;
-      for (const archive of restored.sourceArchives) {
-        if (await saveArchive(archive)) archivesRestored++;
-      }
-      if (archivesRestored > 0) setArchives(await listArchives());
-      if (restored.importedRecords.length > 0) {
-        const next = dedupeRecords(
-          [...imported, ...restored.importedRecords]).records;
+    await runDataOperation('Import', async () => {
+      setDataMessage(null);
+      try {
+        const isCsv = /\.csv$/i.test(file.name);
+        const isXlsx = /\.xlsx$/i.test(file.name);
+        if (!isCsv && !isXlsx) throw new Error('Format non pris en charge : CSV ou XLSX VMI+ uniquement.');
+        if (isCsv && file.size > IMPORT_LIMITS.csvBytes) throw new Error('CSV refusé : plus de 5 Mio.');
+        if (isXlsx && file.size > IMPORT_LIMITS.xlsxBytes) throw new Error('XLSX refusé : plus de 10 Mio.');
+        const buffer = await file.arrayBuffer();
+        const sha = await sha256Hex(buffer);
+        const archived = await saveArchiveChecked({
+          sha256: sha, fileName: file.name, importedAt: Date.now(),
+          size: file.size, base64: bufferToBase64(buffer),
+        });
+        if (archived === 'conflict') {
+          throw new Error('Archive source en conflit : un contenu différent existe déjà '
+            + 'sous la même empreinte SHA-256 ; import interrompu, archive locale conservée.');
+        }
+        if (archived === 'failed') {
+          throw new Error('Archive source non enregistrée (stockage local indisponible ou plein) : '
+            + 'import interrompu pour ne pas perdre l’original.');
+        }
+        const report = await importFile(file);
+        const next = dedupeRecords([...imported, ...report.records]).records;
         setImported(next);
         if (!await saveImportedRecords(next)) {
-          setDataMessage('Attention : relevés restaurés affichés mais NON enregistrés localement (stockage indisponible ou plein).');
+          setDataMessage('Attention : relevés importés affichés mais NON enregistrés localement '
+            + '(stockage indisponible ou plein) — ils disparaîtront au redémarrage.');
+        }
+        setArchives(await listArchives());
+        setImportReport(report);
+      } catch (error) {
+        setDataMessage(error instanceof Error ? error.message : String(error));
+      }
+    });
+  }, [imported, runDataOperation]);
+
+  const onRestore = useCallback(async (file: File): Promise<void> => {
+    await runDataOperation('Restauration', async () => {
+      try {
+        if (file.size > BACKUP_MAX_FILE_BYTES) {
+          throw new Error(`Sauvegarde refusée avant lecture : ${file.size} octets, `
+            + `au-delà de la limite de ${BACKUP_MAX_FILE_BYTES / (1024 * 1024)} Mio.`);
+        }
+        const restored = parseBackup(await file.text());
+
+        // Vérification complète des archives avant toute écriture :
+        // base64 déjà validé par parseBackup, taille décodée et SHA-256
+        // recalculés ici, conflit avec l'existant détecté sans écraser.
+        const verifiedArchives: SourceArchive[] = [];
+        let archiveVerificationRejected = 0;
+        let archiveConflicts = 0;
+        let archivesAlreadyPresent = 0;
+        for (const archive of restored.sourceArchives) {
+          let buffer: ArrayBuffer;
+          try { buffer = base64ToBuffer(archive.base64); } catch {
+            archiveVerificationRejected++;
+            continue;
+          }
+          const actualSha = await sha256Hex(buffer);
+          if (!/^[0-9a-f]{64}$/i.test(archive.sha256)
+            || actualSha.toLowerCase() !== archive.sha256.toLowerCase()
+            || buffer.byteLength !== archive.size) {
+            archiveVerificationRejected++;
+            continue;
+          }
+          const existing = await getArchive(archive.sha256);
+          if (existing && (existing.base64 !== archive.base64
+            || existing.size !== archive.size)) {
+            archiveConflicts++;
+            continue;
+          }
+          if (existing) archivesAlreadyPresent++;
+          else verifiedArchives.push(archive);
+        }
+
+        const restoreSettings = restored.settings !== null && window.confirm(
+          'Cette sauvegarde contient des réglages : seuils, plancher d’analyse '
+          + 'et journal de décalage d’horloge.\n\n'
+          + 'Restaurer aussi ces réglages et remplacer les réglages actuels ?\n\n'
+          + 'Annuler restaure les données mais conserve les réglages actuels.');
+
+        let archivesRestored = 0;
+        let archiveSaveFailures = 0;
+        for (const archive of verifiedArchives) {
+          const result = await saveArchiveChecked(archive);
+          if (result === 'saved') archivesRestored++;
+          else if (result === 'already-present') archivesAlreadyPresent++;
+          else if (result === 'conflict') archiveConflicts++;
+          else archiveSaveFailures++;
+        }
+        if (archivesRestored > 0) setArchives(await listArchives());
+
+        let importedSaved = true;
+        if (restored.importedRecords.length > 0) {
+          const next = dedupeRecords(
+            [...imported, ...restored.importedRecords]).records;
+          setImported(next);
+          importedSaved = await saveImportedRecords(next);
+        }
+
+        const historyRestore = restored.historyRows.length
+          ? await session.restoreHistoryLines(restored.historyRows, restored.historyHeader)
+          : { added: 0, saved: true, rejected: 0 };
+
+        let settingsMessage = restored.settings === null
+          ? ' Réglages non restaurés : absents ou invalides dans cette sauvegarde, réglages actuels conservés.'
+          : ' Réglages non restaurés : confirmation refusée, réglages actuels conservés.';
+        if (restored.settings !== null && restoreSettings) {
+          saveThresholds(restored.settings.thresholds);
+          saveAnalysisFloor(restored.settings.analysisFloor);
+          setAnalysisFloor(restored.settings.analysisFloor);
+          const clockSaved = await session.mergeRestoredClockJournal(
+            restored.settings.clockJournal);
+          settingsMessage = ' Réglages restaurés après confirmation : seuils et plancher '
+            + `d’analyse remplacés, journal d’horloge fusionné${clockSaved ? '' : ' mais NON enregistré durablement'}.`;
+        }
+
+        const rejected = restored.report.rejected;
+        const rejectedTotal = rejected.importedRecords + rejected.historyRows
+          + rejected.sourceArchives + rejected.settings
+          + archiveVerificationRejected + historyRestore.rejected;
+        const sections = [...restored.report.sectionsNotRestored];
+        if (historyRestore.refused) sections.push('historique BLE');
+        if (!importedSaved) sections.push('enregistrement durable des relevés importés');
+        if (!historyRestore.saved && !historyRestore.refused) {
+          sections.push('enregistrement durable de l’historique BLE');
+        }
+        setDataMessage(`Restauration ${restored.origin} : `
+          + `${restored.importedRecords.length} relevé(s) importé(s) retenu(s), `
+          + `${historyRestore.added} ligne(s) d’historique ajoutée(s), `
+          + `${archivesRestored} archive(s) source restaurée(s), `
+          + `${archivesAlreadyPresent} déjà présente(s). `
+          + `Écartés : ${rejectedTotal} entrée(s) au total `
+          + `(relevés ${rejected.importedRecords}, historique `
+          + `${rejected.historyRows + historyRestore.rejected}, archives `
+          + `${rejected.sourceArchives + archiveVerificationRejected}, réglages ${rejected.settings}) ; `
+          + `conflits d’archive refusés ${archiveConflicts}, échecs d’écriture archive ${archiveSaveFailures}. `
+          + `Doublons exacts écartés : relevés ${restored.report.duplicates.importedRecords}, `
+          + `historique ${restored.report.duplicates.historyRows}.`
+          + (restored.report.manifestDiscrepancies.length
+            ? ` Écarts au manifeste : ${restored.report.manifestDiscrepancies.join(' ; ')}.`
+            : ' Manifeste concordant pour les compteurs déclarés.')
+          + (sections.length
+            ? ` Sections non restaurées ou non enregistrées durablement : ${[...new Set(sections)].join(', ')}.`
+            : '')
+          + settingsMessage
+          + (restored.excluded.length
+            ? ` Non inclus dans cette sauvegarde : ${restored.excluded.join(' ')}` : ''));
+      } catch (error) {
+        setDataMessage(error instanceof Error ? error.message : String(error));
+      }
+    });
+  }, [imported, runDataOperation, session]);
+
+  const onBackupExport = useCallback(async (action: ExportAction): Promise<void> => {
+    await runDataOperation('Export de sauvegarde', async () => {
+      try {
+        const fullArchives: SourceArchive[] = [];
+        const missing: string[] = [];
+        for (const archive of archives) {
+          const full = await getArchive(archive.sha256);
+          if (full) fullArchives.push(full);
+          else missing.push(archive.fileName);
+        }
+        if (missing.length > 0) {
+          throw new Error(`Export de sauvegarde interrompu : ${missing.length} archive(s) `
+            + `attendue(s) illisible(s) ou introuvable(s) (${missing.join(', ')}). `
+            + 'Aucune sauvegarde incomplète n’a été produite.');
+        }
+        const backup = makeBackup(
+          imported, storedRows, history.store.header, fullArchives, {
+            thresholds: loadThresholds(),
+            analysisFloor,
+            clockJournal: await loadClockJournal(),
+          });
+        const json = JSON.stringify(backup, null, 2);
+        const bytes = new TextEncoder().encode(json).length;
+        const mib = (bytes / (1024 * 1024)).toFixed(1).replace('.', ',');
+        if (isNative() && bytes > BACKUP_MAX_JSON_BYTES) {
+          throw new Error(`Export de sauvegarde interrompu : JSON de ${mib} Mio, `
+            + 'au-delà du budget partageable de 30 Mio malgré l’exclusion des archives. '
+            + 'Exporte aussi le CSV brut et réduis l’historique local avant de réessayer.');
+        }
+        const summary = `Sauvegarde v6 prête : ${mib} Mio, `
+          + `${backup.contents.importedRecords} relevé(s) importé(s), `
+          + `${backup.contents.historyLines} ligne(s) d’historique, `
+          + `${backup.contents.sourceArchives} archive(s) incluse(s), `
+          + `${backup.contents.sourceArchivesExcluded} archive(s) exclue(s) `
+          + `(${(backup.contents.sourceArchivesExcludedBytes / (1024 * 1024)).toFixed(1).replace('.', ',')} Mio d’originaux), `
+          + 'réglages inclus.'
+          + (backup.contents.excluded.length
+            ? `\n\nExclusions : ${backup.contents.excluded.join(' ')}` : '')
+          + '\n\n' + (action === 'save' && isNative() ? 'Choisir où enregistrer ?' : action === 'share' && isNative() ? 'Ouvrir le partage ?' : 'Télécharger ?');
+        if (!window.confirm(summary)) {
+          setDataMessage(`Export de sauvegarde annulé avant lancement : taille préparée ${mib} Mio.`);
           return;
         }
+        const result = await exportFile(
+          `vmi3-sauvegarde-${new Date().toISOString().slice(0, 10)}.json`,
+          json, 'application/json;charset=utf-8', action);
+        if (result === false || result === 'cancelled') {
+          setDataMessage(result === 'cancelled'
+            ? `Enregistrement de la sauvegarde annulé : taille préparée ${mib} Mio, rien n’a été enregistré.`
+            : `Export de sauvegarde non lancé : taille préparée ${mib} Mio.`);
+          return;
+        }
+        const at = Date.now();
+        saveLastBackupExportAt(at);
+        setLastBackupExportAt(at);
+        setDataMessage(`${result === 'saved' ? 'Sauvegarde enregistrée' : result === 'shared' ? 'Partage de la sauvegarde lancé' : 'Sauvegarde téléchargée'} : ${mib} Mio, `
+          + `${backup.contents.importedRecords} relevé(s) importé(s), `
+          + `${backup.contents.historyLines} ligne(s) d’historique, `
+          + `${backup.contents.sourceArchives} archive(s) incluse(s), `
+          + `${backup.contents.sourceArchivesExcluded} archive(s) exclue(s) `
+          + `(${(backup.contents.sourceArchivesExcludedBytes / (1024 * 1024)).toFixed(1).replace('.', ',')} Mio d’originaux), `
+          + 'réglages inclus. Vérifie que le fichier est bien conservé hors du téléphone.');
+      } catch (error) {
+        setDataMessage(error instanceof Error ? error.message : String(error));
       }
-      const historyRestore = restored.historyLines.length
-        ? await session.restoreHistoryLines(restored.historyLines, restored.historyHeader)
-        : { added: 0, saved: true };
-      setDataMessage(`Restauration ${restored.origin} : `
-        + `${restored.importedRecords.length} relevé(s) importé(s), ${historyRestore.added} ligne(s) d’historique ajoutée(s), ${archivesRestored} archive(s) source restaurée(s).`
-        + (restored.excluded.length
-          ? ` Non inclus dans cette sauvegarde : ${restored.excluded.join(' ')}` : '')
-        + (historyRestore.saved ? ''
-          : ' ATTENTION : historique restauré affiché mais NON enregistré durablement (voir message de stockage) — exporte une sauvegarde.'));
-    } catch (error) {
-      setDataMessage(error instanceof Error ? error.message : String(error));
-    }
-  }, [imported, session]);
+    });
+  }, [analysisFloor, archives, history.store.header, imported, runDataOperation, storedRows]);
+
+  const onEraseHistory = useCallback(async (): Promise<void> => {
+    await runDataOperation('Effacement de l’historique BLE', async () => {
+      const ok = await session.clearHistory();
+      setDataMessage(ok
+        ? 'Historique BLE local effacé.'
+        : 'Effacement refusé ou incomplet : voir le message de stockage, les lignes sont conservées.');
+    });
+  }, [runDataOperation, session]);
+
+  const onEraseImports = useCallback(async (): Promise<void> => {
+    await runDataOperation('Effacement des imports', async () => {
+      const previous = imported;
+      setImported([]);
+      if (!await saveImportedRecords([])) {
+        setImported(previous);
+        setDataMessage('Effacement non enregistré localement : imports restaurés à l’écran '
+          + 'pour ne pas afficher un effacement fantôme.');
+      } else {
+        setDataMessage('Relevés importés effacés ; archives sources conservées.');
+      }
+    });
+  }, [imported, runDataOperation]);
 
   const copyDiagnostic = async (): Promise<void> => {
     try {
@@ -296,15 +571,17 @@ export function App(): React.JSX.Element {
   const { room, probes } = snap.data;
   // Conditions/réglages partagés Accueil + Direct déconnecté : live si
   // connecté, sinon plus récent entre dernière session et historique.
-  const conditions = latestConditions(prepareRows(allRecords.eligible).rows, {
+  const preparedEligible = useMemo(
+    () => prepareRows(allRecords.eligible).rows, [allRecords]);
+  const conditions = useMemo(() => latestConditions(preparedEligible, {
     connected, at: snap.data.updatedAt,
     roomTemp: room?.temperature ?? null, roomRh: room?.humidity ?? null,
     incomingTemp: probes?.second.reading?.temperature ?? null,
     incomingRh: probes?.second.reading?.humidity ?? null,
-  });
-  const settings = latestSettings(allRecords.eligible, {
+  }), [preparedEligible, connected, snap.data.updatedAt, room, probes]);
+  const settings = useMemo(() => latestSettings(allRecords.eligible, {
     connected, at: snap.data.stateAt, state: snap.data.state,
-  });
+  }), [allRecords, connected, snap.data.stateAt, snap.data.state]);
   const livePsychro = psychroPair(
     room?.temperature ?? null, room?.humidity ?? null,
     probes?.second.reading?.temperature ?? null, probes?.second.reading?.humidity ?? null);
@@ -361,8 +638,8 @@ export function App(): React.JSX.Element {
             </div>
             {updateBusy && <div className="muted">{updateBusy}</div>}
             <div className="actions">
-              <button type="button" className="primary" onClick={() => void installUpdate()}>
-                Télécharger et installer
+              <button type="button" className="primary" disabled={updateInstalling} onClick={() => void installUpdate()}>
+                {updateInstalling ? 'Téléchargement en cours…' : 'Télécharger et installer'}
               </button>
             </div>
           </div>
@@ -371,25 +648,35 @@ export function App(): React.JSX.Element {
 
       <div className="tabs" role="tablist" aria-label="Sections">
         {TABS.map((t) => (
-          <button key={t.id} type="button" role="tab" aria-selected={tab === t.id}
-            className={tab === t.id ? 'tab active' : 'tab'} onClick={() => setTab(t.id)}>
+          <button key={t.id} type="button" role="tab" id={`tab-${t.id}`}
+            aria-selected={tab === t.id} aria-controls={`panel-${t.id}`}
+            tabIndex={tab === t.id ? 0 : -1}
+            ref={(node) => {
+              if (node) tabRefs.current.set(t.id, node);
+              else tabRefs.current.delete(t.id);
+            }}
+            className={tab === t.id ? 'tab active' : 'tab'}
+            onClick={() => setTab(t.id)} onKeyDown={onTabKeyDown}>
             {t.label}
           </button>
         ))}
       </div>
 
       {history.status === 'downloading' && (
-        <section className="status" aria-live="polite">
+        <section className="status">
           <div>
             <strong>Téléchargement de l’historique en cours</strong>
             <div className="muted">
-              {history.receivedRows}
-              {history.announced !== null ? `/${history.announced}` : ''} lignes reçues
+              {history.receivedRows} lignes reçues
+              {history.announced !== null
+                ? ` (tampon VMI annoncé : ${history.announced} emplacements maximum, pas forcément occupés)` : ''}
               {history.gaps > 0 ? ` · ${history.gaps} incident(s) de réception` : ''}
               {' '}· mesures directes en pause pendant le transfert et le flood résiduel ; garde l’application au premier plan, écran allumé.
             </div>
             {history.announced !== null && history.announced > 0 && (
-              <progress value={history.receivedRows} max={history.announced} style={{ width: '100%' }} />
+              <progress aria-label="Progression du téléchargement de l’historique"
+                value={Math.min(history.receivedRows, history.announced)}
+                max={history.announced} style={{ width: '100%' }} />
             )}
           </div>
         </section>
@@ -412,11 +699,12 @@ export function App(): React.JSX.Element {
       {(!dataLoaded || history.storageState === 'loading') && (
         <p className="muted" aria-live="polite">Chargement des données locales…</p>
       )}
+      <div role="tabpanel" id={`panel-${tab}`} aria-labelledby={`tab-${tab}`}>
       {tab === 'accueil' && (
         <>
           <AccueilTab summary={assistant} hourly={hourly} daily={daily} alerts={alerts}
             conditions={conditions} settings={settings}
-            periodText={`${periodLabel(selection)} · ${allRecords.eligible.length} relevé(s) exploitable(s)`}
+            periodText={`${periodLabel(selection)} · ${periodRows.rows.length} relevé(s) dans la période · ${allRecords.eligible.length} relevé(s) exploitable(s) au total`}
             hasData={allRecords.eligible.length > 0}
             onOpenAnalyses={() => setTab('analyses')}
             onGoHistorique={() => setTab('historique')}
@@ -425,7 +713,7 @@ export function App(): React.JSX.Element {
           <details className="fold">
             <summary>Diagnostic, journal et mises à jour</summary>
             <DiagnosticTab snap={snap} copied={copied} copyDiagnostic={copyDiagnostic}
-              runUpdateCheck={runUpdateCheck} update={update} updateBusy={updateBusy}
+              runUpdateCheck={runUpdateCheck} update={update} updateBusy={updateBusy} updateInstalling={updateInstalling}
               installUpdate={installUpdate} appInfo={appInfo}
               eligibleCount={allRecords.eligible.length} alerts={alerts} />
           </details>
@@ -434,7 +722,8 @@ export function App(): React.JSX.Element {
       {tab === 'graphiques' && (
         <GraphiquesTab period={period} setPeriod={setPeriod}
           selection={selection} onSelectionChange={setSelection}
-          availableRange={availableRange} periodRows={periodRows} />
+          availableRange={availableRange} periodRows={periodRows}
+          analysisFloor={analysisFloor} floorExcluded={floored.excludedCount} />
       )}
       {tab === 'analyses' && (
         <AnalysesTab period={period} setPeriod={setPeriod}
@@ -447,9 +736,9 @@ export function App(): React.JSX.Element {
           onAnalysisFloorChange={(floor) => { setAnalysisFloor(floor); saveAnalysisFloor(floor); }}
           forecast={forecast} forecastTried={forecastTried} conditions={conditions}
           connected={connected}
-          liveConditionsAt={snap.data.roomAt !== undefined
-            && snap.data.probesAt !== undefined
-            ? Math.min(snap.data.roomAt, snap.data.probesAt)
+          liveConditionsAt={snap.data.roomAcceptedAt !== undefined
+            && snap.data.incomingAcceptedAt !== undefined
+            ? Math.min(snap.data.roomAcceptedAt, snap.data.incomingAcceptedAt)
             : undefined} />
       )}
       {tab === 'historique' && (
@@ -457,16 +746,24 @@ export function App(): React.JSX.Element {
           <HistoriqueTab session={session} history={history} connected={connected}
             storedRows={storedRows} eligibleCount={allRecords.eligible.length}
             conflicts={allRecords.conflicts} duplicates={allRecords.duplicates}
-            falseClock={allRecords.falseClock} />
-          <DonneesTab session={session} history={history} storedRows={storedRows}
-            imported={imported} setImported={setImported} archives={archives}
+            falseClock={allRecords.falseClock}
+            dataOperationLabel={dataOperation?.label ?? null} />
+          <DonneesTab history={history} storedRows={storedRows}
+            imported={imported} archives={archives}
             importReport={importReport} dataMessage={dataMessage}
             setDataMessage={setDataMessage} period={period} periodRows={periodRows}
             periodAnalysis={periodAnalysis} weekly={weekly} fileRef={fileRef}
             backupRef={backupRef} onImport={onImport} onRestore={onRestore}
-            importing={importing} overview={overview} periodSelection={selection} />
+            onBackupExport={onBackupExport} onEraseHistory={onEraseHistory}
+            onEraseImports={onEraseImports}
+            dataOperationLabel={dataOperation?.label ?? null}
+            dataReady={dataLoaded && importedLoadOk
+              && history.status !== 'downloading'}
+            lastBackupExportAt={lastBackupExportAt}
+            overview={overview} periodSelection={selection} />
         </>
       )}
+      </div>
     </main>
   );
 }

@@ -295,3 +295,155 @@ export function TimeChart({ title, unit, series, yMin, yMax, note }: Props): Rea
     </figure>
   );
 }
+
+export interface ScatterPoint {
+  x: number; y: number; label?: string; highlight?: boolean;
+  /** Détail lisible du relevé, affiché quand le point est touché. */
+  detail?: string;
+}
+
+export const SCATTER_MAX_SHOWN = 1500;
+/** Rayon, en unités SVG, dans lequel des points affichés sont dits superposés. */
+export const SCATTER_NEARBY_RADIUS = 8;
+
+export interface ShownScatterPoint { point: ScatterPoint; index: number; step: number }
+
+/**
+ * Sous-échantillonnage déterministe : un point sur k, toujours les
+ * mêmes indices. Jamais aléatoire, le nuage ne change pas à chaque
+ * ouverture. Les compteurs métier restent calculés par l'appelant
+ * sur l'ensemble complet.
+ */
+export function deterministicShownScatterPoints(
+  points: readonly ScatterPoint[], maxShown = SCATTER_MAX_SHOWN,
+): ShownScatterPoint[] {
+  const step = Math.max(1, Math.ceil(points.length / maxShown));
+  return points.flatMap((point, index) => index % step === 0
+    ? [{ point, index, step }] : []);
+}
+
+export interface ScatterSelection {
+  shown: ShownScatterPoint;
+  /** Autres points affichés dans le rayon de superposition. */
+  nearbyCount: number;
+}
+
+/** Point affiché le plus proche du toucher, et superposition locale. */
+export function selectScatterPoint(
+  shown: readonly ShownScatterPoint[], px: number, py: number,
+  project: (point: ScatterPoint) => { cx: number; cy: number },
+  nearbyRadius = SCATTER_NEARBY_RADIUS,
+): ScatterSelection | null {
+  if (shown.length === 0) return null;
+  let best = shown[0]!;
+  let bestDistance = Infinity;
+  for (const candidate of shown) {
+    const { cx, cy } = project(candidate.point);
+    const distance = Math.hypot(cx - px, cy - py);
+    if (distance < bestDistance) { best = candidate; bestDistance = distance; }
+  }
+  const center = project(best.point);
+  const nearbyCount = shown.filter((candidate) => {
+    if (candidate.index === best.index) return false;
+    const { cx, cy } = project(candidate.point);
+    return Math.hypot(cx - center.cx, cy - center.cy) <= nearbyRadius;
+  }).length;
+  return { shown: best, nearbyCount };
+}
+
+export function ScatterChart({ title, xLabel, yLabel, points, note, diagonal, vLine, vLines, hLine }: {
+  title: string; xLabel: string; yLabel: string;
+  points: ScatterPoint[]; note?: string; diagonal?: boolean;
+  vLine?: number;
+  vLines?: { value: number; secondary?: boolean }[];
+  hLine?: number;
+}): React.JSX.Element {
+  const [selectedIndex, setSelectedIndex] = useState<number | null>(null);
+  const svgRef = useRef<SVGSVGElement | null>(null);
+  const model = useMemo(() => {
+    if (points.length === 0) return null;
+    let xMin = Infinity; let xMax = -Infinity; let yMin = Infinity; let yMax = -Infinity;
+    for (const p of points) {
+      xMin = Math.min(xMin, p.x); xMax = Math.max(xMax, p.x);
+      yMin = Math.min(yMin, p.y); yMax = Math.max(yMax, p.y);
+    }
+    if (diagonal) {
+      const lo = Math.min(xMin, yMin); const hi = Math.max(xMax, yMax);
+      xMin = lo; yMin = lo; xMax = hi; yMax = hi;
+    }
+    const xPad = (xMax - xMin || 1) * 0.08; const yPad = (yMax - yMin || 1) * 0.08;
+    xMin -= xPad; xMax += xPad; yMin -= yPad; yMax += yPad;
+    const x = (v: number): number => PAD.left + ((v - xMin) / (xMax - xMin)) * (W - PAD.left - PAD.right);
+    const y = (v: number): number => PAD.top + (1 - (v - yMin) / (yMax - yMin)) * (H - PAD.top - PAD.bottom);
+    const shown = deterministicShownScatterPoints(points);
+    return { xMin, xMax, yMin, yMax, x, y, shown, step: shown[0]?.step ?? 1 };
+  }, [points, diagonal]);
+  const fmtAxis = (v: number): string => v.toFixed(Math.abs(v) < 10 ? 1 : 0).replace('.', ',');
+  const selection = model !== null && selectedIndex !== null
+    ? selectScatterPoint(model.shown,
+      model.x(points[selectedIndex]?.x ?? model.xMin),
+      model.y(points[selectedIndex]?.y ?? model.yMin),
+      (point) => ({ cx: model.x(point.x), cy: model.y(point.y) }))
+    : null;
+  const onPointer = (e: React.PointerEvent<SVGSVGElement>): void => {
+    if (model === null || !svgRef.current) return;
+    const rect = svgRef.current.getBoundingClientRect();
+    const px = ((e.clientX - rect.left) / rect.width) * W;
+    const py = ((e.clientY - rect.top) / rect.height) * H;
+    const picked = selectScatterPoint(model.shown, px, py,
+      (point) => ({ cx: model.x(point.x), cy: model.y(point.y) }));
+    setSelectedIndex(picked?.shown.index ?? null);
+  };
+  return (
+    <figure className="chart">
+      <figcaption>{title}</figcaption>
+      {model === null ? <p className="muted small">Pas de données sur la période.</p> : (
+        <svg ref={svgRef} viewBox={`0 0 ${W} ${H}`} role="img" aria-label={title} className="chart-svg chart-touch" onPointerDown={onPointer}>
+          {[0, 0.5, 1].map((f) => {
+            const yy = PAD.top + (1 - f) * (H - PAD.top - PAD.bottom);
+            const xx = PAD.left + f * (W - PAD.left - PAD.right);
+            return (
+              <g key={f}>
+                <line x1={PAD.left} x2={W - PAD.right} y1={yy} y2={yy} className="grid-line" />
+                <text x={PAD.left - 4} y={yy + 4} textAnchor="end" className="axis-label">{fmtAxis(model.yMin + f * (model.yMax - model.yMin))}</text>
+                <text x={xx} y={H - 6} textAnchor="middle" className="axis-label">{fmtAxis(model.xMin + f * (model.xMax - model.xMin))}</text>
+              </g>
+            );
+          })}
+          {vLine !== undefined && <line x1={model.x(vLine)} y1={PAD.top} x2={model.x(vLine)} y2={H - PAD.bottom} stroke="var(--warn)" strokeDasharray="4 4" />}
+          {vLines?.map((line) => (
+            <line key={line.value} x1={model.x(line.value)} y1={PAD.top} x2={model.x(line.value)} y2={H - PAD.bottom} stroke="var(--warn)" strokeDasharray={line.secondary ? '2 5' : '4 4'} opacity={line.secondary ? 0.65 : 1} />
+          ))}
+          {hLine !== undefined && <line x1={PAD.left} y1={model.y(hLine)} x2={W - PAD.right} y2={model.y(hLine)} stroke="var(--warn)" strokeDasharray="4 4" />}
+          {diagonal && <>
+            <line x1={model.x(model.xMin)} y1={model.y(model.yMin)} x2={model.x(model.xMax)} y2={model.y(model.yMax)} className="grid-line" strokeDasharray="4 4" />
+            <line x1={model.x(model.xMin)} y1={model.y(model.yMin + 1)} x2={model.x(model.xMax - 1)} y2={model.y(model.yMax)} stroke="var(--warn)" strokeDasharray="2 4" opacity="0.7" />
+            <line x1={model.x(model.xMin + 1)} y1={model.y(model.yMin)} x2={model.x(model.xMax)} y2={model.y(model.yMax - 1)} stroke="var(--warn)" strokeDasharray="2 4" opacity="0.7" />
+          </>}
+          {model.shown.map(({ point: p, index }) => (
+            <circle key={index} cx={model.x(p.x)} cy={model.y(p.y)}
+              r={index === selectedIndex ? 4 : 2}
+              fill={p.highlight ? "var(--series-3)" : "var(--series-1)"}
+              opacity={p.highlight ? 0.85 : 0.45}
+              stroke={index === selectedIndex ? 'var(--text)' : 'none'}
+              strokeWidth={index === selectedIndex ? 1.5 : 0} />
+          ))}
+        </svg>
+      )}
+      {model !== null && (
+        <p className="chart-readout" aria-live="polite">
+          {selection === null
+            ? 'Touche un point pour identifier le relevé.'
+            : <><strong>Point touché :</strong>{' '}
+              {selection.shown.point.detail
+                ?? `${xLabel} ${fmtAxis(selection.shown.point.x)} · ${yLabel} ${fmtAxis(selection.shown.point.y)}`}
+              {selection.nearbyCount > 0
+                ? ` Plus ${selection.nearbyCount} autre(s) presque au même endroit.`
+                : ''}</>}
+        </p>
+      )}
+      <p className="muted small">Horizontal : {xLabel} · Vertical : {yLabel} · {model?.shown.length ?? 0} points affichés sur {points.length} relevé(s), valeurs suspectes exclues.{model !== null && model.step > 1 ? ` Sous-échantillonnage déterministe : un point sur ${model.step}, toujours les mêmes.` : ''} Corrélation descriptive, pas une cause.</p>
+      {note && <p className="muted small">{note}</p>}
+    </figure>
+  );
+}

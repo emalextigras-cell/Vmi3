@@ -1,7 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import { prepareRows, usableValue } from '../domain/quality';
 import type { VmiRecord } from '../domain/records';
-import { breakThresholdMs, buildSegments, type ChartPoint } from './Charts';
+import {
+  breakThresholdMs, buildSegments, deterministicShownScatterPoints,
+  selectScatterPoint, type ChartPoint, type ScatterPoint,
+} from './Charts';
+import { historicalPointReason } from './tabs/GraphiquesTab';
+import { mode2Config, DEFAULT_THRESHOLDS } from '../domain/regulation';
 
 const H = 3_600_000;
 const pt = (h: number, v: number | null, excluded = false): ChartPoint =>
@@ -104,5 +109,52 @@ describe('lecture précise des graphiques', () => {
     const ticks = xTicks(0, 30 * 24 * H);
     expect(ticks).toHaveLength(3);
     expect(ticks[0]!.label).not.toContain(' h');
+  });
+});
+
+
+describe('points de corrélation identifiables', () => {
+  it('sous-échantillonnage déterministe un sur k, mêmes indices', () => {
+    const points: ScatterPoint[] = Array.from({ length: 4501 }, (_, i) => ({ x: i, y: i }));
+    const first = deterministicShownScatterPoints(points);
+    const second = deterministicShownScatterPoints(points);
+    expect(first.map((p) => p.index)).toEqual(second.map((p) => p.index));
+    expect(first[0]?.step).toBe(4);
+    expect(first.length).toBeLessThanOrEqual(1500);
+    expect(first.slice(0, 4).map((p) => p.index)).toEqual([0, 4, 8, 12]);
+  });
+
+  it('toucher : point le plus proche et superposition comptée', () => {
+    const points: ScatterPoint[] = [
+      { x: 0, y: 0, detail: 'a' }, { x: 1, y: 1, detail: 'b' },
+      { x: 2, y: 0, detail: 'c' }, { x: 50, y: 50, detail: 'loin' },
+    ];
+    const shown = deterministicShownScatterPoints(points);
+    const picked = selectScatterPoint(shown, 0.4, 0.2,
+      (point) => ({ cx: point.x, cy: point.y }));
+    expect(picked?.shown.point.detail).toBe('a');
+    expect(picked?.nearbyCount).toBe(2);
+  });
+
+  it('nuit sans saison : non évaluable, jamais bloquée par la nuit', () => {
+    const night = new Date(2026, 11, 20, 23, 0).getTime();
+    const { rows } = prepareRows([record(night, {
+      seasonCode: null, salonTemp: 22, salonHumidity: 55,
+      incomingTemp: 8, incomingHumidity: 80,
+    })]);
+    const result = historicalPointReason(rows[0]!, mode2Config(DEFAULT_THRESHOLDS));
+    expect(result.reason).toContain('nuit non évaluable (saison inconnue)');
+    expect(result.reason).not.toContain('bloqué');
+    expect(result.reason).not.toContain('pas de montée');
+  });
+
+  it('nuit saison hiver connue : raison réelle conservée', () => {
+    const night = new Date(2026, 11, 20, 23, 0).getTime();
+    const { rows } = prepareRows([record(night, {
+      seasonCode: 1, salonTemp: 22, salonHumidity: 55,
+      incomingTemp: 8, incomingHumidity: 80,
+    })]);
+    const result = historicalPointReason(rows[0]!, mode2Config(DEFAULT_THRESHOLDS));
+    expect(result.reason).toContain('nuit d’hiver');
   });
 });

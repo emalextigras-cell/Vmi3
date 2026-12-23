@@ -9,12 +9,14 @@ import { download } from '../common';
 
 export function HistoriqueTab({
   session, history, connected, storedRows, eligibleCount, conflicts, duplicates,
-  falseClock,
+  falseClock, dataOperationLabel,
 }: {
   session: VmiBleSession; history: HistorySnapshot; connected: boolean;
   storedRows: HistorySnapshot['store']['rows']; eligibleCount: number;
   conflicts: number; duplicates: number; falseClock: FalseClockExcluded;
+  dataOperationLabel: string | null;
 }): React.JSX.Element {
+  const dataBusy = dataOperationLabel !== null;
   return (
     <section aria-label="Historique">
       <p className="muted small">
@@ -30,16 +32,16 @@ export function HistoriqueTab({
       </p>
       <div className="actions">
         <button type="button" className="primary"
-          disabled={!connected || history.status === 'downloading'}
+          disabled={!connected || history.status === 'downloading' || dataBusy}
           onClick={() => void session.downloadHistory()}>
-          {history.status === 'downloading' ? 'Téléchargement en cours…' : 'Télécharger l’historique'}
+          {history.status === 'downloading' ? 'Téléchargement en cours…' : dataBusy ? `${dataOperationLabel} en cours…` : 'Télécharger l’historique'}
         </button>
         {history.status === 'downloading' && (
           <button type="button" onClick={() => session.cancelHistory()}>Terminer et conserver les lignes reçues</button>
         )}
         <button type="button" className="secondary"
-          disabled={!connected || history.status === 'downloading'}
-          onClick={() => void session.downloadHistory(true)}>
+          disabled={!connected || history.status === 'downloading' || dataBusy}
+          onClick={() => { if (window.confirm('Tout retélécharger relit tout le tampon VMI, prend plusieurs minutes et met les mesures directes en pause pendant le transfert et le flood résiduel. Continuer ?')) void session.downloadHistory(true); }}>
           Tout retélécharger (plusieurs minutes)
         </button>
         <button type="button" disabled={storedRows.length === 0}
@@ -50,12 +52,15 @@ export function HistoriqueTab({
         </button>
       </div>
       {history.status === 'downloading' && history.announced !== null && history.announced > 0 && (
-        <progress value={history.receivedRows} max={history.announced} style={{ width: '100%' }} />
+        <progress aria-label="Progression du téléchargement de l’historique"
+          value={Math.min(history.receivedRows, history.announced)}
+          max={history.announced} style={{ width: '100%' }} />
       )}
-      <p className="muted" aria-live="polite">
+      <p className="muted" aria-live={history.status === 'downloading' ? 'off' : 'polite'}>
         {history.status === 'downloading'
-          ? `${history.receivedRows}${history.announced !== null ? `/${history.announced}` : ''} lignes reçues`
-            + (history.announced ? ` (${Math.min(100, Math.round(history.receivedRows / history.announced * 100))} %)` : '')
+          ? `${history.receivedRows} lignes reçues`
+            + (history.announced !== null
+              ? ` (tampon annoncé : ${history.announced} emplacements maximum, pas un pourcentage de lignes occupées)` : '')
             + ` · ${history.fragments} fragments`
             + (history.gaps > 0 ? ` · ${history.gaps} incident(s) de réception` : '')
             + ' · garde l’application au premier plan'

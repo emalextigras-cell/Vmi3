@@ -1,5 +1,7 @@
 /** Éléments UI partagés entre onglets (audit 13/12/2026 : découpage App). */
-import { isNative, nativeShareFile, shareErrorMessage } from './native-services';
+import {
+  isNative, nativeSaveFile, nativeShareFile, saveErrorMessage, shareErrorMessage,
+} from './native-services';
 
 // Période : définie dans le domaine pur (src/domain/period.ts),
 // réexportée ici pour ne pas casser les imports existants
@@ -8,24 +10,36 @@ export {
   PERIOD_IDS, PERIOD_MS, type PeriodId, type PeriodSelection,
 } from '../domain/period';
 
+export type ExportAction = 'save' | 'share';
+export type ExportResult = 'saved' | 'shared' | 'downloaded' | 'cancelled' | false;
+
 /**
- * Export d'un fichier. Retourne true si le partage/téléchargement a été
- * lancé. Tout échec est montré à l'utilisateur (alert, cohérent avec les
- * confirm d'effacement) : avant l'audit, un échec du partage Android
- * retombait silencieusement sur le blob + <a download>, inopérant dans
- * la WebView — l'utilisateur ne voyait rien et croyait l'export fait.
+ * Export d'un fichier avec geste explicite. En natif, Enregistrer ouvre le
+ * sélecteur de fichiers Android et ne réussit qu'après écriture ; Partager
+ * ouvre le sélecteur de partage et réussit dès son lancement. En web, les
+ * deux retombent honnêtement sur le téléchargement du navigateur.
+ * L'annulation du sélecteur Android retourne 'cancelled', sans alerte.
+ * Tout échec est montré à l'utilisateur.
  */
-export async function download(
-  name: string, content: string | ArrayBuffer, type = 'text/plain;charset=utf-8',
-): Promise<boolean> {
-  // En natif, le blob + <a download> ne fait rien dans la WebView :
-  // passer par le sélecteur de partage Android, sans repli muet.
+export async function exportFile(
+  name: string,
+  content: string | ArrayBuffer,
+  type = 'text/plain;charset=utf-8',
+  action: ExportAction = 'share',
+): Promise<ExportResult> {
   if (isNative()) {
     try {
-      await nativeShareFile(name, content, type.split(';')[0] ?? 'text/plain');
-      return true;
+      const mimeType = type.split(';')[0] ?? 'text/plain';
+      if (action === 'save') {
+        const result = await nativeSaveFile(name, content, mimeType);
+        return result === false ? false : result;
+      }
+      await nativeShareFile(name, content, mimeType);
+      return 'shared';
     } catch (error) {
-      window.alert(shareErrorMessage(name, error));
+      window.alert(action === 'save'
+        ? saveErrorMessage(name, error)
+        : shareErrorMessage(name, error));
       return false;
     }
   }
@@ -37,11 +51,19 @@ export async function download(
     a.download = name;
     a.click();
     URL.revokeObjectURL(url);
-    return true;
+    return 'downloaded';
   } catch (error) {
     window.alert(shareErrorMessage(name, error));
     return false;
   }
+}
+
+/** Compatibilité des anciens exports : partage natif ou téléchargement web. */
+export async function download(
+  name: string, content: string | ArrayBuffer, type = 'text/plain;charset=utf-8',
+): Promise<boolean> {
+  const result = await exportFile(name, content, type, 'share');
+  return result !== false && result !== 'cancelled';
 }
 
 export const fmt = (value: number | null, digits = 1): string =>

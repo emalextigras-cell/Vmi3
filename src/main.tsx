@@ -14,9 +14,11 @@ class ErrorBoundary extends Component<{ children: ReactNode }, { error: Error | 
       <main className="app">
         <h1>VMI3</h1>
         <p className="error">Erreur inattendue : {this.state.error.message}</p>
-        <p>Si elle revient à chaque ouverture, les données locales sont
-          peut-être corrompues. Effacer les données du site/de l'application
-          repartira proprement (historique à retélécharger).</p>
+        <p>Ne pas effacer les données tout de suite : l’historique local
+          peut être la seule copie complète. Recharge d’abord. Si elle
+          revient à chaque ouverture, garde l’application telle quelle et
+          signale le message exact avant toute suppression, pour vérifier
+          qu’une sauvegarde hors téléphone existe.</p>
         <button type="button" onClick={() => window.location.reload()}>Recharger</button>
       </main>
     );

@@ -94,7 +94,14 @@ export function DirectTab({
           ))}
         </div>
       )}
+      {connected && probes && (
+        <div className="grid">
+          <Card label="Sonde 1 (localisation 0, sortie résistances P0 documentée)" value={probeValue(probes.first)} />
+        </div>
+      )}
       {connected && (
+      <details className="fold">
+        <summary>Détail complet direct et état VMI (doublons de l’Accueil repliés)</summary>
       <div className="grid">
         {room && <>
           <Card label="Salon (télécommande, résolution Bluetooth 1 °C)" value={`${room.temperature} °C · ${room.humidity} %`} />
@@ -102,7 +109,6 @@ export function DirectTab({
           <Card label="Point de rosée salon" value={`${fmt(livePsychro.dewIn)} °C`} />
         </>}
         {probes && <>
-          <Card label="Sonde 1 (localisation 0, sortie résistances P0 documentée)" value={probeValue(probes.first)} />
           <Card label="Sonde 2 (localisation 1, entrée d’air P1 documentée)"
             value={probeValue(probes.second)} />
           <Card label="ΔHA salon − entrant" value={`${fmt(livePsychro.deltaHa, 2)} g/m³`} />
@@ -116,13 +122,14 @@ export function DirectTab({
           <Card label="Jours de fonctionnement" value={`${state.days} j`} />
           <Card label="Boost" value={state.boost ? 'Oui' : 'Non'} />
           <Card label="Surventilation" value={state.surventilation ? 'Active' : 'Inactive'} />
-          <Card label="Vacances" value={state.holiday ? `${state.vacationDays} j restants` : 'Non'} />
+          <Card label="Vacances" value={state.holiday ? 'Oui' : 'Non'} />
           <Card label="Débit fixe" value={state.fixedAirflow ? 'Oui' : 'Non'} />
           <Card label="Limite été" value={`${state.summerLimit} °C`} />
           <Card label="Préchauffage"
             value={state.preheatOn ? `Oui (consigne ${state.preheatSetpoint} °C)` : 'Non'} />
         </>}
       </div>
+      </details>
       )}
       <p className="muted small">
         Méthode : humidité absolue et rosée calculées (Magnus) depuis des

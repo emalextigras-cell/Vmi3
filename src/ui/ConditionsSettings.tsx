@@ -112,7 +112,7 @@ export function SettingsSection({ settings }: {
   if (settings.holiday !== null) {
     cards.push({
       label: 'Vacances',
-      value: settings.holiday ? `${settings.vacationDays ?? '—'} j restants` : 'Non',
+      value: settings.holiday ? 'Oui' : 'Non',
     });
   }
   bool('Débit fixe', settings.fixedAirflow, 'Oui', 'Non');
