@@ -358,12 +358,12 @@ describe('relevés importés (IndexedDB simulé)', () => {
 describe('archives sources (IndexedDB simulé)', () => {
   it('save/list/get : métadonnées sans base64, triées récentes d’abord', async () => {
     installFakeIndexedDb();
-    expect(await listArchives()).toEqual([]);
+    expect(await listArchives()).toEqual({ ok: true, archives: [] });
     expect(await saveArchive(archive('aaa', 1_000))).toBe(true);
     expect(await saveArchive(archive('bbb', 3_000))).toBe(true);
     expect(await saveArchive(archive('ccc', 2_000))).toBe(true);
 
-    const metas = await listArchives();
+    const metas = (await listArchives()).archives;
     expect(metas.map((m) => m.sha256)).toEqual(['bbb', 'ccc', 'aaa']);
     for (const meta of metas) {
       expect(meta).not.toHaveProperty('base64');
@@ -380,7 +380,7 @@ describe('archives sources (IndexedDB simulé)', () => {
     installFakeIndexedDb();
     await saveArchive(archive('aaa', 1_000));
     await saveArchive({ ...archive('aaa', 5_000), fileName: 'nouveau.csv' });
-    const metas = await listArchives();
+    const metas = (await listArchives()).archives;
     expect(metas).toHaveLength(1);
     expect(metas[0]?.fileName).toBe('nouveau.csv');
     expect(metas[0]?.importedAt).toBe(5_000);
@@ -393,7 +393,7 @@ describe('replis en cas d’échec IndexedDB', () => {
     expect(await loadImportedRecords()).toMatchObject({ records: [], ok: false });
     expect(await saveImportedRecords([record(1_000)])).toBe(false);
     expect(await saveArchive(archive('aaa', 1_000))).toBe(false);
-    expect(await listArchives()).toEqual([]);
+    expect(await listArchives()).toEqual({ ok: false, archives: [] });
     expect(await getArchive('aaa')).toBeNull();
   });
 
@@ -402,7 +402,7 @@ describe('replis en cas d’échec IndexedDB', () => {
     expect(await loadImportedRecords()).toMatchObject({ records: [], ok: false });
     expect(await saveImportedRecords([record(1_000)])).toBe(false);
     expect(await saveArchive(archive('aaa', 1_000))).toBe(false);
-    expect(await listArchives()).toEqual([]);
+    expect(await listArchives()).toEqual({ ok: false, archives: [] });
     expect(await getArchive('aaa')).toBeNull();
   });
 
@@ -411,7 +411,7 @@ describe('replis en cas d’échec IndexedDB', () => {
     expect(await loadImportedRecords()).toMatchObject({ records: [], ok: false });
     expect(await saveImportedRecords([record(1_000)])).toBe(false);
     expect(await saveArchive(archive('aaa', 1_000))).toBe(false);
-    expect(await listArchives()).toEqual([]);
+    expect(await listArchives()).toEqual({ ok: false, archives: [] });
     expect(await getArchive('aaa')).toBeNull();
   });
 });
@@ -621,7 +621,7 @@ describe('migration historique localStorage → IndexedDB', () => {
     expect(result.storageError).toBeNull();
     expect(result.store.rows).toHaveLength(1);
     expect(await loadImportedRecords()).toMatchObject({ records: [record(1_000)], ok: true });
-    expect((await listArchives()).map((a) => a.sha256)).toEqual(['aaa']);
+    expect((await listArchives()).archives.map((a) => a.sha256)).toEqual(['aaa']);
   });
 });
 

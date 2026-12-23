@@ -78,6 +78,7 @@ export function App(): React.JSX.Element {
   const [selection, setSelection] = useState<PeriodSelection>(() => presetPeriod('30j'));
   const [imported, setImported] = useState<VmiRecord[]>([]);
   const [archives, setArchives] = useState<Omit<SourceArchive, 'base64'>[]>([]);
+  const [archivesOk, setArchivesOk] = useState(true);
   const [importReport, setImportReport] = useState<ImportReport | null>(null);
   const [dataMessage, setDataMessage] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
@@ -132,7 +133,7 @@ export function App(): React.JSX.Element {
           + 'Redémarre l’application ; si le message persiste, exporte une sauvegarde avant tout effacement.');
       }
     });
-    void listArchives().then(setArchives);
+    void listArchives().then((inv) => { setArchives(inv.archives); setArchivesOk(inv.ok); if (!inv.ok) setDataMessage('Lecture de l’inventaire des archives impossible : sauvegarde complète bloquée pour ne pas omettre les fichiers sources. Redémarre l’application.'); });
   }, []);
 
   const lastUpdateCheckAtRef = useRef(0);
@@ -340,7 +341,7 @@ export function App(): React.JSX.Element {
           setDataMessage('Attention : relevés importés affichés mais NON enregistrés localement '
             + '(stockage indisponible ou plein) — ils disparaîtront au redémarrage.');
         }
-        setArchives(await listArchives());
+        { const inv = await listArchives(); setArchives(inv.archives); setArchivesOk(inv.ok); }
         setImportReport(report);
       } catch (error) {
         setDataMessage(error instanceof Error ? error.message : String(error));
@@ -402,7 +403,7 @@ export function App(): React.JSX.Element {
           else if (result === 'conflict') archiveConflicts++;
           else archiveSaveFailures++;
         }
-        if (archivesRestored > 0) setArchives(await listArchives());
+        if (archivesRestored > 0) { const inv = await listArchives(); setArchives(inv.archives); setArchivesOk(inv.ok); }
 
         let importedSaved = true;
         if (restored.importedRecords.length > 0) {
@@ -469,6 +470,7 @@ export function App(): React.JSX.Element {
   const onBackupExport = useCallback(async (action: ExportAction): Promise<void> => {
     await runDataOperation('Export de sauvegarde', async () => {
       try {
+        if (!archivesOk) throw new Error('Export de sauvegarde bloqué : inventaire des archives illisible, une sauvegarde complète ne peut pas être garantie. Redémarre l’application.');
         const fullArchives: SourceArchive[] = [];
         const missing: string[] = [];
         for (const archive of archives) {
@@ -532,7 +534,7 @@ export function App(): React.JSX.Element {
         setDataMessage(error instanceof Error ? error.message : String(error));
       }
     });
-  }, [analysisFloor, archives, history.store.header, imported, runDataOperation, storedRows]);
+  }, [analysisFloor, archives, archivesOk, history.store.header, imported, runDataOperation, storedRows]);
 
   const onEraseHistory = useCallback(async (): Promise<void> => {
     await runDataOperation('Effacement de l’historique BLE', async () => {

@@ -498,11 +498,13 @@ export async function saveArchiveChecked(
   } catch { return 'failed'; }
 }
 
-export async function listArchives(): Promise<Omit<SourceArchive, 'base64'>[]> {
+export interface ArchivesInventory { ok: boolean; archives: Omit<SourceArchive, 'base64'>[] }
+
+export async function listArchives(): Promise<ArchivesInventory> {
   try {
     // Curseur plutôt que getAll : ne pas charger tous les contenus
     // base64 en mémoire pour ne garder que les métadonnées.
-    return await transact(['archives'], 'readonly', (tx) => new Promise((resolve, reject) => {
+    const archives = await transact(['archives'], 'readonly', (tx) => new Promise<Omit<SourceArchive, 'base64'>[]>((resolve, reject) => {
       const metas: Omit<SourceArchive, 'base64'>[] = [];
       const request = tx.objectStore('archives').openCursor();
       request.onsuccess = () => {
@@ -517,7 +519,8 @@ export async function listArchives(): Promise<Omit<SourceArchive, 'base64'>[]> {
       };
       request.onerror = () => reject(request.error ?? new Error('Erreur IndexedDB'));
     }));
-  } catch { return []; }
+    return { ok: true, archives };
+  } catch { return { ok: false, archives: [] }; }
 }
 
 export async function getArchive(sha256: string): Promise<SourceArchive | null> {
