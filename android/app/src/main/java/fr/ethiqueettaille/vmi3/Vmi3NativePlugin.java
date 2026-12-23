@@ -8,6 +8,8 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
+import android.content.pm.Signature;
+import android.content.pm.SigningInfo;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Handler;
@@ -22,11 +24,14 @@ import com.getcapacitor.JSObject;
 import com.getcapacitor.Plugin;
 import com.getcapacitor.PluginCall;
 import com.getcapacitor.PluginMethod;
+import androidx.activity.result.ActivityResult;
+import com.getcapacitor.annotation.ActivityCallback;
 import com.getcapacitor.annotation.CapacitorPlugin;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.URI;
 import java.net.URISyntaxException;
@@ -35,6 +40,8 @@ import java.util.Arrays;
 import java.util.HashSet;
 import java.util.Locale;
 import java.util.Set;
+import java.security.MessageDigest;
+import java.util.Comparator;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -45,13 +52,16 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * <p>API JavaScript (registerPlugin('Vmi3Native') ou Capacitor.Plugins.Vmi3Native) :</p>
  * <ul>
  *   <li>getAppInfo() -&gt; Promise&lt;{versionCode: number, versionName: string}&gt;</li>
- *   <li>downloadAndInstall({url: string}) -&gt; Promise&lt;{launched: true}&gt; ;
+ *   <li>downloadAndInstall({url: string, expectedVersionCode: number}) -&gt; Promise&lt;{launched: true}&gt; ;
  *       événements 'updateProgress' {percent: number, bytesDownloaded: number,
  *       totalBytes: number} (percent et totalBytes valent -1 si la taille est inconnue)</li>
  *   <li>startHistoryService() -&gt; Promise&lt;{running: true, notificationPermission: boolean}&gt;</li>
  *   <li>stopHistoryService() -&gt; Promise&lt;{running: false}&gt;</li>
  *   <li>shareFile({fileName: string, base64: string, mimeType: string})
  *       -&gt; Promise&lt;{shared: true, fileName: string}&gt;</li>
+ *   <li>saveFile({fileName: string, base64: string, mimeType: string})
+ *       -&gt; Promise&lt;{saved: boolean, cancelled?: boolean, fileName: string}&gt;
+ *       via le sélecteur de fichiers Android (SAF), sans permission de stockage</li>
  * </ul>
  *
  * <p>Aucune commande VMI n'est émise ici : ce plugin ne fait que de la mise à
@@ -81,6 +91,7 @@ public class Vmi3NativePlugin extends Plugin {
     private final ExecutorService downloadExecutor = Executors.newSingleThreadExecutor();
     private final ExecutorService shareExecutor = Executors.newSingleThreadExecutor();
     private final AtomicBoolean downloadInProgress = new AtomicBoolean(false);
+    private final AtomicBoolean saveInProgress = new AtomicBoolean(false);
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
 
     // ------------------------------------------------------------------ info
@@ -107,6 +118,11 @@ public class Vmi3NativePlugin extends Plugin {
     @PluginMethod
     public void downloadAndInstall(PluginCall call) {
         final String url = call.getString("url");
+        final Long expectedVersionCode = call.getLong("expectedVersionCode");
+        if (expectedVersionCode == null || expectedVersionCode <= 0) {
+            call.reject("Version attendue de la mise à jour manquante, installation annulée.", "INVALID_APK");
+            return;
+        }
         try {
             validateUpdateUrl(url);
         } catch (NativeException e) {
@@ -133,6 +149,7 @@ public class Vmi3NativePlugin extends Plugin {
         downloadExecutor.execute(() -> {
             try {
                 File apk = downloadApk(url);
+                verifyApkIdentity(apk, expectedVersionCode);
                 launchInstaller(apk);
                 JSObject result = new JSObject();
                 result.put("launched", true);
@@ -352,6 +369,98 @@ public class Vmi3NativePlugin extends Plugin {
         });
     }
 
+
+    /**
+     * Refuse avant l'installeur tout APK qui n'est pas exactement la mise
+     * à jour attendue : même paquet que l'application installée,
+     * versionCode attendu et supérieur, mêmes certificats de signature.
+     */
+    private void verifyApkIdentity(File apk, long expectedVersionCode) throws NativeException {
+        Context context = getContext();
+        PackageManager pm = context.getPackageManager();
+        int flags = Build.VERSION.SDK_INT >= Build.VERSION_CODES.P
+            ? PackageManager.GET_SIGNING_CERTIFICATES
+            : PackageManager.GET_SIGNATURES;
+        PackageInfo archive = pm.getPackageArchiveInfo(apk.getAbsolutePath(), flags);
+        if (archive == null || archive.packageName == null) {
+            throw new NativeException(
+                "Le fichier téléchargé n'est pas un APK lisible, installation annulée.",
+                "INVALID_APK"
+            );
+        }
+        if (!context.getPackageName().equals(archive.packageName)) {
+            throw new NativeException(
+                "Mise à jour refusée : le paquet téléchargé (" + archive.packageName
+                    + ") n'est pas Vmi3 (" + context.getPackageName() + ").",
+                "INVALID_APK"
+            );
+        }
+        long archiveVersion = Build.VERSION.SDK_INT >= Build.VERSION_CODES.P
+            ? archive.getLongVersionCode() : archive.versionCode;
+        if (archiveVersion != expectedVersionCode) {
+            throw new NativeException(
+                "Mise à jour refusée : version téléchargée " + archiveVersion
+                    + ", version attendue " + expectedVersionCode + ".",
+                "INVALID_APK"
+            );
+        }
+        try {
+            PackageInfo installed = pm.getPackageInfo(context.getPackageName(), flags);
+            long installedVersion = Build.VERSION.SDK_INT >= Build.VERSION_CODES.P
+                ? installed.getLongVersionCode() : installed.versionCode;
+            if (archiveVersion <= installedVersion) {
+                throw new NativeException(
+                    "Mise à jour refusée : la version téléchargée n'est pas plus récente que la version installée.",
+                    "INVALID_APK"
+                );
+            }
+            Set<String> installedSigners = signerDigests(installed);
+            Set<String> archiveSigners = signerDigests(archive);
+            if (installedSigners.isEmpty() || !installedSigners.equals(archiveSigners)) {
+                throw new NativeException(
+                    "Mise à jour refusée : la signature de l'APK ne correspond pas à l'application installée.",
+                    "INVALID_APK"
+                );
+            }
+        } catch (PackageManager.NameNotFoundException e) {
+            throw new NativeException(
+                "Impossible de vérifier l'identité de l'application installée, installation annulée.",
+                "INVALID_APK"
+            );
+        }
+    }
+
+    private Set<String> signerDigests(PackageInfo info) throws NativeException {
+        Signature[] signatures;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            SigningInfo signingInfo = info.signingInfo;
+            signatures = signingInfo == null ? null
+                : signingInfo.hasMultipleSigners()
+                    ? signingInfo.getApkContentsSigners()
+                    : signingInfo.getSigningCertificateHistory();
+        } else {
+            signatures = info.signatures;
+        }
+        Set<String> digests = new HashSet<>();
+        if (signatures == null) return digests;
+        try {
+            MessageDigest digest = MessageDigest.getInstance("SHA-256");
+            for (Signature signature : signatures) {
+                if (signature == null) continue;
+                byte[] hash = digest.digest(signature.toByteArray());
+                StringBuilder hex = new StringBuilder(hash.length * 2);
+                for (byte b : hash) hex.append(String.format(Locale.ROOT, "%02x", b));
+                digests.add(hex.toString());
+            }
+        } catch (Exception e) {
+            throw new NativeException(
+                "Impossible de vérifier la signature de la mise à jour, installation annulée.",
+                "INVALID_APK"
+            );
+        }
+        return digests;
+    }
+
     private void launchInstaller(File apk) throws NativeException {
         // Revérifier : l'autorisation a pu être retirée pendant le téléchargement.
         if (!canInstallPackages()) {
@@ -495,6 +604,7 @@ public class Vmi3NativePlugin extends Plugin {
                 if (!dir.exists() && !dir.mkdirs()) {
                     throw new IOException("Impossible de créer le dossier de cache de partage.");
                 }
+                cleanupSharedCache(dir, fileName);
                 // Le nom est sanitisé (basename sans séparateur) : aucun
                 // chemin fourni par le JS ne peut sortir de ce dossier.
                 File file = new File(dir, fileName);
@@ -506,6 +616,134 @@ public class Vmi3NativePlugin extends Plugin {
                 call.reject("Échec de la préparation du partage : " + safeMessage(e), "SHARE_FAILED", e);
             }
         });
+    }
+
+    /**
+     * Enregistrement choisi par l'utilisateur via Storage Access Framework.
+     * Aucune permission de stockage : Android donne accès uniquement au
+     * document créé dans le sélecteur. L'annulation résout saved=false.
+     */
+    @PluginMethod
+    public void saveFile(PluginCall call) {
+        final String fileName = sanitizeFileName(call.getString("fileName"));
+        final String mimeType = sanitizeMimeType(call.getString("mimeType"));
+        String base64 = call.getString("base64");
+        if (base64 == null || base64.trim().isEmpty()) {
+            call.reject("Aucune donnée à enregistrer.", "INVALID_DATA");
+            return;
+        }
+        base64 = stripDataUriPrefix(base64.trim());
+        long maxBase64Length = ((MAX_SHARE_BYTES + 2) / 3) * 4 + 4096;
+        if (base64.length() > maxBase64Length) {
+            call.reject("Fichier trop volumineux pour l'enregistrement (plus de 32 Mio).", "TOO_LARGE");
+            return;
+        }
+        if (!saveInProgress.compareAndSet(false, true)) {
+            call.reject("Un enregistrement est déjà en cours.", "ALREADY_IN_PROGRESS");
+            return;
+        }
+        Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+        intent.addCategory(Intent.CATEGORY_OPENABLE);
+        intent.setType(mimeType);
+        intent.putExtra(Intent.EXTRA_TITLE, fileName);
+        try {
+            startActivityForResult(call, intent, "saveFileResult");
+        } catch (ActivityNotFoundException e) {
+            saveInProgress.set(false);
+            call.reject("Aucun sélecteur de fichiers disponible sur cet appareil.", "NO_FILE_PICKER", e);
+        } catch (Exception e) {
+            saveInProgress.set(false);
+            call.reject("Impossible d'ouvrir le sélecteur de fichiers : " + safeMessage(e), "SAVE_FAILED", e);
+        }
+    }
+
+    @ActivityCallback
+    private void saveFileResult(PluginCall call, ActivityResult result) {
+        if (call == null) {
+            saveInProgress.set(false);
+            return;
+        }
+        final String fileName = sanitizeFileName(call.getString("fileName"));
+        try {
+            Intent data = result.getData();
+            Uri uri = data != null ? data.getData() : null;
+            if (result.getResultCode() != Activity.RESULT_OK || uri == null) {
+                JSObject cancelled = new JSObject();
+                cancelled.put("saved", false);
+                cancelled.put("cancelled", true);
+                cancelled.put("fileName", fileName);
+                saveInProgress.set(false);
+                call.resolve(cancelled);
+                return;
+            }
+            String base64 = call.getString("base64");
+            if (base64 == null || base64.trim().isEmpty()) {
+                saveInProgress.set(false);
+                call.reject("Aucune donnée à enregistrer.", "INVALID_DATA");
+                return;
+            }
+            final byte[] bytes;
+            try {
+                bytes = Base64.decode(stripDataUriPrefix(base64.trim()), Base64.DEFAULT);
+            } catch (IllegalArgumentException e) {
+                saveInProgress.set(false);
+                call.reject("Données à enregistrer illisibles (base64 invalide).", "INVALID_DATA", e);
+                return;
+            }
+            if (bytes.length == 0) {
+                saveInProgress.set(false);
+                call.reject("Aucune donnée à enregistrer.", "INVALID_DATA");
+                return;
+            }
+            if (bytes.length > MAX_SHARE_BYTES) {
+                saveInProgress.set(false);
+                call.reject("Fichier trop volumineux pour l'enregistrement (plus de 32 Mio).", "TOO_LARGE");
+                return;
+            }
+            // Écriture hors thread principal : un dossier lent ne doit pas
+            // figer l'interface. "wt" tronque un document existant choisi.
+            shareExecutor.execute(() -> {
+                try (OutputStream output = getContext().getContentResolver().openOutputStream(uri, "wt")) {
+                    if (output == null) {
+                        throw new IOException("Android n'a pas ouvert le fichier choisi en écriture.");
+                    }
+                    output.write(bytes);
+                    output.flush();
+                    JSObject saved = new JSObject();
+                    saved.put("saved", true);
+                    saved.put("fileName", fileName);
+                    call.resolve(saved);
+                } catch (IOException | SecurityException e) {
+                    call.reject("Échec de l'écriture du fichier choisi : " + safeMessage(e), "SAVE_FAILED", e);
+                } finally {
+                    saveInProgress.set(false);
+                }
+            });
+        } catch (Exception e) {
+            saveInProgress.set(false);
+            call.reject("Échec de l'enregistrement : " + safeMessage(e), "SAVE_FAILED", e);
+        }
+    }
+
+
+    /**
+     * Nettoyage borné du cache de partage : exports de plus de 7 jours
+     * supprimés, au plus 20 fichiers conservés. Le fichier en cours de
+     * préparation n'est jamais supprimé ici.
+     */
+    private void cleanupSharedCache(File dir, String currentFileName) {
+        File[] files = dir.listFiles();
+        if (files == null) return;
+        long cutoff = System.currentTimeMillis() - 7L * 24L * 60L * 60L * 1000L;
+        Arrays.sort(files, Comparator.comparingLong(File::lastModified).reversed());
+        int kept = 0;
+        for (File file : files) {
+            if (!file.isFile() || file.getName().equals(currentFileName)) continue;
+            kept++;
+            if ((file.lastModified() < cutoff || kept > 20) && !file.delete()) {
+                Log.w("Vmi3Native", "Ancien export partagé non nettoyé : " + file.getName());
+            }
+        }
     }
 
     private void openShareSheet(File file, String fileName, String mimeType, PluginCall call) {
