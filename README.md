@@ -8,6 +8,19 @@ Vmi3 décode le protocole Bluetooth, conserve l'historique complet,
 affiche températures et humidités dedans/dehors, et conseille les
 heures où le mode 2 assèche vraiment, avec les raisons. Aucune
 commande de réglage, aucun contournement de l'accès professionnel.
+Matériel observé : Purevent firmware 6.4.2 ; un autre modèle ou
+firmware peut différer, les écarts rapportés aident le projet.
+
+## Installation
+
+- Android : APK signé dans les releases GitHub, mise à jour par-dessus
+  sans perte de données. Ne jamais désinstaller sans sauvegarde
+  exportée hors du téléphone.
+- Web : version PWA sur GitHub Pages, navigateur compatible Web
+  Bluetooth ; sur certains téléphones la reconnexion web coince,
+  l'APK natif contourne.
+- Documentation : protocole et niveaux de preuve dans
+  `docs/protocole-public.md`, index interne dans `docs/index.md`.
 
 - Android natif (APK signé dans les releases) et version web.
 - Plus de 450 tests, dont des rejeux sur diagnostics réels,
