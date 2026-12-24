@@ -10,8 +10,8 @@ heures où le mode 2 assèche vraiment, avec les raisons. Aucune
 commande de réglage, aucun contournement de l'accès professionnel.
 
 - Android natif (APK signé dans les releases) et version web.
-- 454 tests, rejeux sur diagnostics réels, critères de décision
-  écrits d'avance.
+- Plus de 450 tests, dont des rejeux sur diagnostics réels,
+  critères de décision écrits d'avance.
 - Protocole documenté avec niveaux de preuve : certain, probable,
   inconnu. Une étiquette se gagne par l'observation.
 - Licence MIT. Contributions bienvenues, voir CONTRIBUTING.md.
@@ -34,8 +34,8 @@ fraîcheur par flux Bluetooth et filtre anti-saut signalé.
 - `src/ble/` — noyau BLE sans React : machine à états explicite
   (`session.ts`, orchestration), transfert d'historique
   (`history-transfer.ts`), canal de commande sérialisé
-  (`command-channel.ts` : toutes les écritures GATT une à la fois,
-  prêt pour une future commande manuelle), adaptateur natif Capacitor
+  (`command-channel.ts` : toutes les écritures GATT une à la fois),
+  adaptateur natif Capacitor
   (`native.ts`), wake lock, timeouts par étape, aucune reconnexion auto.
 - `src/domain/` — relevés, psychrométrie, qualité, analyses, import
   (CSV quoté compris), rapports/sauvegardes, stockage IndexedDB.
@@ -43,8 +43,10 @@ fraîcheur par flux Bluetooth et filtre anti-saut signalé.
   (`ui/tabs/` : Accueil, Direct, Historique, Analyses, Données, Diagnostic),
   éléments partagés (`ui/common.tsx`), graphiques SVG sans dépendance.
 
-Stockage : historique BLE en localStorage, imports et archives sources
-originales (SHA-256) en IndexedDB. Sauvegarde v6 vérifiée, restauration Vmi2 v1-v3.
+Stockage : historique BLE, imports et archives sources originales
+(SHA-256) en IndexedDB ; l'ancienne clé localStorage n'est lue que
+pour migration sans perte. Sauvegarde au format v6, restauration
+des sauvegardes Vmi2 v1-v3.
 
 ## Développement
 
