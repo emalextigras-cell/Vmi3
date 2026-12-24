@@ -17,7 +17,7 @@ import { latestConditions } from '../domain/conditions';
 import { latestSettings } from '../domain/settings';
 import { IMPORT_LIMITS, importFile, sha256Hex, type ImportReport } from '../domain/import';
 import {
-  base64ToBuffer, bufferToBase64, getArchive, listArchives, loadClockJournal,
+  backupExportGate, base64ToBuffer, bufferToBase64, getArchive, listArchives, loadClockJournal,
   loadImportedRecords, loadLastBackupExportAt, saveArchiveChecked,
   saveImportedRecords, saveLastBackupExportAt, type SourceArchive,
 } from '../domain/storage';
@@ -471,8 +471,9 @@ export function App(): React.JSX.Element {
   const onBackupExport = useCallback(async (action: ExportAction): Promise<void> => {
     await runDataOperation('Export de sauvegarde', async () => {
       try {
-        if (!archivesLoaded) throw new Error('Export de sauvegarde bloqué : inventaire des archives en cours de chargement, réessaie dans un instant.');
-        if (!archivesOk) throw new Error('Export de sauvegarde bloqué : inventaire des archives illisible, une sauvegarde complète ne peut pas être garantie. Redémarre l’application.');
+        const gate = backupExportGate(archivesLoaded, archivesOk);
+        if (gate === 'chargement') throw new Error('Export de sauvegarde bloqué : inventaire des archives en cours de chargement, réessaie dans un instant.');
+        if (gate === 'illisible') throw new Error('Export de sauvegarde bloqué : inventaire des archives illisible, une sauvegarde complète ne peut pas être garantie. Redémarre l’application.');
         const fullArchives: SourceArchive[] = [];
         const missing: string[] = [];
         for (const archive of archives) {

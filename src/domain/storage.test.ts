@@ -5,7 +5,7 @@ import {
 } from './history';
 import type { VmiRecord } from './records';
 import {
-  base64ToBuffer, bufferToBase64, clearBleHistory, getArchive, listArchives,
+  backupExportGate, base64ToBuffer, bufferToBase64, clearBleHistory, getArchive, listArchives,
   loadBleHistory, loadImportedRecords, requestPersistentStorage, saveArchive, saveBleHistoryRows,
   saveImportedRecords, type SourceArchive,
 } from './storage';
@@ -743,5 +743,19 @@ describe('stockage persistant (audit Claude)', () => {
     await expect(requestPersistentStorage({
       persist: async () => { throw new Error('refus'); },
     })).resolves.toBe('error');
+  });
+});
+
+
+describe('backupExportGate', () => {
+  it('bloque pendant le chargement, même si ok vaut encore vrai', () => {
+    expect(backupExportGate(false, true)).toBe('chargement');
+    expect(backupExportGate(false, false)).toBe('chargement');
+  });
+  it('bloque si l’inventaire chargé est illisible', () => {
+    expect(backupExportGate(true, false)).toBe('illisible');
+  });
+  it('autorise seulement chargé et lisible', () => {
+    expect(backupExportGate(true, true)).toBe('pret');
   });
 });

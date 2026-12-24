@@ -500,6 +500,19 @@ export async function saveArchiveChecked(
 
 export interface ArchivesInventory { ok: boolean; archives: Omit<SourceArchive, 'base64'>[] }
 
+/**
+ * Porte d'export de sauvegarde complète, trois états :
+ * chargement (inventaire pas encore lu), illisible (lecture échouée),
+ * prêt. Seul « prêt » autorise l'export : les deux autres bloquent,
+ * pour ne jamais omettre les archives en silence.
+ */
+export type BackupExportGate = 'chargement' | 'illisible' | 'pret';
+
+export function backupExportGate(loaded: boolean, ok: boolean): BackupExportGate {
+  if (!loaded) return 'chargement';
+  return ok ? 'pret' : 'illisible';
+}
+
 export async function listArchives(): Promise<ArchivesInventory> {
   try {
     // Curseur plutôt que getAll : ne pas charger tous les contenus
