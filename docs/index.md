@@ -2,7 +2,17 @@
 
 Lecteur visé : Alexis Malgras, propriétaire de la VMI, ou Blob, son
 assistant, ayant tout oublié, en mars 2027 ou 2028.
-Index stable, état daté séparé : docs/etat-2026-12-19.md
+Index stable, état daté séparé : docs/etat-2026-12-25.md
+
+## Glossaire
+- Mode 2 : régime de ventilation conseillé quand il assèche vraiment.
+- Franche : fenêtre annoncée avec marge claire, pas limite.
+- Limite : fenêtre dans le bruit, marge juste.
+- ΔHA : humidité absolue salon moins air entrant, g/m³.
+- P1 : air entrant avant préchauffage. P0 : air livré après préchauffage.
+- Stock : humidité lente des murs et matériaux.
+- Placeholder : valeur de remplacement, pas une mesure.
+
 
 ## Sources de vérité
 - En vigueur : règle mode 2 et section critère stock figé,
@@ -23,7 +33,7 @@ Index stable, état daté séparé : docs/etat-2026-12-19.md
 - En vigueur : données VMI, docs/audit-donnees-vmi-2026-12-14.md
 - En vigueur : isolation processus, docs/audit-isolation-flood-2026-12-15.md
 - En vigueur : points restants, docs/audit-points-restants-2026-12-17.md
-- En vigueur : audit du 20/12/2026, docs/audit-2026-12-20.md, lots données, états faux, usage quotidien, Android/maintenance ; lot 1 sécurité des données fait en local le 20/12/2026, non publié ; lots 2 à 4 non autorisés par l’audit seul
+- En vigueur : audit du 20/12/2026, docs/audit-2026-12-20.md, lots données, états faux, usage quotidien, Android/maintenance ; lot 1 publié build 158, lot 2 publié build 159 essai complet en attente retour Alexis, lots 3 et 4 faits en local non publiés
 - En vigueur : workflow APK, docs/workflow-apk-github-actions.md
 - En vigueur : permissions, docs/permissions-ci-et-dependances.md
 - En vigueur : README.md, présentation
@@ -49,7 +59,7 @@ Index stable, état daté séparé : docs/etat-2026-12-19.md
   et la version/build de l'application dans chaque ligne, amendement
   à décider le 05/01/2027 avant la première ligne.
 
-## Refactor graphiques du 19/12/2026, publié build 157
+## Refactor graphiques du 19/12/2026, bilan publié build 157, code local alors
 - Fonction pure conditionsEntreeInstantaneesRemplies dans
   src/domain/mode2-rule.ts : expose les blocages d'entrée existants,
   hors pause et état courant, sans réécrire la règle. Graphique
@@ -65,9 +75,7 @@ Index stable, état daté séparé : docs/etat-2026-12-19.md
   41 entrées, 0 écart fonction graphique/moteur. Cas synthétiques
   bornes exactes, nuit 21 h 59/22 h 00/5 h 59/6 h 00, saisons et
   entrant froid dans src/domain/mode2-rule.test.ts. Tests 401/401,
-  typecheck, lint et build propres le 19/12/2026. Non publié, bilan
-  publié le 19/12/2026 au soir sur demande d’Alexis, commit
-  d11b123, build 157. Index lui-même non publié.
+  typecheck, lint et build propres le 19/12/2026. Bilan publié le 19/12/2026 au soir, commit d11b123, build 157.
 
 ## Graphiques de corrélation, suite envisagée le 19/12/2026 au soir
 - Pondération par la durée jugée pas vraiment utile, ne pas la
