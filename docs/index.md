@@ -116,21 +116,19 @@ Index stable, état daté séparé : docs/etat-2026-12-25.md
   faux négatifs et effet du stock sur le silence non mesurés.
 - Annonces et verdicts absents du CSV analytique, qui contient les
   mesures réalisées : rôle du journal par créneau, pas encore
-  branché, export du journal à prévoir avec le branchement.
+  branché, exports JSON/CSV déjà dans le cœur local du 22/12, branchement en janvier.
 - État du poêle absent : ni allumé/éteint, ni bûches/granulés, ni
   puissance. La température salon le reflète indirectement.
   Aucune décision de contact sec thermostat retrouvée dans les
   notes au 19/12/2026 ; ne pas le traiter comme prévu sans décision
   d'Alexis. Un contact sec dirait au mieux une demande, pas le
   combustible ni la puissance réelle, surtout en bûches manuelles.
-- Dictionnaire des colonnes absent de l'export : 34 colonnes,
+- Dictionnaire des colonnes : absent avant build 157, publié build 157, colonnes saison et epoch ajoutées, nombre à jour dans dictionnaire exporté,
   evenement codes 0, 1, 13, 20, 33, 35 sans signification établie,
   cons_dp_brut, trmn_C_brut_moyenne_longue_supposee,
   assistant_attenuation_brute_supposee et HA constructeur non
   utilisées à définir comme inconnues/supposées, pas interprétées.
-  Le code saison est aussi absent du CSV analytique. Proposition à
-  décider : dictionnaire compagnon exporté avec le CSV, schéma et
-  version d'application, fuseau Europe/Paris, unités, sources,
+  Code saison publié build 157. Dictionnaire compagnon exporté, fuseau du téléphone pour export analytique, Europe/Paris explicite pour journal, unités, sources,
   calculs, exclusions qualité, extérieur égal P1, débit nominal,
   indice filtre non confirmé, codes inconnus explicitement inconnus.
 
@@ -139,7 +137,7 @@ Index stable, état daté séparé : docs/etat-2026-12-25.md
   `e6d6c2a74071cbda961644a6b383e1bb3b240272`, build 159,
   11 fichiers de code : fenêtre de médiane salon récente inchangée,
   6 h de relevés terminée au dernier relevé disponible ; âge maximal
-  de ce dernier relevé environ 26 h, un peu au-dessus du rythme de
+  de ce dernier relevé 26 h exactement, un peu au-dessus du rythme de
   synchronisation quotidien. Affichage : « calculé sur des relevés
   d’il y a X h ». Cette limite de 26 h décide quand une annonce du
   programme existe, donc elle fait partie de la définition de
@@ -215,7 +213,7 @@ Index stable, état daté séparé : docs/etat-2026-12-25.md
   pas l'absence totale d'amendement.
 - À décider le 05/01/2027 : si le même créneau est annoncé par
   plusieurs exécutions, quelle annonce compte pour la ligne
-  décisive, première franche ou dernière avant démarrage, et
+  décisive, première franche ou dernière avant démarrage [remplacé 20/12 par dernière exécution au moins 3 h avant], et
   définition exacte d'une fenêtre manquée réalisée, pause et
   état courant compris.
 - Dictionnaire compagnon préparé puis publié le 19/12/2026 au
@@ -289,7 +287,7 @@ chaque minute.
    `+01:00` puis `+02:00`, et en epoch ms si possible ; fuseau
    Europe/Paris nommé dans le dictionnaire. La bascule à l’heure
    d’été du 28/03/2027 tombe trois jours avant l’échéance du
-   31/03/2027. Deux régimes de temps à écrire dans le dictionnaire
+   28/03/2027 heure été, 31/03/2027. Deux régimes de temps à écrire dans le dictionnaire
    et à appliquer sans les mélanger : (a) les durées — délai
    minimal de 3 h, âge maximal de 26 h, fraîcheur de 15 minutes,
    plafond de fenêtre de 4 h et pause de 1 h — se calculent par
@@ -362,7 +360,7 @@ puis les 16–20/12/2026, pas surtout la semaine humide du
 19–24/11/2026. Avec Open-Meteo réel, les franches seront
 différentes. Ce rejeu 7 h / 19 h tombe dans les fourchettes
 d’ouverture indiquées par Alexis, 7–9 h et 18–20 h : compter
-plutôt environ 8 à 9 franches par mois, entre les cas calculés,
+environ 8 franches sur 30 jours au rejeu cité, marge fragile,
 sans perte importante attendue due à la règle des 3 h, l’heure
 réelle d’ouverture restant journalisée. Extrapoler ce rythme à environ 20
 franches sur 75 jours (15/01–31/03/2027) reste fragile.
@@ -375,7 +373,7 @@ atteints, c’est là que s’appliquent la conclusion « insuffisant »
 et la prolongation. Le chemin le plus probable est donc « absolu
 hors couverture, relatif décisif », avec une issue encore ouverte
 sur les minimums, pas un « insuffisant » acquis. Selon le rejeu, le
-stock bas relatif couvre environ 32 % du temps en décembre : le
+stock bas relatif environ 32 % au rejeu de décembre cité dans état daté : le
 minimum de 5 franches en stock bas relatif devient bien plus
 atteignable qu’avec le seuil absolu, même si atteindre aussi
 5 franches en stock haut et 20 franches au total reste à prouver
@@ -427,7 +425,7 @@ peut effacer les données locales.
 ## État local 22/12/2026 — décisions et journal non branché
 
 Décisions choisies le 22/12/2026 : Alexis garde la proposition mode 3
-seulement si ΔHA > 2,5 g/m³, conseil seulement, débit à 337 m³ à
+seulement si ΔHA > 2,5 g/m³, conseil seulement, débit inconnu au volume 337 m³ à
 récupérer au retour dans VMI+, jamais extrapolé. Le reste délégué à
 Blob après avis Groq/Gemini sur extraits publics : nuits douces hors
 hiver non validées ; journal par créneau oui avant le 15/01/2027 ;
@@ -451,5 +449,5 @@ tau environ 19,5 h, chauffe 40 h, absolu 9 g/m³, relatif quantile
 Corrections locales 22/12/2026 non publiées : vacances Oui/Non,
 doublon octet 38 retiré, écran erreur sans suggestion d'effacement,
 valeurs non finies refusées dans la règle mode 2, mode 3 observé en
-mai 2026 à 200 m³ et inconnu à 337 m³, dictionnaire CSV remis au
+mai 2026 volume 200 m³, inconnu volume 337 m³, dictionnaire CSV remis au
 niveau de preuve, marge large/marge juste à l'écran.
