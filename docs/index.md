@@ -12,6 +12,10 @@ Index stable, état daté séparé : docs/etat-2026-12-25.md
 - P1 : air entrant avant préchauffage. P0 : air livré après préchauffage.
 - Stock : humidité lente des murs et matériaux.
 - Placeholder : valeur de remplacement, pas une mesure.
+- Verdict : décision du code déterministe, pas du modèle.
+- Pause : une heure en mode 1 après fenêtre mode 2.
+- Mode dégradé : journal visible mais incomplet, dit explicitement.
+- Export Données : fichiers ouverts par Alexis, ouvrir enregistrer partager distincts.
 
 
 ## Sources de vérité
@@ -74,7 +78,7 @@ Index stable, état daté séparé : docs/etat-2026-12-25.md
   hash ba3333193a1b7eaee7fbd795f82b0140885cffd13f5e87ace230da9672f53709,
   41 entrées, 0 écart fonction graphique/moteur. Cas synthétiques
   bornes exactes, nuit 21 h 59/22 h 00/5 h 59/6 h 00, saisons et
-  entrant froid dans src/domain/mode2-rule.test.ts. Tests 401/401,
+  entrant froid dans src/domain/mode2-rule.test.ts. Tests 401/401 alors, sortie non conservée,
   typecheck, lint et build propres le 19/12/2026. Bilan publié le 19/12/2026 au soir, commit d11b123, build 157.
 
 ## Graphiques de corrélation, suite envisagée le 19/12/2026 au soir
@@ -222,7 +226,7 @@ Index stable, état daté séparé : docs/etat-2026-12-25.md
   build d'application dans le dictionnaire, fuseau, unités,
   sources, calculs, qualité, codes evenement explicitement
   inconnus. Colonnes saison_code_brut et horodatage_epoch_ms
-  ajoutées en fin de ligne. Tests 402/402, ZIP relu par Python.
+  ajoutées en fin de ligne. Tests 402/402 alors, sortie non conservée, ZIP relu par Python.
 
 ## Décisions du 05/01/2027, liste consolidée
 Point de gel mesure à trancher en une fois, avant la première ligne
@@ -398,7 +402,7 @@ comparaison saison/mode repliée non comparable ; confirmation
 toucher avec superposition comptée, sous-échantillonnage
 déterministe un sur k, compteurs et verts sur ensemble complet,
 mention points affichés sur total, nuit sans saison dite
-« nuit non évaluable (saison inconnue) », jamais bloquée.
+« nuit non évaluable (saison inconnue) », jamais bloquée, affichage seulement, règle inchangée.
 Courbe Extérieur en double retirée, champ brut conservé/exporté.
 Le lot 3 complet reste gardé en local pendant l’essai réel du lot 2
 (build 159), pour pouvoir attribuer toute surprise à un seul lot.
