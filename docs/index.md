@@ -16,6 +16,10 @@ Index stable, état daté séparé : docs/etat-2026-12-25.md
 - Pause : une heure en mode 1 après fenêtre mode 2.
 - Mode dégradé : journal visible mais incomplet, dit explicitement.
 - Export Données : fichiers ouverts par Alexis, ouvrir enregistrer partager distincts.
+- Annonce de référence : dernière exécution au moins 3 h avant créneau, décidée 22/12 cœur local.
+- Nuits douces : hors hiver, non validées.
+- Point de gel : commit daté avant première ligne journal.
+- État courant : phase mode1, mode2 ou pause du moteur.
 
 
 ## Sources de vérité
@@ -50,7 +54,7 @@ Index stable, état daté séparé : docs/etat-2026-12-25.md
   docs/audit-nettoyage-historique-separe-2026-12-15.md,
   décision historique manuel séparé reprise dans état daté
 - Remplacé : point étape, docs/point-etape-2026-12-14.md,
-  remplacé par docs/etat-2026-12-19.md
+  remplacé par docs/etat-2026-12-25.md
 
 ## Base du gel des seuils réglables
 - Vérifiée par capture d'Alexis le 19/12/2026 à 21 h 04 :
@@ -58,8 +62,7 @@ Index stable, état daté séparé : docs/etat-2026-12-25.md
   Entrées dérivées : air entrant/P1 au moins 6 °C, salon au moins
   19,5 °C. Autres réglages vus sur la même capture : alerte HR salon
   65 %, avertissement entrant saturé 95 %, mode 3 hypothétique 2,5 g/m³.
-  Ne pas changer ces seuils pendant l'observation sans décision datée
-  avant le début du journal ; le journal devra enregistrer les seuils
+  Ne pas changer ces seuils pendant l'observation ; toute décision datée doit précéder le début du journal ; le journal devra enregistrer les seuils
   et la version/build de l'application dans chaque ligne, amendement
   à décider le 05/01/2027 avant la première ligne.
 
@@ -127,7 +130,7 @@ Index stable, état daté séparé : docs/etat-2026-12-25.md
   notes au 19/12/2026 ; ne pas le traiter comme prévu sans décision
   d'Alexis. Un contact sec dirait au mieux une demande, pas le
   combustible ni la puissance réelle, surtout en bûches manuelles.
-- Dictionnaire des colonnes : absent avant build 157, publié build 157, colonnes saison et epoch ajoutées, nombre à jour dans dictionnaire exporté,
+- Dictionnaire des colonnes : absent avant build 157, publié build 157, colonnes saison et epoch ajoutées, 36 colonnes schéma CSV version 2 vérifié code reports.ts,
   evenement codes 0, 1, 13, 20, 33, 35 sans signification établie,
   cons_dp_brut, trmn_C_brut_moyenne_longue_supposee,
   assistant_attenuation_brute_supposee et HA constructeur non
@@ -355,7 +358,7 @@ chaque minute.
    tout ce qui touche à la mesure ci-dessus. Aucun de ces points ne
    modifie le critère figé a107124 par lui-même.
 
-Nuances du rejeu du 20/12/2026, à ne pas surinterpréter : en repli
+Nuances du rejeu du 20/12/2026, script et fichier résultats non conservés dans dépôt, à ne pas surinterpréter : en repli
 historique sans Open-Meteo, synchronisation simulée à 7 h et annonce
 à 19 h sur 30 jours, la nouvelle logique annonce 21 fenêtres dont
 8 franches sur 7 jours, contre 0 pour l’ancienne borne de 6 h. Les
@@ -369,7 +372,7 @@ sans perte importante attendue due à la règle des 3 h, l’heure
 réelle d’ouverture restant journalisée. Extrapoler ce rythme à environ 20
 franches sur 75 jours (15/01–31/03/2027) reste fragile.
 
-Clarification, ne pas mélanger deux mécanismes du critère figé :
+Clarification renvoyant au critère figé sans le paraphraser, voir docs/regle-mode2-2026-12-18.md section critère a107124 :
 (a) si le seuil absolu est hors couverture, c’est-à-dire stock bas
 sur plus de 80 % des créneaux franches, le seuil relatif devient
 décisif ; ce n’est pas le repli. (b) Si les minimums ne sont pas
@@ -453,5 +456,4 @@ tau environ 19,5 h, chauffe 40 h, absolu 9 g/m³, relatif quantile
 Corrections locales 22/12/2026 non publiées : vacances Oui/Non,
 doublon octet 38 retiré, écran erreur sans suggestion d'effacement,
 valeurs non finies refusées dans la règle mode 2, mode 3 observé en
-mai 2026 volume 200 m³, inconnu volume 337 m³, dictionnaire CSV remis au
-niveau de preuve, marge large/marge juste à l'écran.
+mai 2026 volume 200 m³, inconnu volume 337 m³, dictionnaire CSV local remis au niveau de preuve, écart avec build 157 publié : définitions inconnues/supposées précisées, schéma v2 36 colonnes inchangé, marge large/marge juste à l'écran.
