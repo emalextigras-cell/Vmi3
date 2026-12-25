@@ -1,5 +1,5 @@
 {
-  "$schema": "https://biomejs.dev/schemas/2.6.11/schema.json",
+  "$schema": "https://biomejs.dev/schemas/2.6.12/schema.json",
   // Lint Biome (audit 2026-12-13, §5) : règles recommandées, périmètre
   // borné au code applicatif. Pas de reformatage du dépôt dans ce lot :
   // le formateur est configuré au style existant (quotes simples,
