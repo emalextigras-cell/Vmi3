@@ -813,9 +813,15 @@ describe('mise à l’heure et historique', () => {
   });
 
   it('flood résiduel sans fin : plafond de sécurité, pas de gel infini, état honnête', async () => {
+    // Délais élargis le 26/12/2026 : avec silence 90 ms, plafond 150 ms,
+    // fragments 15 ms, tick 30 ms et attente fixe 500 ms, un retard de
+    // minuteur sous charge (couverture) changeait l'ordre des événements
+    // et le message de plafond manquait par intermittence. Le premier
+    // fragment part tout de suite, le flood reste actif pendant l'attente,
+    // et le test attend la condition avec une date limite, pas un délai fixe.
     const { session, command, telemetry } = makeWorld({
       pollIntervalMs: 30, watchdogMs: 300, historyInactivityMs: 5_000,
-      historyDrainSilenceMs: 90, historyDrainSafetyMs: 150, silentPoll: true,
+      historyDrainSilenceMs: 250, historyDrainSafetyMs: 500, silentPoll: true,
       historyResponder: (frame, emit) => {
         if (frame[5] === 0x2c) queueMicrotask(() => emit(notificationFrame(0x50, new Array(15).fill(0))));
         if (frame[5] === 0x20) queueMicrotask(() => emit(notificationFrame(0x04, [0x02, 100, 0, 0, 0])));
@@ -832,10 +838,15 @@ describe('mise à l’heure et historique', () => {
     session.cancelHistory();
     await downloading;
     const pollWritesAtCancel = command.writes.filter((f) => [3, 6, 7].includes(f[5] ?? -1)).length;
+    telemetry.emit(historyFrame(50, 0, '\n01/01/2026 10:00:00;1;'));
     const residual = setInterval(() => {
       telemetry.emit(historyFrame(50, 0, '\n01/01/2026 10:00:00;1;'));
     }, 15);
-    await sleep(500);
+    const deadline = Date.now() + 4_000;
+    while (Date.now() < deadline
+      && !session.snapshot().diagnostic.some((d) => d.message.includes('plafond de sécurité de drainage'))) {
+      await sleep(25);
+    }
     clearInterval(residual);
     const snap = session.snapshot();
     expect(command.writes.filter((f) => [3, 6, 7].includes(f[5] ?? -1)).length)

@@ -343,3 +343,74 @@ describe('restauration historique refusée', () => {
     expect(refused.rejected).toBe(0);
   });
 });
+
+describe('drainage du flood résiduel : plafond ou silence, horloge injectée', () => {
+  // Régression 26/12/2026 : le test de session « flood résiduel sans fin »
+  // échouait par intermittence en couverture. Cause cherchée dans le code :
+  // si le contrôle du drainage n'a lieu qu'après le plafond ET après le
+  // retour du silence, le message choisi était « terminé » alors que des
+  // fragments arrivaient encore après le plafond. Ici aucun minuteur réel
+  // ne décide : l'horloge injectée fixe chaque instant.
+  async function cancelledTransfer() {
+    let now = 1_000_000;
+    const logs: string[] = [];
+    const memory = new Map<string, string>();
+    const transfer = new HistoryTransfer({
+      now: () => now,
+      timeouts: {
+        historyInactivityMs: 60_000, historyNoLineMs: 60_000, historyMaxMs: 60_000,
+        historyDrainSilenceMs: 90, historyDrainSafetyMs: 150,
+        historyFirstLineMs: 60_000, historyResponseMs: 1_000,
+      },
+      storage: {
+        getItem: (k) => memory.get(k) ?? null,
+        setItem: (k, v) => { memory.set(k, v); },
+        removeItem: (k) => { memory.delete(k); },
+      },
+      log: (_step, message) => { logs.push(message); },
+      emit: () => undefined,
+      // La préparation ne répond jamais : le transfert reste actif
+      // jusqu'à l'annulation, qui arme le drainage résiduel.
+      writeFrameAndWait: () => new Promise<null>(() => { /* pendante */ }),
+      isConnected: () => true,
+      generation: () => 1,
+      isPolling: () => false,
+      acquireWakeLock: () => undefined,
+      releaseWakeLock: () => undefined,
+      markValidFrame: () => undefined,
+      onTransferFinished: () => undefined,
+    });
+    void transfer.download();
+    for (let i = 0; i < 50 && !transfer.active; i++) {
+      await new Promise((r) => { setTimeout(r, 1); });
+    }
+    expect(transfer.active).toBe(true);
+    transfer.cancel();
+    const feedResidual = (): void => {
+      transfer.handleHistoryFrame({
+        kind: 'history', valid: true, length: 116,
+        sequence: 50, chunkIndex: 0, blockType: 0, payload: latin1('\n01/01/2026 10:00:00;1;'),
+      }, 116);
+    };
+    return { transfer, logs, feedResidual, advance: (ms: number) => { now += ms; } };
+  }
+
+  it('fragments encore après le plafond, contrôle tardif silence revenu : plafond dit, pas « terminé »', async () => {
+    const { transfer, logs, feedResidual, advance } = await cancelledTransfer();
+    advance(10); feedResidual();
+    advance(190); feedResidual(); // t+200 : flood encore actif après le plafond de 150
+    advance(200); // t+400 : silence revenu, premier contrôle seulement maintenant
+    expect(transfer.drainingResidual()).toBe(false);
+    expect(logs.some((l) => l.includes('plafond de sécurité de drainage'))).toBe(true);
+    expect(logs.some((l) => l.includes('flood résiduel terminé'))).toBe(false);
+  });
+
+  it('flood arrêté avant le plafond : « terminé », pas plafond, même contrôle après le plafond', async () => {
+    const { transfer, logs, feedResidual, advance } = await cancelledTransfer();
+    advance(10); feedResidual();
+    advance(290); // t+300 : silence et plafond tous deux dépassés, dernier fragment avant le plafond
+    expect(transfer.drainingResidual()).toBe(false);
+    expect(logs.some((l) => l.includes('flood résiduel terminé'))).toBe(true);
+    expect(logs.some((l) => l.includes('plafond de sécurité de drainage'))).toBe(false);
+  });
+});

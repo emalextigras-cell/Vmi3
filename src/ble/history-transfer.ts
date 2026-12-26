@@ -295,11 +295,22 @@ export class HistoryTransfer {
     const now = this.deps.now();
     const silenceSince = Math.max(this.residualFinishedAt, this.lastFrameAt);
     const silent = now - silenceSince >= this.deps.timeouts.historyDrainSilenceMs;
-    const safety = now - this.residualFinishedAt >= this.deps.timeouts.historyDrainSafetyMs;
+    const safetyDeadline = this.residualFinishedAt + this.deps.timeouts.historyDrainSafetyMs;
+    const safety = now >= safetyDeadline;
     if (!silent && !safety) return true;
     this.residualDraining = false;
     if (this.residualLogged) {
-      this.deps.log('history', silent
+      // Le message dit ce qui a réellement fermé le drainage, pas l'état
+      // au moment du contrôle, qui peut être tardif (tick retardé, page
+      // masquée) : un fragment arrivé à l'échéance du plafond ou après
+      // prouve que le flood était encore actif quand le plafond a été
+      // atteint, même si le silence est revenu depuis. À l'inverse, un
+      // flood arrêté avant l'échéance reste « terminé », même contrôlé
+      // après. Sans cette distinction, le ternaire silence/plafond
+      // choisissait « terminé » dès que le contrôle arrivait après le
+      // retour du silence (test instable constaté le 26/12/2026).
+      const safetyHit = this.lastFrameAt >= safetyDeadline || (safety && !silent);
+      this.deps.log('history', !safetyHit
         ? `flood résiduel terminé (${this.residualFragments} fragment(s) ignoré(s)) : reprise du polling`
         : `flood résiduel anormalement long : plafond de sécurité de drainage atteint `
           + `(${Math.round(this.deps.timeouts.historyDrainSafetyMs / 1000)} s, `
