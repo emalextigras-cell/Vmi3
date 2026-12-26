@@ -25,6 +25,7 @@ import {
   BACKUP_MAX_FILE_BYTES, BACKUP_MAX_JSON_BYTES, makeBackup, parseBackup,
 } from '../domain/reports';
 import { DataOperationLock, type DataOperation } from '../domain/data-operation';
+import { analysisRowsChanged } from '../domain/analysis-cache';
 import { dedupeRecords } from '../domain/records';
 import { exportFile, type ExportAction, type PeriodId } from './common';
 import {
@@ -35,7 +36,7 @@ import { buildAssistantSummary } from '../domain/assistant';
 import { codeAlerts, motorTrend } from '../domain/surveillance';
 import {
   applyAnalysisFloor, fetchForecast, loadAnalysisFloor, loadThresholds,
-  regulationSummary, saveAnalysisFloor, saveThresholds,
+  regulationSummary, saveAnalysisFloor, saveThresholds, thresholdsDifferFromFrozenBase,
   type AnalysisFloor, type Forecast,
 } from '../domain/regulation';
 import { buildDataOverview } from '../domain/overview';
@@ -92,6 +93,7 @@ export function App(): React.JSX.Element {
   const [forecastTried, setForecastTried] = useState(false);
   const [dataLoaded, setDataLoaded] = useState(false);
   const [importedLoadOk, setImportedLoadOk] = useState(true);
+  const [thresholds, setThresholds] = useState(() => loadThresholds());
   const [appInfo, setAppInfo] = useState<{ versionCode: number; versionName: string } | null>(null);
   const [update, setUpdate] = useState<UpdateCheckResult | null>(null);
   const [updateBusy, setUpdateBusy] = useState<string | null>(null);
@@ -131,7 +133,7 @@ export function App(): React.JSX.Element {
       if (!loaded.ok) {
         setDataMessage('Lecture des relevés importés impossible ou entrées invalides : '
           + 'import et restauration bloqués pour ne pas écraser les données existantes. '
-          + 'Redémarre l’application ; si le message persiste, exporte une sauvegarde avant tout effacement.');
+          + 'Redémarre l’application ; si le message persiste, exporte la sauvegarde de l’historique BLE (imports signalés manquants) avant tout effacement.');
       }
     });
     void listArchives().then((inv) => { setArchives(inv.archives); setArchivesOk(inv.ok); setArchivesLoaded(true); if (!inv.ok) setDataMessage('Lecture de l’inventaire des archives impossible : sauvegarde complète bloquée pour ne pas omettre les fichiers sources. Redémarre l’application.'); });
@@ -197,12 +199,13 @@ export function App(): React.JSX.Element {
 
   const runDataOperation = useCallback(async (
     label: string, operation: () => Promise<void>,
+    options: { allowImportedLoadFailure?: boolean } = {},
   ): Promise<void> => {
     if (!dataLoaded) {
       setDataMessage(`${label} bloqué : chargement initial des données locales non terminé.`);
       return;
     }
-    if (!importedLoadOk) {
+    if (!importedLoadOk && !options.allowImportedLoadFailure) {
       setDataMessage(`${label} bloqué : la lecture initiale des relevés importés a échoué, `
         + 'continuer risquerait d’écraser les données existantes.');
       return;
@@ -252,13 +255,9 @@ export function App(): React.JSX.Element {
   // donc la dernière référence utile hors transfert, et on ne la
   // remplace que si le contenu change réellement.
   const analysisRowsRef = useRef(storedRows);
-  const analysisSignatureRef = useRef('');
-  const signature = `${storedRows.length}|${storedRows[0]?.key ?? ''}|`
-    + `${storedRows.at(-1)?.key ?? ''}|${storedRows.filter((r) => r.partial).length}|`
-    + `${storedRows.filter((r) => r.abandoned).length}`;
-  if (history.status !== 'downloading' && signature !== analysisSignatureRef.current) {
+  if (history.status !== 'downloading'
+    && analysisRowsChanged(analysisRowsRef.current, storedRows)) {
     analysisRowsRef.current = storedRows;
-    analysisSignatureRef.current = signature;
   }
   const analysisRows = analysisRowsRef.current;
 
@@ -392,6 +391,7 @@ export function App(): React.JSX.Element {
         const restoreSettings = restored.settings !== null && window.confirm(
           'Cette sauvegarde contient des réglages : seuils, plancher d’analyse '
           + 'et journal de décalage d’horloge.\n\n'
+          + (thresholdsDifferFromFrozenBase(restored.settings.thresholds) ? 'Attention : ces seuils s’écartent de la base gelée, risque pendant l’observation.\n\n' : '')
           + 'Restaurer aussi ces réglages et remplacer les réglages actuels ?\n\n'
           + 'Annuler restaure les données mais conserve les réglages actuels.');
 
@@ -423,6 +423,7 @@ export function App(): React.JSX.Element {
           : ' Réglages non restaurés : confirmation refusée, réglages actuels conservés.';
         if (restored.settings !== null && restoreSettings) {
           saveThresholds(restored.settings.thresholds);
+          setThresholds(restored.settings.thresholds);
           saveAnalysisFloor(restored.settings.analysisFloor);
           setAnalysisFloor(restored.settings.analysisFloor);
           const clockSaved = await session.mergeRestoredClockJournal(
@@ -491,7 +492,7 @@ export function App(): React.JSX.Element {
             thresholds: loadThresholds(),
             analysisFloor,
             clockJournal: await loadClockJournal(),
-          });
+          }, importedLoadOk ? [] : ['Relevés importés illisibles non inclus : lecture initiale échouée, historique BLE seul sauvegardé.']);
         const json = JSON.stringify(backup, null, 2);
         const bytes = new TextEncoder().encode(json).length;
         const mib = (bytes / (1024 * 1024)).toFixed(1).replace('.', ',');
@@ -536,8 +537,8 @@ export function App(): React.JSX.Element {
       } catch (error) {
         setDataMessage(error instanceof Error ? error.message : String(error));
       }
-    });
-  }, [analysisFloor, archives, archivesLoaded, archivesOk, history.store.header, imported, runDataOperation, storedRows]);
+    }, { allowImportedLoadFailure: true });
+  }, [analysisFloor, archives, archivesLoaded, archivesOk, history.store.header, imported, importedLoadOk, runDataOperation, storedRows]);
 
   const onEraseHistory = useCallback(async (): Promise<void> => {
     await runDataOperation('Effacement de l’historique BLE', async () => {
@@ -765,6 +766,8 @@ export function App(): React.JSX.Element {
             dataReady={dataLoaded && importedLoadOk
               && history.status !== 'downloading'}
             lastBackupExportAt={lastBackupExportAt}
+            backupReady={dataLoaded && history.status !== 'downloading'}
+            thresholds={thresholds}
             overview={overview} periodSelection={selection} />
         </>
       )}

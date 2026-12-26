@@ -68,6 +68,11 @@ export function AnalysesTab({
           liveConditionsAt={liveConditionsAt} />
       )}
 
+          {analysisFloor && onAnalysisFloorChange && (
+            <AnalysisFloorSection analysisFloor={analysisFloor}
+              floorExcluded={floorExcluded ?? 0}
+              onAnalysisFloorChange={onAnalysisFloorChange} />
+          )}
       {periodRows.rows.length === 0
         ? <p className="muted">Aucun relevé sur la période : télécharge l’historique ou importe un export VMI+.</p>
         : <>
@@ -216,11 +221,6 @@ export function AnalysesTab({
             {' '}{periodRows.quality.spikes} pic(s) isolé(s) ·
             {' '}{periodRows.quality.implausible} valeur(s) implausible(s) exclue(s) par champ.
           </p>
-          {analysisFloor && onAnalysisFloorChange && (
-            <AnalysisFloorSection analysisFloor={analysisFloor}
-              floorExcluded={floorExcluded ?? 0}
-              onAnalysisFloorChange={onAnalysisFloorChange} />
-          )}
         </>}
     </section>
   );

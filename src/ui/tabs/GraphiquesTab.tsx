@@ -119,7 +119,7 @@ export function GraphiquesTab({
   }), [rows, config]);
   const eligibleCount = deltaHaTempPoints.filter((point) => point.highlight).length;
   return (
-    <section role="tabpanel" aria-label="Graphiques">
+    <section aria-label="Graphiques">
       <PeriodSelector period={period} setPeriod={setPeriod}
         selection={selection} onSelectionChange={onSelectionChange}
         availableRange={availableRange} rowsCount={rows.length} />

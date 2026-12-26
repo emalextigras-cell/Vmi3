@@ -45,7 +45,7 @@ export function AccueilTab({
   alerts?: CodeAlert[] | undefined;
 }): React.JSX.Element {
   return (
-    <section role="tabpanel" aria-labelledby="accueil-title">
+    <section aria-labelledby="accueil-title">
       <h2 id="accueil-title">Accueil</h2>
       <CodeAlerts alerts={alerts} />
       <div className="hero">

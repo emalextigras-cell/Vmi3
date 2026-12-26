@@ -30,7 +30,7 @@ export function DonneesTab({
   history, storedRows, imported, archives, importReport,
   dataMessage, setDataMessage, period, periodRows, periodAnalysis, weekly,
   fileRef, backupRef, onImport, onRestore, onBackupExport, onEraseHistory,
-  onEraseImports, dataOperationLabel, dataReady, lastBackupExportAt,
+  onEraseImports, dataOperationLabel, dataReady, lastBackupExportAt, backupReady, thresholds,
   overview, periodSelection,
 }: {
   history: HistorySnapshot;
@@ -44,13 +44,14 @@ export function DonneesTab({
   onImport: (file: File) => Promise<void>; onRestore: (file: File) => Promise<void>;
   onBackupExport: (action: ExportAction) => Promise<void>;
   onEraseHistory: () => Promise<void>; onEraseImports: () => Promise<void>;
-  dataOperationLabel: string | null; dataReady: boolean;
+  dataOperationLabel: string | null; dataReady: boolean; backupReady?: boolean; thresholds?: ReturnType<typeof loadThresholds>;
   lastBackupExportAt: number | null;
   overview?: DataOverview | undefined;
   periodSelection?: PeriodSelection | undefined;
 }): React.JSX.Element {
   const dataBusy = dataOperationLabel !== null;
   const dataDisabled = dataBusy || !dataReady;
+  const backupDisabled = dataBusy || !(backupReady ?? dataReady);
   const quality = overview?.quality ?? periodRows.quality;
   const qualityScope = overview?.quality
     ? 'toutes données éligibles' : 'période sélectionnée';
@@ -72,8 +73,8 @@ export function DonneesTab({
     && imported.length === 0 && archives.length === 0;
   const humanReport = useMemo(() => (periodRows.rows.length === 0 ? ''
     : textReport(periodRows.rows, periodRows.quality, periodAnalysis, weekly.statement,
-      Date.now(), { thresholds: loadThresholds() })),
-  [periodRows, periodAnalysis, weekly.statement]);
+      Date.now(), { thresholds: thresholds ?? loadThresholds() })),
+  [periodRows, periodAnalysis, weekly.statement, thresholds]);
   const diagnosticJson = useMemo(() => (periodRows.rows.length === 0 ? ''
     : aiDiagnostic(periodRows.rows, periodRows.quality, periodAnalysis)),
   [periodRows, periodAnalysis]);
@@ -307,17 +308,17 @@ export function DonneesTab({
       <div className="actions">
         {native ? (
           <>
-            <button type="button" disabled={dataDisabled}
+            <button type="button" disabled={backupDisabled}
               onClick={() => void onBackupExport('save')}>
               {dataBusy ? `${dataOperationLabel} en cours…` : 'Enregistrer la sauvegarde'}
             </button>
-            <button type="button" disabled={dataDisabled}
+            <button type="button" disabled={backupDisabled}
               onClick={() => void onBackupExport('share')}>
               Partager la sauvegarde
             </button>
           </>
         ) : (
-          <button type="button" disabled={dataDisabled}
+          <button type="button" disabled={backupDisabled}
             onClick={() => void onBackupExport('share')}>
             {dataBusy ? `${dataOperationLabel} en cours…` : 'Télécharger la sauvegarde'}
           </button>
