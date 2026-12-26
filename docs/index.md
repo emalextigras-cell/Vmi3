@@ -16,6 +16,7 @@ Index stable, état daté séparé : docs/etat-2026-12-25.md
 - Stock : humidité lente des murs et matériaux.
 - Placeholder : valeur de remplacement, pas une mesure.
 - Verdict : décision du code déterministe, pas du modèle.
+- Confirmation : a posteriori, sur l'historique téléchargé le lendemain, au relevé le plus proche du début du créneau, à ±30 minutes ; sinon mesure absente.
 - Pause : une heure en mode 1 après fenêtre mode 2.
 - Mode dégradé : journal visible mais incomplet, dit explicitement.
 - Export Données : fichiers ouverts par Alexis, ouvrir enregistrer partager distincts.
