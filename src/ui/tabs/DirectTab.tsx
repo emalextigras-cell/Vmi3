@@ -115,7 +115,7 @@ export function DirectTab({
         </>}
         {state && <>
           <Card label="Débit théorique" value={`${state.airflowM3h} m³/h`} />
-          <Card label="Renouvellement" value={`${state.airChangesPerHour.toFixed(2)} vol/h`} />
+          <Card label="Renouvellement" value={`${fmt(state.airChangesPerHour, 2)} vol/h`} />
           <Card label="Code vitesse brut" value={String(state.rawSpeed)} />
           <Card label="Volume logement" value={`${state.volume} m³`} />
           <Card label="Filtre (programme, décompte de jours)" value={`${state.filter} j`} />
