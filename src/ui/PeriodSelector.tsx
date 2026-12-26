@@ -3,7 +3,7 @@
  * partout, réglable depuis les deux onglets). Présentationnel :
  * l'état vit dans App.
  */
-import { useEffect, useState } from 'react';
+import { useEffect, useId, useState } from 'react';
 import {
   customPeriod, customPeriodFromDateInputs, dateInputValue, PERIOD_IDS,
   periodLabel, presetPeriod, type PeriodId, type PeriodSelection,
@@ -20,6 +20,8 @@ export function PeriodSelector({
   rowsCount: number;
 }): React.JSX.Element {
   const custom = selection.kind === 'custom' ? selection : null;
+  const fromId = useId();
+  const toId = useId();
   const customFrom = custom?.from;
   const customTo = custom?.to;
   const [draftFrom, setDraftFrom] = useState('');
@@ -75,13 +77,13 @@ export function PeriodSelector({
       </fieldset>
       {custom && (
         <div className="actions">
-          <label htmlFor="period-from">Du{' '}
-            <input id="period-from" type="date" value={draftFrom}
+          <label htmlFor={fromId}>Du{' '}
+            <input id={fromId} type="date" value={draftFrom}
               min={rangeMin} max={rangeMax}
               onChange={(e) => onDateChange('from', e.target.value)} />
           </label>
-          <label htmlFor="period-to">au{' '}
-            <input id="period-to" type="date" value={draftTo}
+          <label htmlFor={toId}>au{' '}
+            <input id={toId} type="date" value={draftTo}
               min={rangeMin} max={rangeMax}
               onChange={(e) => onDateChange('to', e.target.value)} />
           </label>
