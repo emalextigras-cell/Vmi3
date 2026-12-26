@@ -20,6 +20,15 @@ Index stable, état daté séparé : docs/etat-2026-12-25.md
 - Nuits douces : hors hiver, non validées.
 - Point de gel : commit daté avant première ligne journal.
 - État courant : phase mode1, mode2 ou pause du moteur.
+- Critère stock : règle figée a107124, voir fichier règle, non paraphrasée ici.
+- Stock haut/bas : catégories définies par critère figé, voir fichier règle.
+- Hors couverture : catégorie définie par critère figé, voir fichier règle.
+- Population décisive : créneaux comptés par critère figé, voir fichier règle.
+- Fenêtre manquée : fenêtre réalisée sans annonce de référence, définition à geler 05/01.
+- Repli historique : programme sans prévision fraîche, sur historique seul.
+- Mode 3 : régime supérieur observé mai 2026 volume 200 m³, inconnu 337 m³.
+- Tau : constante temps filtre stock, environ 19,5 h code stock-lent.ts.
+- Lot 4 : Android/maintenance audit 20/12, fait local non publié.
 
 
 ## Sources de vérité
@@ -66,7 +75,7 @@ Index stable, état daté séparé : docs/etat-2026-12-25.md
   et la version/build de l'application dans chaque ligne, amendement
   à décider le 05/01/2027 avant la première ligne.
 
-## Refactor graphiques du 19/12/2026, bilan publié build 157, code local alors
+## Refactor graphiques du 19/12/2026, bilan publié build 157, code présent dépôt local, publication code non vérifiable depuis dépôt local
 - Fonction pure conditionsEntreeInstantaneesRemplies dans
   src/domain/mode2-rule.ts : expose les blocages d'entrée existants,
   hors pause et état courant, sans réécrire la règle. Graphique
@@ -86,7 +95,7 @@ Index stable, état daté séparé : docs/etat-2026-12-25.md
 
 ## Graphiques de corrélation, suite envisagée le 19/12/2026 au soir
 - Pondération par la durée jugée pas vraiment utile, ne pas la
-  faire : sur l'export 30 jours, corrélation ΔHA/température
+  faire : sur l'export 30 jours alors, fichier non cité, corrélation ΔHA/température
   0,562 en comptant les relevés contre 0,556 pondérée par la
   durée, forme et conclusion inchangées. Seule différence visible,
   le compteur vert : 41 relevés sur 830, soit 4,9 % des relevés,
@@ -197,7 +206,7 @@ Index stable, état daté séparé : docs/etat-2026-12-25.md
   synchronisation peut donc journaliser une annonce différente de
   celle qui a guidé son geste. Alexis est d’accord le 20/12/2026
   avec l’instantané dédupliqué quand les entrées changent ; le
-  délai minimal avant le créneau reste à décider le 05/01/2027.
+  délai minimal 3 h décidé 22/12 cœur local, à confirmer au gel 05/01 sans changer définition.
 
 ### Instantanés d'exécution du planificateur, proposition 19/12/2026
 - Fichier séparé du journal décisif, une ligne par exécution
@@ -218,11 +227,7 @@ Index stable, état daté séparé : docs/etat-2026-12-25.md
   avant la première ligne, plus propre qu'un lien fragile par
   horodatages. Le fichier séparé préserve le contenu décisif,
   pas l'absence totale d'amendement.
-- À décider le 05/01/2027 : si le même créneau est annoncé par
-  plusieurs exécutions, quelle annonce compte pour la ligne
-  décisive, première franche ou dernière avant démarrage [remplacé 20/12 par dernière exécution au moins 3 h avant], et
-  définition exacte d'une fenêtre manquée réalisée, pause et
-  état courant compris.
+- Annonce décisive décidée 22/12 : dernière exécution au moins 3 h avant début, remplace première franche ou dernière avant démarrage. Reste à geler 05/01 : définition exacte fenêtre manquée réalisée, pause et état courant compris.
 - Dictionnaire compagnon préparé puis publié le 19/12/2026 au
   soir, commit d11b123, build 157 : export ZIP contenant vmi-analytique.csv et
   vmi-analytique-dictionnaire.md, schéma CSV version 2, version et
@@ -245,7 +250,7 @@ chaque minute.
    ±30 minutes ; sinon « mesure absente ». Catégories hors taux,
    comptées à part : mesure absente, placeholder, verdict
    indisponible, repli historique.
-2. Annonce de référence et délai minimal. Proposition à trancher :
+2. Annonce de référence et délai minimal 3 h, décidé 22/12 cœur local, à confirmer au gel :
    pour la population décisive, dernière exécution distincte au
    moins 3 h avant le début du créneau ; toutes les exécutions sont
    journalisées et le délai d’annonce est enregistré. Les exécutions
@@ -267,8 +272,7 @@ chaque minute.
    l’exécution du matin, tandis que les créneaux du lendemain
    matin renvoient à l’exécution du soir. « Sans annonce de
    référence » ne concernerait guère que les jours où une
-   ouverture est sautée, catégorie alors rare. Proposition à
-   confirmer : garder ces deux ouvertures régulières dans leurs
+   ouverture est sautée, catégorie alors rare. Usage à confirmer au gel : garder ces deux ouvertures régulières dans leurs
    fourchettes pendant l’observation et ne pas ouvrir davantage
    pour « mieux observer », car cela changerait les conditions
    normales d’usage que le critère est censé mesurer.
@@ -288,8 +292,7 @@ chaque minute.
    chaque ligne, âge du dernier relevé à l’annonce, chemin de calcul
    `base-recente` (≤ 6 h) ou `profil-horaire-seul` (6–26 h), délai
    d’annonce avant le début du créneau, âge du stock et horodatage
-   du dernier relevé ayant servi au stock. Proposition
-   d’horodatage à trancher : chaque horodatage du journal et des
+   du dernier relevé ayant servi au stock. Horodatage journal décidé code local Europe/Paris explicite, à confirmer au gel : chaque horodatage du journal et des
    instantanés en ISO avec décalage UTC explicite, par exemple
    `+01:00` puis `+02:00`, et en epoch ms si possible ; fuseau
    Europe/Paris nommé dans le dictionnaire. La bascule à l’heure
@@ -308,7 +311,7 @@ chaque minute.
    séparément de l’epoch qui fait foi pour les durées.
    Doute restant sur l’horloge VMI : `horodatage_epoch_ms` d’un
    relevé reconstruit hérite de l’heure interne de la VMI, dont la
-   date est déjà fausse (2018), et on ne sait pas si cette horloge
+   date observée fausse 2018, preuve non conservée index, et on ne sait pas si cette horloge
    suit l’heure d’été ; le CSV seul ne permet pas de le vérifier.
    Après le 28/03/2027, contrôler que le cycle journalier de la
    température extérieure ne se décale pas d’une heure d’un jour à
@@ -345,8 +348,7 @@ chaque minute.
 6. Dictionnaire compagnon et code saison dans l’export : déjà
    publiés pour le CSV analytique au build 157 (schéma v2,
    `saison_code_brut`, `horodatage_epoch_ms`, dictionnaire disant
-   le fuseau du téléphone) ; vérifier le 05/01/2027 ce qui doit en
-   plus accompagner le journal et les instantanés, notamment le
+   le fuseau du téléphone) ; vérifier le 05/01/2027 accompagnement dictionnaire journal, fuseau Europe/Paris déjà codé local, et les instantanés, notamment le
    fuseau Europe/Paris, les décalages UTC `+01:00` / `+02:00`, la
    bascule du 28/03/2027 et les deux régimes de temps du point 3 :
    durées en différences d’epoch UTC, nuit et profil horaire en
@@ -368,23 +370,10 @@ puis les 16–20/12/2026, pas surtout la semaine humide du
 différentes. Ce rejeu 7 h / 19 h tombe dans les fourchettes
 d’ouverture indiquées par Alexis, 7–9 h et 18–20 h : compter
 environ 8 franches sur 30 jours au rejeu cité, marge fragile,
-sans perte importante attendue due à la règle des 3 h, l’heure
-réelle d’ouverture restant journalisée. Extrapoler ce rythme à environ 20
+perte due règle 3 h non calculée dans rejeu cité, heure réelle journalisée. Extrapoler ce rythme à environ 20
 franches sur 75 jours (15/01–31/03/2027) reste fragile.
 
-Clarification renvoyant au critère figé sans le paraphraser, voir docs/regle-mode2-2026-12-18.md section critère a107124 :
-(a) si le seuil absolu est hors couverture, c’est-à-dire stock bas
-sur plus de 80 % des créneaux franches, le seuil relatif devient
-décisif ; ce n’est pas le repli. (b) Si les minimums ne sont pas
-atteints, c’est là que s’appliquent la conclusion « insuffisant »
-et la prolongation. Le chemin le plus probable est donc « absolu
-hors couverture, relatif décisif », avec une issue encore ouverte
-sur les minimums, pas un « insuffisant » acquis. Selon le rejeu, le
-stock bas relatif environ 32 % au rejeu de décembre cité dans état daté : le
-minimum de 5 franches en stock bas relatif devient bien plus
-atteignable qu’avec le seuil absolu, même si atteindre aussi
-5 franches en stock haut et 20 franches au total reste à prouver
-dans l’observation réelle.
+Renvoi critère figé sans paraphrase : docs/regle-mode2-2026-12-18.md section critère a107124. Chiffre 32 % : rejeu décembre non conservé, indéterminé.
 
 ## Dates clés
 - 05/01/2027 : décision déplacement critère puis branchement journal.
@@ -395,65 +384,4 @@ dans l’observation réelle.
   minimums toujours non atteints.
 
 
-**Lot 3 usage quotidien — état au 20/12/2026 : fait en local, non publié, partie
-graphique comprise après feu vert d’Alexis.** Décision du jour en
-haut d’Analyses lisible sans verdict frais : annonce programme et
-âge, prochaine fenêtre, « synchronise pour obtenir un verdict » en
-secondaire ; périmètres étiquetés ; doublons Direct repliés ;
-comparaison saison/mode repliée non comparable ; confirmation
-« Tout retélécharger ». Points de corrélation identifiables au
-toucher avec superposition comptée, sous-échantillonnage
-déterministe un sur k, compteurs et verts sur ensemble complet,
-mention points affichés sur total, nuit sans saison dite
-« nuit non évaluable (saison inconnue) », jamais bloquée, affichage seulement, règle inchangée.
-Courbe Extérieur en double retirée, champ brut conservé/exporté.
-Le lot 3 complet reste gardé en local pendant l’essai réel du lot 2
-(build 159), pour pouvoir attribuer toute surprise à un seul lot.
-Publication du lot 3 seulement après deux ou trois jours d’usage du
-lot 2 sans problème, et sur décision d’Alexis ; rien d’automatique.
-
-Journal simple de l’essai du lot 2, quelques lignes chaque soir,
-matière pour la décision du 05/01/2027. Modèle à recopier :
-
-```text
-AAAA-MM-JJ soir — build 159
-Âge de la base affiché : … h ; chemin apparent : base récente / profil horaire seul
-Verdict : frais / indisponible (« synchronise pour obtenir un verdict ») / autre message : …
-Programme : prochaine fenêtre … / aucune fenêtre ; raison affichée : …
-Surprise ou écart avec l’attendu : … / rien
-```
-
-Retour au build 158 si le lot 2 se comporte mal : pas garanti.
-Android peut refuser d’installer un APK plus ancien par-dessus un
-build plus récent (downgrade). Ne pas désinstaller pour forcer le
-retour sans sauvegarde hors téléphone vérifiée, car la désinstallation
-peut effacer les données locales.
-
-## État local 22/12/2026 — décisions et journal non branché
-
-Décisions choisies le 22/12/2026 : Alexis garde la proposition mode 3
-seulement si ΔHA > 2,5 g/m³, conseil seulement, débit inconnu au volume 337 m³ à
-récupérer au retour dans VMI+, jamais extrapolé. Le reste délégué à
-Blob après avis Groq/Gemini sur extraits publics : nuits douces hors
-hiver non validées ; journal par créneau oui avant le 15/01/2027 ;
-garde-fou 6 °C sur P1 et journalisation P0/P1/préchauffage ; marge
-large/marge juste à l'écran seulement, règle et journal gardent
-franche/limite ; ajouts d'honnêteté sans changer les seuils.
-
-Cœur journal local non publié : définitions référence au moins 3 h,
-confirmation relevé à ±30 min, déduplication par exécution, stockage
-IndexedDB typé préparé, adaptateur programme, confirmation depuis
-historique, exports JSON/CSV. Aucun appel depuis l'interface, aucune
-persistance par l'application, journal pas en service. Branchement
-seulement après sauvegarde hors téléphone, mode dégradé visible,
-export Données et test Pixel.
-
-Stock lent local non branché : humidité absolue salon Magnus,
-tau environ 19,5 h, chauffe 40 h, absolu 9 g/m³, relatif quantile
-25 % sur 7 jours après 7 jours plus 40 h, indisponible si plus de
-20 % de trous horaires. Critère figé inchangé.
-
-Corrections locales 22/12/2026 non publiées : vacances Oui/Non,
-doublon octet 38 retiré, écran erreur sans suggestion d'effacement,
-valeurs non finies refusées dans la règle mode 2, mode 3 observé en
-mai 2026 volume 200 m³, inconnu volume 337 m³, dictionnaire CSV local remis au niveau de preuve, écart avec build 157 publié : définitions inconnues/supposées précisées, schéma v2 36 colonnes inchangé, marge large/marge juste à l'écran.
+États datés 20 et 22/12 : voir docs/etat-2026-12-25.md.
