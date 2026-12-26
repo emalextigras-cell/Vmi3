@@ -233,7 +233,7 @@ export function TimeChart({ title, unit, series, yMin, yMax, note }: Props): Rea
                 <g key={f}>
                   <line x1={PAD.left} x2={W - PAD.right} y1={yy} y2={yy} className="grid-line" />
                   <text x={PAD.left - 4} y={yy + 4} textAnchor="end" className="axis-label">
-                    {value.toFixed(Math.abs(value) < 10 ? 1 : 0)}
+                    {value.toFixed(Math.abs(value) < 10 ? 1 : 0).replace('.', ',')}
                   </text>
                 </g>
               );
