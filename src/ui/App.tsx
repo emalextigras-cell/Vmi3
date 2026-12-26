@@ -25,7 +25,8 @@ import {
   BACKUP_MAX_FILE_BYTES, BACKUP_MAX_JSON_BYTES, makeBackup, parseBackup,
 } from '../domain/reports';
 import { DataOperationLock, type DataOperation } from '../domain/data-operation';
-import { analysisRowsChanged } from '../domain/analysis-cache';
+import { analysisRowsChanged, snapshotAnalysisRows } from '../domain/analysis-cache';
+import { backupExportAllowed, importedLoadExclusion } from '../domain/backup-export';
 import { dedupeRecords } from '../domain/records';
 import { exportFile, type ExportAction, type PeriodId } from './common';
 import {
@@ -255,9 +256,11 @@ export function App(): React.JSX.Element {
   // donc la dernière référence utile hors transfert, et on ne la
   // remplace que si le contenu change réellement.
   const analysisRowsRef = useRef(storedRows);
+  const analysisSignatureRef = useRef(snapshotAnalysisRows(storedRows));
   if (history.status !== 'downloading'
-    && analysisRowsChanged(analysisRowsRef.current, storedRows)) {
+    && analysisRowsChanged(analysisSignatureRef.current, storedRows)) {
     analysisRowsRef.current = storedRows;
+    analysisSignatureRef.current = snapshotAnalysisRows(storedRows);
   }
   const analysisRows = analysisRowsRef.current;
 
@@ -492,7 +495,7 @@ export function App(): React.JSX.Element {
             thresholds: loadThresholds(),
             analysisFloor,
             clockJournal: await loadClockJournal(),
-          }, importedLoadOk ? [] : ['Relevés importés illisibles non inclus : lecture initiale échouée, historique BLE seul sauvegardé.']);
+          }, importedLoadOk ? [] : [importedLoadExclusion(imported.length)]);
         const json = JSON.stringify(backup, null, 2);
         const bytes = new TextEncoder().encode(json).length;
         const mib = (bytes / (1024 * 1024)).toFixed(1).replace('.', ',');
@@ -741,7 +744,7 @@ export function App(): React.JSX.Element {
           analysisFloor={analysisFloor} floorExcluded={floored.excludedCount}
           onAnalysisFloorChange={(floor) => { setAnalysisFloor(floor); saveAnalysisFloor(floor); }}
           forecast={forecast} forecastTried={forecastTried} conditions={conditions}
-          connected={connected}
+          connected={connected} onThresholdsChange={setThresholds}
           liveConditionsAt={snap.data.roomAcceptedAt !== undefined
             && snap.data.incomingAcceptedAt !== undefined
             ? Math.min(snap.data.roomAcceptedAt, snap.data.incomingAcceptedAt)
@@ -766,7 +769,7 @@ export function App(): React.JSX.Element {
             dataReady={dataLoaded && importedLoadOk
               && history.status !== 'downloading'}
             lastBackupExportAt={lastBackupExportAt}
-            backupReady={dataLoaded && history.status !== 'downloading'}
+            backupReady={backupExportAllowed(dataLoaded, history.status === 'downloading')}
             thresholds={thresholds}
             overview={overview} periodSelection={selection} />
         </>
