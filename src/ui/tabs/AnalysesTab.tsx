@@ -22,7 +22,7 @@ export function AnalysesTab({
   selection, onSelectionChange, availableRange, drying, motor,
   regulation, recentRows, analysisFloor, floorExcluded,
   onAnalysisFloorChange,
-  forecast, forecastTried, conditions, connected, liveConditionsAt,
+  forecast, forecastTried, conditions, connected, liveConditionsAt, onThresholdsChange,
 }: {
   period: PeriodId; setPeriod: (p: PeriodId) => void;
   periodRows: { rows: PreparedRow[]; quality: QualityReport };
@@ -51,6 +51,7 @@ export function AnalysesTab({
   conditions?: ConditionsSnapshot | null | undefined;
   connected?: boolean | undefined;
   liveConditionsAt?: number | undefined;
+  onThresholdsChange?: ((thresholds: import('../../domain/regulation').TrialThresholds) => void) | undefined;
 }): React.JSX.Element {
   const effective = selection ?? presetPeriod(period);
   return (
@@ -65,7 +66,7 @@ export function AnalysesTab({
           forecast={forecast ?? null} forecastTried={forecastTried ?? false}
           conditions={conditions ?? null}
           connected={connected ?? false}
-          liveConditionsAt={liveConditionsAt} />
+          liveConditionsAt={liveConditionsAt} onThresholdsChange={onThresholdsChange} />
       )}
 
           {analysisFloor && onAnalysisFloorChange && (

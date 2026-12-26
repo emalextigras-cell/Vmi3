@@ -480,6 +480,16 @@ export function saveThresholds(thresholds: TrialThresholds): void {
   try { localStorage.setItem(THRESHOLDS_KEY, JSON.stringify(thresholds)); } catch { /* affichage */ }
 }
 
+/** Enregistre puis remonte à App : le rapport ne garde pas d'anciens seuils. */
+export function commitThresholds(
+  next: TrialThresholds,
+  onChange?: ((thresholds: TrialThresholds) => void) | undefined,
+  save: (thresholds: TrialThresholds) => void = saveThresholds,
+): void {
+  save(next);
+  onChange?.(next);
+}
+
 /** Débit nominal rapporté par la VMI selon mode + palier de vitesse,
  * table établie sur les relevés d'Alexis (97,8 % exacts, exceptions =
  * transitions). Débit théorique constructeur, pas mesuré dans les

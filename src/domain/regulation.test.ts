@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { VmiRecord } from './records';
 import { prepareRows } from './quality';
 import {
-  applyAnalysisFloor, dailyProgramme, fetchForecast, forecastAgeLabel, nominalAirflow,
+  applyAnalysisFloor, commitThresholds, dailyProgramme, fetchForecast, forecastAgeLabel, nominalAirflow,
   parseAnalysisFloor, parseOpenMeteo, parseThresholds,
   regulationSummary, startVerdict, summarizeBySeasonMode,
   thresholdsDifferFromFrozenBase, thresholdsToDraft, validateThresholdDraft,
@@ -888,6 +888,13 @@ describe('lot 2 : états périmés et seuils sûrs', () => {
     // Réglage stocké hors bornes : repli défaut pour cette clé.
     expect(parseThresholds(JSON.stringify({ minSalonTempC: 0 })).minSalonTempC)
       .toBe(19);
+    // Régression lot 3 : appliquer dans Analyses remonte à App,
+    // sinon le rapport garde les anciens seuils jusqu'au redémarrage.
+    const next = { ...DEFAULT_THRESHOLDS, minSalonTempC: 18.5 };
+    const seen: string[] = [];
+    commitThresholds(next, (v) => seen.push(`app:${v.minSalonTempC}`),
+      (v) => seen.push(`save:${v.minSalonTempC}`));
+    expect(seen).toEqual(['save:18.5', 'app:18.5']);
   });
 
   it('verdict gaté sur valeur acceptée périmée, wording explicite', () => {

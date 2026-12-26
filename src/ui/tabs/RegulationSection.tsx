@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import type { PreparedRow } from '../../domain/quality';
 import {
   dailyProgramme, DEFAULT_THRESHOLDS, forecastAgeLabel, loadThresholds,
-  nominalAirflow, saveThresholds, startVerdict, summarizeBySeasonMode,
+  commitThresholds, nominalAirflow, startVerdict, summarizeBySeasonMode,
   thresholdsDifferFromFrozenBase, thresholdsToDraft, validateThresholdDraft,
   visibleProgrammeBlockers,
   WEATHER_PLACE,
@@ -31,7 +31,7 @@ const hourOnly = (t: number): string =>
  */
 export function RegulationSection({
   regulation, recentRows, forecast, forecastTried, conditions,
-  connected, liveConditionsAt,
+  connected, liveConditionsAt, onThresholdsChange,
 }: {
   regulation: RegulationSummary | null;
   recentRows: PreparedRow[];
@@ -47,6 +47,7 @@ export function RegulationSection({
    * déclarer fraîches des mesures salon/entrant anciennes.
    */
   liveConditionsAt: number | undefined;
+  onThresholdsChange?: ((thresholds: TrialThresholds) => void) | undefined;
 }): React.JSX.Element {
   const [thresholds, setThresholds] = useState<TrialThresholds>(() => loadThresholds());
   const [draft, setDraft] = useState(() => thresholdsToDraft(loadThresholds()));
@@ -106,7 +107,7 @@ export function RegulationSection({
     }
     setThresholds(next);
     setDraft(thresholdsToDraft(next));
-    saveThresholds(next);
+    commitThresholds(next, onThresholdsChange);
     setThresholdMessage('Seuils appliqués.');
   };
   const applyDraft = (): void => {
