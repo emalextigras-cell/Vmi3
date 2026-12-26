@@ -1,5 +1,8 @@
 # Vmi3 — à lire d'abord
 
+Conseil seulement, aucun pilotage : lecture et compréhension d'une VMI Ventilairsec Purevent, Alexis choisit le mode.
+État daté à lire d'abord : docs/etat-2026-12-25.md, prochaine échéance essai build 159 retour Alexis puis journal avant 15/01/2027.
+
 Lecteur visé : Alexis Malgras, propriétaire de la VMI, ou Blob, son
 assistant, ayant tout oublié, en mars 2027 ou 2028.
 Index stable, état daté séparé : docs/etat-2026-12-25.md
