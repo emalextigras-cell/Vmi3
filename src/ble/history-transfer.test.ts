@@ -332,3 +332,14 @@ describe('transfert historique : lignes manquées après coupure (audit point 1)
     expect(snap.store.rows.every((r) => r.partial)).toBe(true);
   });
 });
+
+describe('restauration historique refusée', () => {
+  it('ne compte pas les lignes refusées comme écartées invalides', async () => {
+    const { transfer } = makeTransfer([], { announced: 0, rows: [] });
+    const first = transfer.restoreLines([line('04/01/2026 10:00:00', 44)], null);
+    const refused = await transfer.restoreLines([line('03/01/2026 10:00:00', 43)], null);
+    await first;
+    expect(refused.refused).toBeTruthy();
+    expect(refused.rejected).toBe(0);
+  });
+});

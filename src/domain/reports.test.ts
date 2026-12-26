@@ -211,6 +211,7 @@ describe('sauvegarde v6 : réglages, inclusion partielle, bilan restauration', (
     expect(backup.contents.excluded).toEqual([]);
     const restored = parseBackup(JSON.stringify(backup));
     expect(restored.settings).toEqual(settings);
+    expect(makeBackup([], ['h'], null, [], settings, ['Imports illisibles non inclus.']).contents.excluded).toContain('Imports illisibles non inclus.');
     expect(restored.report.manifestDiscrepancies).toEqual([]);
   });
 

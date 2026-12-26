@@ -654,7 +654,7 @@ export class HistoryTransfer {
       const refused = 'Restauration historique refusée pendant un transfert '
         + 'ou une autre opération de données.';
       this.deps.log('history.storage', refused);
-      return { added: 0, saved: false, rejected: lines.length, refused };
+      return { added: 0, saved: false, rejected: 0, refused };
     }
     this.mutating = true;
     try {
@@ -662,7 +662,7 @@ export class HistoryTransfer {
       await this.pendingPersist?.catch(() => undefined);
       if (this.assembler || this.starting) {
         const refused = 'Restauration historique refusée : un transfert a démarré.';
-        return { added: 0, saved: false, rejected: lines.length, refused };
+        return { added: 0, saved: false, rejected: 0, refused };
       }
       let rejected = 0;
       const rows = lines.flatMap((item) => {

@@ -290,6 +290,7 @@ export function makeBackup(
   historyHeader: string | null,
   sourceArchives?: BackupSourceArchive[],
   settings?: BackupSettings | null,
+  extraExcluded: string[] = [],
 ): BackupV6 {
   const records = dedupeRecords(importedRecords).records;
   const byLine = new Map<string, BackupHistoryRow>();
@@ -301,7 +302,7 @@ export function makeBackup(
   }
   const historyRows = [...byLine.values()];
   const lines = historyRows.map((r) => r.line);
-  const excluded: string[] = [];
+  const excluded: string[] = [...extraExcluded];
   const includedSettings = settings ? {
     thresholds: { ...settings.thresholds },
     analysisFloor: { ...settings.analysisFloor },
