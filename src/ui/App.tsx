@@ -255,8 +255,12 @@ export function App(): React.JSX.Element {
   // recalculait toute la chaîne d'analyse pendant le flood. On garde
   // donc la dernière référence utile hors transfert, et on ne la
   // remplace que si le contenu change réellement.
-  const analysisRowsRef = useRef(storedRows);
-  const analysisSignatureRef = useRef(snapshotAnalysisRows(storedRows));
+  // [] des deux côtés : useRef évalue son argument à chaque rendu,
+  // snapshotAnalysisRows(storedRows) recopierait donc les lignes même
+  // pendant un transfert. Hors transfert, le bloc ci-dessous remplit
+  // les deux refs avant la lecture de analysisRows.
+  const analysisRowsRef = useRef<typeof storedRows>([]);
+  const analysisSignatureRef = useRef<ReturnType<typeof snapshotAnalysisRows>>([]);
   if (history.status !== 'downloading'
     && analysisRowsChanged(analysisSignatureRef.current, storedRows)) {
     analysisRowsRef.current = storedRows;

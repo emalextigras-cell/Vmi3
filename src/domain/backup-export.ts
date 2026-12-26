@@ -11,8 +11,9 @@ export function importedLoadExclusion(importedCount: number): string {
 /**
  * L'export de sauvegarde reste permis malgré des imports illisibles :
  * seuls le chargement initial et un transfert en cours le bloquent.
- * App l'utilise pour backupReady et runDataOperation
- * (allowImportedLoadFailure) ; les autres opérations restent bloquées.
+ * App l'utilise pour backupReady seulement. runDataOperation ne
+ * l'appelle pas : l'export lui passe séparément
+ * allowImportedLoadFailure ; les autres opérations restent bloquées.
  */
 export function backupExportAllowed(
   dataLoaded: boolean, downloading: boolean,
