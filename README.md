@@ -52,8 +52,9 @@ fraîcheur par flux Bluetooth et filtre anti-saut signalé.
   (`native.ts`), wake lock, timeouts par étape, aucune reconnexion auto.
 - `src/domain/` — relevés, psychrométrie, qualité, analyses, import
   (CSV quoté compris), rapports/sauvegardes, stockage IndexedDB.
-- `src/ui/` — coquille React (`App.tsx`) + un composant par onglet
-  (`ui/tabs/` : Accueil, Direct, Historique, Analyses, Données, Diagnostic),
+- `src/ui/` — coquille React (`App.tsx`) + composants d'onglets et de
+  sections (`ui/tabs/` : Accueil, Graphiques, Analyses, Historique et
+  Données, plus Direct et Diagnostic repliés dans l'Accueil),
   éléments partagés (`ui/common.tsx`), graphiques SVG sans dépendance.
 
 Stockage : historique BLE, imports et archives sources originales
