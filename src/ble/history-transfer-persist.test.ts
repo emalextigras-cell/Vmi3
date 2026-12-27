@@ -12,7 +12,7 @@ const storage = vi.hoisted(() => ({
   loadBleHistory: vi.fn(),
   clearBleHistory: vi.fn(),
   loadClockJournal: vi.fn(async () => []),
-  appendClockJournalEntry: vi.fn(async (entry: unknown) => [entry]),
+  appendClockJournalEntry: vi.fn(async (entry: unknown) => ({ ok: true, entries: [entry] })),
 }));
 
 vi.mock('../domain/storage', () => storage);

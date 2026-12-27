@@ -563,31 +563,88 @@ export function base64ToBuffer(base64: string): ArrayBuffer {
 
 // --- Journal du décalage d'horloge historique ---
 
-export async function loadClockJournal(): Promise<ClockJournalEntry[]> {
+/**
+ * Lecture stricte du journal d'horloge : ok=false si la lecture échoue,
+ * si la valeur stockée n'est pas un tableau, ou si une entrée du tableau
+ * est invalide. Une clé absente est un journal vide légitime (premier
+ * lancement). Sans cette distinction, une lecture échouée devenait une
+ * liste vide, puis l'écriture suivante remplaçait le journal existant
+ * par cette liste incomplète (perte silencieuse, constat Copilot du
+ * 27/12/2026 vérifié dans le code). Les entrées valides sont rendues
+ * même si ok=false, pour l'affichage seulement.
+ */
+function parseClockJournal(value: unknown): {
+  ok: boolean; entries: ClockJournalEntry[];
+} {
+  if (value === undefined) return { ok: true, entries: [] };
+  if (!Array.isArray(value)) return { ok: false, entries: [] };
+  const entries = value.filter(isClockJournalEntry);
+  return { ok: entries.length === value.length, entries };
+}
+
+export async function loadClockJournalStrict(): Promise<{
+  ok: boolean; entries: ClockJournalEntry[];
+}> {
   try {
     const value = await transact(['kv'], 'readonly', (tx) => (
       requestToPromise(tx.objectStore('kv').get(CLOCK_JOURNAL_KEY))));
-    return Array.isArray(value) ? value.filter(isClockJournalEntry) : [];
-  } catch { return []; }
+    return parseClockJournal(value);
+  } catch { return { ok: false, entries: [] }; }
+}
+
+export async function loadClockJournal(): Promise<ClockJournalEntry[]> {
+  return (await loadClockJournalStrict()).entries;
+}
+
+function dedupeClockJournal(
+  entries: readonly ClockJournalEntry[],
+): ClockJournalEntry[] {
+  const byKey = new Map<string, ClockJournalEntry>();
+  for (const entry of entries) {
+    byKey.set(`${entry.receivedAt}|${entry.rawDate}|${entry.rawTimestamp}`, entry);
+  }
+  return [...byKey.values()]
+    .sort((a, b) => a.receivedAt - b.receivedAt)
+    .slice(-CLOCK_JOURNAL_MAX);
+}
+
+/**
+ * Lecture-modification-écriture en une seule transaction IndexedDB :
+ * un ajout et une fusion simultanés ne peuvent plus lire le même état
+ * puis s'écraser l'un l'autre. Si le journal local est illisible ou
+ * contient une entrée invalide, rien n'est écrit et seules les entrées
+ * de repli sont rendues, à afficher sans prétendre qu'elles sont
+ * sauvées. Si l'écriture échoue, la série calculée est rendue avec
+ * ok=false, pour l'affichage de session seulement.
+ */
+async function updateClockJournal(
+  transform: (local: ClockJournalEntry[]) => ClockJournalEntry[],
+  fallback: ClockJournalEntry[],
+): Promise<{ ok: boolean; entries: ClockJournalEntry[] }> {
+  let computed: ClockJournalEntry[] | null = null;
+  try {
+    const result = await transact(['kv'], 'readwrite', async (tx) => {
+      const value = await requestToPromise(
+        tx.objectStore('kv').get(CLOCK_JOURNAL_KEY));
+      const local = parseClockJournal(value);
+      if (!local.ok) return { ok: false, entries: fallback };
+      computed = transform(local.entries);
+      tx.objectStore('kv').put(computed, CLOCK_JOURNAL_KEY);
+      return { ok: true, entries: computed };
+    });
+    return result;
+  } catch {
+    return { ok: false, entries: computed ?? fallback };
+  }
 }
 
 /** Fusionne un journal restauré avec le journal local, borné et dédupliqué. */
 export async function mergeClockJournal(
   restored: readonly ClockJournalEntry[],
 ): Promise<{ ok: boolean; entries: ClockJournalEntry[] }> {
-  const byKey = new Map<string, ClockJournalEntry>();
-  for (const entry of [...await loadClockJournal(), ...restored]) {
-    byKey.set(`${entry.receivedAt}|${entry.rawDate}|${entry.rawTimestamp}`, entry);
-  }
-  const entries = [...byKey.values()]
-    .sort((a, b) => a.receivedAt - b.receivedAt)
-    .slice(-CLOCK_JOURNAL_MAX);
-  try {
-    await transact(['kv'], 'readwrite', async (tx) => {
-      tx.objectStore('kv').put(entries, CLOCK_JOURNAL_KEY);
-    });
-    return { ok: true, entries };
-  } catch { return { ok: false, entries }; }
+  return updateClockJournal(
+    (local) => dedupeClockJournal([...local, ...restored]),
+    dedupeClockJournal(restored));
 }
 
 /** Date du dernier export de sauvegarde lancé (pas une preuve de conservation). */
@@ -602,17 +659,18 @@ export function saveLastBackupExportAt(at: number): void {
   try { localStorage.setItem(LAST_BACKUP_EXPORT_KEY, String(at)); } catch { /* affichage */ }
 }
 
-/** Ajoute une entrée au journal persistant ; retourne la série à jour. */
+/**
+ * Ajoute une entrée au journal persistant. ok=false si la lecture ou
+ * l'écriture échoue : dans ce cas rien n'est écrasé, et les entrées
+ * rendues sont à afficher comme non enregistrées, pas comme sauvées.
+ * Lecture échouée : seule la nouvelle entrée est rendue, l'appelant
+ * garde son journal affiché et y fusionne cette entrée.
+ */
 export async function appendClockJournalEntry(
   entry: ClockJournalEntry,
-): Promise<ClockJournalEntry[]> {
-  const next = appendClockJournal(await loadClockJournal(), entry);
-  try {
-    await transact(['kv'], 'readwrite', async (tx) => {
-      tx.objectStore('kv').put(next, CLOCK_JOURNAL_KEY);
-    });
-  } catch { /* série rendue en mémoire, réessai au prochain transfert */ }
-  return next;
+): Promise<{ ok: boolean; entries: ClockJournalEntry[] }> {
+  return updateClockJournal(
+    (local) => appendClockJournal(local, entry), [entry]);
 }
 
 // --- Journal décisions mode 2 : stockage typé, NON branché à l'UI ---

@@ -20,7 +20,7 @@ import {
   type HistorySaveResult,
 } from '../domain/storage';
 import {
-  makeClockJournalEntry, type ClockJournalEntry,
+  makeClockJournalEntry, CLOCK_JOURNAL_MAX, type ClockJournalEntry,
 } from '../domain/clock-journal';
 import type { HistorySnapshot } from './types';
 import { errorMessage, sleep } from './session-helpers';
@@ -155,8 +155,22 @@ export class HistoryTransfer {
    * 'loading' puis émet dès que l'historique est là ; tout échec reste
    * visible (storageError) et les lignes récupérables sont affichées.
    */
+  /** Fusion d'affichage du journal : dédupliquée, triée, bornée au plafond. */
+  private mergeDisplayedClockJournal(
+    entries: readonly ClockJournalEntry[],
+  ): void {
+    const byKey = new Map(this.clockJournal.map((e) => [
+      `${e.receivedAt}|${e.rawDate}|${e.rawTimestamp}`, e]));
+    for (const e of entries) {
+      byKey.set(`${e.receivedAt}|${e.rawDate}|${e.rawTimestamp}`, e);
+    }
+    this.clockJournal = [...byKey.values()]
+      .sort((a, b) => a.receivedAt - b.receivedAt)
+      .slice(-CLOCK_JOURNAL_MAX);
+  }
+
   private async load(): Promise<void> {
-    this.clockJournal = await loadClockJournal();
+    this.mergeDisplayedClockJournal(await loadClockJournal());
     const result = await loadBleHistory(this.legacyStorage());
     this.store = result.store;
     this.state = {
@@ -484,8 +498,19 @@ export class HistoryTransfer {
           + `date brute ${entry.rawDate} : écart d'heure du jour `
           + `${entry.timeOfDayAdvanceMinutes >= 0 ? '+' : ''}${entry.timeOfDayAdvanceMinutes} min `
           + '(journalisé, aucune correction appliquée)');
-        void appendClockJournalEntry(entry).then((journal) => {
-          this.clockJournal = journal;
+        void appendClockJournalEntry(entry).then((result) => {
+          // Fusion avec le journal déjà affiché : si la lecture ou
+          // l'écriture a échoué, l'écran garde les anciennes entrées
+          // plus la nouvelle, et le journal dit qu'elle n'est pas
+          // enregistrée durablement au lieu de la montrer sauvée.
+          this.mergeDisplayedClockJournal(result.entries);
+          if (!result.ok) {
+            this.deps.log('history.clock',
+              'journal d’horloge NON enregistré durablement '
+              + '(lecture ou écriture IndexedDB échouée) : entrée '
+              + 'visible cette session seulement, anciennes entrées '
+              + 'conservées telles quelles dans le stockage');
+          }
           this.deps.emit();
         }).catch(() => undefined);
       }
@@ -702,8 +727,13 @@ export class HistoryTransfer {
   async mergeRestoredClockJournal(
     entries: readonly ClockJournalEntry[],
   ): Promise<boolean> {
+    // Attendre le chargement initial : sinon sa fin tardive pourrait
+    // recouvrir à l'écran le journal restauré déjà fusionné.
+    await this.ready;
     const merged = await mergeClockJournal(entries);
-    this.clockJournal = merged.entries;
+    // Même fusion d'affichage qu'à l'ajout : un échec de lecture ne
+    // doit pas faire disparaître de l'écran le journal déjà connu.
+    this.mergeDisplayedClockJournal(merged.entries);
     this.deps.emit();
     return merged.ok;
   }

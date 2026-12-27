@@ -21,6 +21,20 @@ describe('journal du décalage d’horloge historique', () => {
       .timeOfDayAdvanceMinutes).toBe(30);
   });
 
+  it('validateur : écart hors intervalle documenté refusé', () => {
+    const entry = makeClockJournalEntry(1_000, 'x', 1_000, null);
+    expect(isClockJournalEntry(
+      { ...entry, timeOfDayAdvanceMinutes: 720 })).toBe(true);
+    expect(isClockJournalEntry(
+      { ...entry, timeOfDayAdvanceMinutes: -720 })).toBe(false);
+    expect(isClockJournalEntry(
+      { ...entry, timeOfDayAdvanceMinutes: 721 })).toBe(false);
+    expect(isClockJournalEntry({ ...entry, durationDays: 0 })).toBe(true);
+    expect(isClockJournalEntry({ ...entry, durationDays: null })).toBe(true);
+    expect(isClockJournalEntry({ ...entry, durationDays: -1 })).toBe(false);
+    expect(isClockJournalEntry({ ...entry, durationDays: 1.5 })).toBe(false);
+  });
+
   it('série bornée aux entrées les plus récentes', () => {
     let entries = [] as ReturnType<typeof makeClockJournalEntry>[];
     for (let i = 0; i < CLOCK_JOURNAL_MAX + 5; i++) {

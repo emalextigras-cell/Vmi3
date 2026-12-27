@@ -53,9 +53,12 @@ export function isClockJournalEntry(value: unknown): value is ClockJournalEntry 
     && typeof e.rawDate === 'string'
     && typeof e.rawTimestamp === 'number' && Number.isFinite(e.rawTimestamp)
     && (e.durationDays === null
-      || (typeof e.durationDays === 'number' && Number.isFinite(e.durationDays)))
+      || (typeof e.durationDays === 'number'
+        && Number.isInteger(e.durationDays) && e.durationDays >= 0))
     && typeof e.timeOfDayAdvanceMinutes === 'number'
-    && Number.isFinite(e.timeOfDayAdvanceMinutes);
+    && Number.isFinite(e.timeOfDayAdvanceMinutes)
+    && e.timeOfDayAdvanceMinutes > -720
+    && e.timeOfDayAdvanceMinutes <= 720;
 }
 
 /** Ajoute une entrée, triée par réception, bornée aux plus récentes. */

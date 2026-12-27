@@ -17,8 +17,8 @@ import { latestConditions } from '../domain/conditions';
 import { latestSettings } from '../domain/settings';
 import { IMPORT_LIMITS, importFile, sha256Hex, type ImportReport } from '../domain/import';
 import {
-  backupExportGate, base64ToBuffer, bufferToBase64, getArchive, listArchives, loadClockJournal,
-  loadImportedRecords, loadLastBackupExportAt, saveArchiveChecked,
+  backupExportGate, base64ToBuffer, bufferToBase64, getArchive, listArchives,
+  loadClockJournalStrict, loadImportedRecords, loadLastBackupExportAt, saveArchiveChecked,
   saveImportedRecords, saveLastBackupExportAt, type SourceArchive,
 } from '../domain/storage';
 import {
@@ -494,11 +494,17 @@ export function App(): React.JSX.Element {
             + `attendue(s) illisible(s) ou introuvable(s) (${missing.join(', ')}). `
             + 'Aucune sauvegarde incomplète n’a été produite.');
         }
+        const clockJournal = await loadClockJournalStrict();
+        if (!clockJournal.ok) {
+          throw new Error('Export de sauvegarde interrompu : journal d’horloge '
+            + 'illisible ou corrompu, une sauvegarde complète ne peut pas être '
+            + 'garantie. Aucune sauvegarde incomplète n’a été produite.');
+        }
         const backup = makeBackup(
           imported, storedRows, history.store.header, fullArchives, {
             thresholds: loadThresholds(),
             analysisFloor,
-            clockJournal: await loadClockJournal(),
+            clockJournal: clockJournal.entries,
           }, importedLoadOk ? [] : [importedLoadExclusion(imported.length)]);
         const json = JSON.stringify(backup, null, 2);
         const bytes = new TextEncoder().encode(json).length;
