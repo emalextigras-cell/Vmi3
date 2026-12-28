@@ -12,6 +12,16 @@ export interface ChartPoint {
   v: number | null;
   /** Valeur présente mais exclue par le contrôle qualité (placeholder/pic). */
   excluded?: boolean;
+  /**
+   * Posés par l'échantillonnage temporel sur chaque point dessiné :
+   * rupture (vrai trou) ou liaison pointillée (valeurs exclues entre
+   * les deux mesures) avant ce point, les deux à false dans un même
+   * segment d'origine. Sans eux, l'écart entre points échantillonnés
+   * serait relu comme un trou, ou une liaison pointillée deviendrait
+   * un trait plein.
+   */
+  breakBefore?: boolean;
+  bridgeBefore?: boolean;
 }
 
 export interface ChartSeries {
@@ -35,20 +45,81 @@ export function timeChartStep(
 
 /**
  * Points temporels réellement dessinés, bornés à maxShown au total.
- * Un marqueur nul par suite de valeurs exclues est gardé pour ne pas
- * transformer une liaison pointillée en trait plein ; si ces marqueurs
- * dépassent à eux seuls la borne, ils sont échantillonnés aussi.
+ *
+ * L'échantillonnage se fait par segments d'origine (voir
+ * buildSegments), pas par pas d'indice sur la série brute : un pas
+ * d'indice perdait le dernier point, les mesures isolées (marqueurs),
+ * transformait les liaisons pointillées en trait plein quand les
+ * marqueurs nuls dépassaient la borne, et créait de fausses ruptures
+ * quand l'écart entre points échantillonnés dépassait le seuil de
+ * trou. Ici, le premier et le dernier point de chaque segment sont
+ * gardés en priorité (donc le dernier point de la série et chaque
+ * mesure isolée), le reste du budget remplit l'intérieur des segments
+ * de façon déterministe, et la nature de la liaison avant chaque point
+ * dessiné (rupture ou pointillés) est portée par breakBefore /
+ * bridgeBefore plutôt que par des marqueurs nuls échantillonnés.
+ * Si les extrémités de segments dépassent à elles seules la borne,
+ * elles sont échantillonnées régulièrement, première et dernière
+ * comprises ; une liaison dont une extrémité a été écartée devient
+ * une rupture, jamais un trait plein inventé.
  */
 export function deterministicShownTimePoints(
   points: readonly ChartPoint[], maxShown = TIME_CHART_MAX_SHOWN,
+  breakMs?: number,
 ): ChartPoint[] {
+  if (maxShown <= 0) return [];
   if (points.length <= maxShown) return [...points];
-  const step = timeChartStep(points.length, maxShown);
-  const candidates = points.filter((point, index) => index % step === 0
-    || (point.v === null && points[index - 1]?.v !== null));
-  if (candidates.length <= maxShown) return candidates;
-  return Array.from({ length: maxShown }, (_, index) =>
-    candidates[Math.floor(index * candidates.length / maxShown)]!);
+  const threshold = breakMs
+    ?? breakThresholdMs([{ label: '', color: '', points: [...points] }]);
+  const { segments, bridges } = segmentIndices(points, threshold);
+  const segmentOf = new Map<number, number>();
+  segments.forEach((segment, id) => {
+    for (const index of segment) segmentOf.set(index, id);
+  });
+  const bridgePairs = new Set(bridges.map(([a, b]) => `${a}:${b}`));
+  const mandatory: number[] = [];
+  const interior: number[] = [];
+  for (const segment of segments) {
+    mandatory.push(segment[0]!);
+    if (segment.length > 1) mandatory.push(segment[segment.length - 1]!);
+    interior.push(...segment.slice(1, -1));
+  }
+  if (mandatory.length === 0) return [];
+  const selected = new Set<number>();
+  if (mandatory.length > maxShown) {
+    if (maxShown === 1) {
+      selected.add(mandatory[mandatory.length - 1]!);
+    } else {
+      for (let i = 0; i < maxShown; i++) {
+        selected.add(mandatory[
+          Math.floor(i * (mandatory.length - 1) / (maxShown - 1))]!);
+      }
+    }
+  } else {
+    for (const index of mandatory) selected.add(index);
+    const fill = Math.min(maxShown - selected.size, interior.length);
+    for (let i = 0; i < fill; i++) {
+      selected.add(interior[Math.floor((i + 0.5) * interior.length / fill)]!);
+    }
+  }
+  const ordered = [...selected].sort((a, b) => a - b);
+  return ordered.map((index, position) => {
+    // Les deux drapeaux sont toujours posés, même à false : leur
+    // présence dit à buildSegments que la liaison a déjà été décidée
+    // sur la série d'origine et que l'écart entre points dessinés
+    // (qui peut dépasser le seuil de trou) ne doit pas être relu.
+    const point: ChartPoint = {
+      ...points[index]!, breakBefore: false, bridgeBefore: false,
+    };
+    if (position > 0) {
+      const previous = ordered[position - 1]!;
+      if (segmentOf.get(previous) !== segmentOf.get(index)) {
+        if (bridgePairs.has(`${previous}:${index}`)) point.bridgeBefore = true;
+        else point.breakBefore = true;
+      }
+    }
+    return point;
+  });
 }
 
 interface Props {
@@ -72,36 +143,54 @@ export interface ChartSegments {
 }
 
 /**
- * Découpe une série en segments. Entre deux mesures valides :
+ * Découpe une série en segments, par indices. Entre deux mesures
+ * valides :
  * - écart > breakMs : vrai trou, rupture, aucune liaison ;
  * - valeurs exclues/absentes entre elles : liaison pointillée (ce n'est
  *   pas une mesure, juste un repère visuel) ;
  * - sinon : trait plein.
+ * Sur une série échantillonnée, breakBefore / bridgeBefore portent la
+ * décision prise sur la série d'origine : l'écart entre points
+ * dessinés n'est alors plus relu comme un trou.
  */
-export function buildSegments(points: ChartPoint[], breakMs: number): ChartSegments {
-  const solid: { t: number; v: number }[][] = [];
-  const bridges: ChartSegments['bridges'] = [];
-  let current: { t: number; v: number }[] = [];
-  let prev: { t: number; v: number } | null = null;
+function segmentIndices(
+  points: readonly ChartPoint[], breakMs: number,
+): { segments: number[][]; bridges: [number, number][] } {
+  const segments: number[][] = [];
+  const bridges: [number, number][] = [];
+  let current: number[] = [];
+  let prev: number | null = null;
   let gapBetween = false;
-  for (const p of points) {
-    if (p.v === null) { gapBetween = true; continue; }
-    const point = { t: p.t, v: p.v };
-    if (prev !== null && point.t - prev.t > breakMs) {
-      if (current.length) solid.push(current);
-      current = [point];
-    } else if (prev !== null && gapBetween) {
-      if (current.length) solid.push(current);
-      bridges.push([prev, point]);
-      current = [point];
+  points.forEach((p, index) => {
+    if (p.v === null) { gapBetween = true; return; }
+    const decided = p.breakBefore !== undefined || p.bridgeBefore !== undefined;
+    if (prev !== null && (p.breakBefore
+      || (!decided && p.t - points[prev]!.t > breakMs))) {
+      if (current.length) segments.push(current);
+      current = [index];
+    } else if (prev !== null && (p.bridgeBefore || (!decided && gapBetween))) {
+      if (current.length) segments.push(current);
+      bridges.push([prev, index]);
+      current = [index];
     } else {
-      current.push(point);
+      current.push(index);
     }
-    prev = point;
+    prev = index;
     gapBetween = false;
-  }
-  if (current.length) solid.push(current);
-  return { solid, bridges };
+  });
+  if (current.length) segments.push(current);
+  return { segments, bridges };
+}
+
+export function buildSegments(points: ChartPoint[], breakMs: number): ChartSegments {
+  const { segments, bridges } = segmentIndices(points, breakMs);
+  const at = (index: number): { t: number; v: number } =>
+    ({ t: points[index]!.t, v: points[index]!.v! });
+  return {
+    solid: segments.map((segment) => segment.map(at)),
+    bridges: bridges.map(([a, b]): [{ t: number; v: number }, { t: number; v: number }] =>
+      [at(a), at(b)]),
+  };
 }
 
 /** Seuil de rupture : max(4 h, 6× intervalle médian positif). */
@@ -188,9 +277,9 @@ export function TimeChart({ title, unit, series, yMin, yMax, note }: Props): Rea
     const y = (v: number): number => PAD.top
       + (1 - (v - lo) / (hi - lo)) * (H - PAD.top - PAD.bottom);
     const paths = visible.map((s) => {
-      // Sous-échantillonnage par pas au-delà de 2 000 points, en gardant
-      // les points exclus/absents qui portent les ruptures.
-      const pts = deterministicShownTimePoints(s.points);
+      // Échantillonnage par segments au-delà de 2 000 points : dernier
+      // point, mesures isolées et nature des liaisons conservés.
+      const pts = deterministicShownTimePoints(s.points, TIME_CHART_MAX_SHOWN, breakMs);
       const { solid, bridges } = buildSegments(pts, breakMs);
       const d = solid
         .filter((seg) => seg.length > 1)
@@ -201,20 +290,46 @@ export function TimeChart({ title, unit, series, yMin, yMax, note }: Props): Rea
         .join(' ');
       const dots = solid
         .filter((seg) => seg.length === 1)
-        .map((seg) => ({ cx: x(seg[0]!.t), cy: y(seg[0]!.v) }));
-      return { label: s.label, color: s.color, d, bridgeD, dots };
+        .map((seg) => ({
+          t: seg[0]!.t, v: seg[0]!.v, cx: x(seg[0]!.t), cy: y(seg[0]!.v),
+        }));
+      // Marqueur du dernier point dessiné de la série : sans lui, la
+      // fin de courbe échantillonnée ne se distingue pas d'un arrêt
+      // plus ancien. C'est le point de t maximal parmi les dessinés,
+      // qui est aussi le dernier relevé valide de la série.
+      const drawn = pts.filter((p) => p.v !== null);
+      const lastDrawn = drawn.reduce<ChartPoint | null>(
+        (best, p) => (best === null || p.t >= best.t ? p : best), null);
+      const lastDot = lastDrawn === null ? null
+        : { cx: x(lastDrawn.t), cy: y(lastDrawn.v!) };
+      return {
+        label: s.label, color: s.color, d, bridgeD, dots, lastDot,
+        drawnCount: drawn.length,
+        validCount: s.points.filter((p) => p.v !== null).length,
+      };
     });
     const summary = visible.map((s) => {
       const values = s.points.filter((p) => p.v !== null);
       if (values.length === 0) return `${s.label} : aucune donnée`;
       let min = Infinity; let max = -Infinity;
-      for (const p of values) { if (p.v! < min) min = p.v!; if (p.v! > max) max = p.v!; }
-      const last = values[values.length - 1]!.v!;
+      let lastPoint = values[0]!;
+      for (const p of values) {
+        if (p.v! < min) min = p.v!;
+        if (p.v! > max) max = p.v!;
+        if (p.t >= lastPoint.t) lastPoint = p;
+      }
       const fmtV = (v: number): string => v.toFixed(Math.abs(v) < 10 ? 1 : 0).replace('.', ',');
-      return `${s.label} : de ${fmtV(min)} à ${fmtV(max)} ${unit}, dernier ${fmtV(last)} ${unit}`;
+      return `${s.label} : de ${fmtV(min)} à ${fmtV(max)} ${unit}, dernier ${fmtV(lastPoint.v!)} ${unit}`;
     }).join(' · ');
+    // Compteur d'échantillonnage : dit seulement quand une série est
+    // réellement réduite, avec les deux nombres (dessinés / valides).
+    const sampled = paths.filter((p) => p.drawnCount < p.validCount);
+    const sampleNote = sampled.length === 0 ? null
+      : `Courbe échantillonnée pour l'affichage (${sampled
+        .map((p) => `${p.label} : ${p.drawnCount} points dessinés sur ${p.validCount} relevés valides`)
+        .join(' · ')}) ; dernier point de chaque série cerclé, résumé calculé sur tous les relevés.`;
     const times = [...new Set(all.map((p) => p.t))].sort((a, b) => a - b);
-    return { tMin, tMax, lo, hi, paths, summary, x, y, times };
+    return { tMin, tMax, lo, hi, paths, summary, sampleNote, x, y, times };
   }, [visible, yMin, yMax, unit]);
 
   const toggle = (label: string): void => {
@@ -226,8 +341,13 @@ export function TimeChart({ title, unit, series, yMin, yMax, note }: Props): Rea
     });
   };
 
+  // Le curseur désigne un instant précis choisi par l'utilisateur :
+  // il ne survit que si cet instant existe encore dans les séries
+  // visibles. Après un changement de période, le recaler sur
+  // l'instant le plus proche présenterait un autre relevé comme
+  // celui qui avait été touché.
   const cursor = model !== null && cursorT !== null
-    ? nearestTime(model.times, cursorT) : null;
+    && model.times.includes(cursorT) ? cursorT : null;
   const cursorValues = cursor === null ? [] : visible.map((s) => {
     const point = s.points.find((p) => p.t === cursor && p.v !== null);
     return { label: s.label, color: s.color, v: point?.v ?? null };
@@ -237,7 +357,9 @@ export function TimeChart({ title, unit, series, yMin, yMax, note }: Props): Rea
     const rect = svgRef.current.getBoundingClientRect();
     const px = ((e.clientX - rect.left) / rect.width) * W;
     const ratio = (px - PAD.left) / (W - PAD.left - PAD.right);
-    setCursorT(model.tMin + Math.min(1, Math.max(0, ratio)) * (model.tMax - model.tMin));
+    const target = model.tMin
+      + Math.min(1, Math.max(0, ratio)) * (model.tMax - model.tMin);
+    setCursorT(nearestTime(model.times, target));
   };
 
   return (
@@ -276,8 +398,12 @@ export function TimeChart({ title, unit, series, yMin, yMax, note }: Props): Rea
                 )}
                 {p.d && <path d={p.d} fill="none" stroke={p.color} strokeWidth="1.6" />}
                 {p.dots.map((dot) => (
-                  <circle key={`${dot.cx}-${dot.cy}`} cx={dot.cx} cy={dot.cy} r="2.2" fill={p.color} />
+                  <circle key={`${dot.t}-${dot.v}`} cx={dot.cx} cy={dot.cy} r="2.2" fill={p.color} />
                 ))}
+                {p.lastDot && (
+                  <circle cx={p.lastDot.cx} cy={p.lastDot.cy} r="3.2"
+                    fill="none" stroke={p.color} strokeWidth="1.6" />
+                )}
               </g>
             ))}
             {xTicks(model.tMin, model.tMax).map((tick) => (
@@ -319,6 +445,7 @@ export function TimeChart({ title, unit, series, yMin, yMax, note }: Props): Rea
               onChange={(e) => setCursorT(model.times[Number(e.target.value)] ?? null)} />
           </label>
           <p className="muted small">{model.summary}</p>
+          {model.sampleNote && <p className="muted small">{model.sampleNote}</p>}
         </>
       )}
       {note && <p className="muted small">{note}</p>}
@@ -333,39 +460,59 @@ export interface ScatterPoint {
 }
 
 export const SCATTER_MAX_SHOWN = 1500;
-/** Rayon, en unités SVG, dans lequel des points affichés sont dits superposés. */
+/** Rayon, en unités SVG, dans lequel des points sont dits superposés. */
 export const SCATTER_NEARBY_RADIUS = 8;
+/**
+ * Distance maximale, en unités SVG, entre le toucher et le point
+ * identifié : au-delà, toucher une zone vide ne doit pas désigner le
+ * point le plus proche comme s'il avait été touché.
+ */
+export const SCATTER_TOUCH_RADIUS = 28;
 
 export interface ShownScatterPoint { point: ScatterPoint; index: number; step: number }
 
 /**
- * Sous-échantillonnage déterministe : un point sur k, toujours les
- * mêmes indices. Jamais aléatoire, le nuage ne change pas à chaque
- * ouverture. Les compteurs métier restent calculés par l'appelant
- * sur l'ensemble complet.
+ * Sous-échantillonnage déterministe : environ un point sur k,
+ * toujours les mêmes indices, et toujours le dernier relevé (le pas
+ * seul le perdait dès que le compte n'était pas un multiple). Jamais
+ * aléatoire, le nuage ne change pas à chaque ouverture. Les
+ * compteurs métier restent calculés par l'appelant sur l'ensemble
+ * complet.
  */
 export function deterministicShownScatterPoints(
   points: readonly ScatterPoint[], maxShown = SCATTER_MAX_SHOWN,
 ): ShownScatterPoint[] {
+  if (maxShown <= 0 || points.length === 0) return [];
   const step = Math.max(1, Math.ceil(points.length / maxShown));
-  return points.flatMap((point, index) => index % step === 0
+  const shown = points.flatMap((point, index) => index % step === 0
     ? [{ point, index, step }] : []);
+  const lastIndex = points.length - 1;
+  if (shown[shown.length - 1]!.index !== lastIndex) {
+    const last = { point: points[lastIndex]!, index: lastIndex, step };
+    if (shown.length < maxShown) shown.push(last);
+    else shown[shown.length - 1] = last;
+  }
+  return shown;
 }
 
 export interface ScatterSelection {
   shown: ShownScatterPoint;
-  /** Autres points affichés dans le rayon de superposition. */
+  /** Autres relevés dans le rayon de superposition, échantillon ou non. */
   nearbyCount: number;
 }
 
 export interface ScatterSelectedPoint {
-  index: number; x: number; y: number; detail?: string | undefined;
+  index: number; x: number; y: number;
+  detail?: string | undefined;
+  label?: string | undefined;
+  highlight?: boolean | undefined;
 }
 
 /**
  * Une sélection ne survit que si le même relevé est toujours au même
- * indice. Changer de période ou de seuils remplace les points : garder
- * l'ancien indice désignerait un autre relevé, ou aucun.
+ * indice, avec les mêmes valeurs, le même détail et la même mise en
+ * évidence. Changer de période ou de seuils remplace les points :
+ * garder l'ancien indice désignerait un autre relevé, ou aucun.
  */
 export function scatterSelectionStillValid(
   selected: ScatterSelectedPoint | null,
@@ -374,7 +521,29 @@ export function scatterSelectionStillValid(
   if (selected === null) return false;
   const point = points[selected.index];
   return point !== undefined && point.x === selected.x && point.y === selected.y
-    && point.detail === selected.detail;
+    && point.detail === selected.detail
+    && point.label === selected.label
+    && (point.highlight ?? false) === (selected.highlight ?? false);
+}
+
+/**
+ * Superposition locale comptée sur tous les points éligibles, pas
+ * seulement sur l'échantillon dessiné : sinon le compteur annonçait
+ * « plus N autres » en sous-comptant dès que le nuage était réduit.
+ */
+export function scatterNearbyCount(
+  points: readonly ScatterPoint[], index: number,
+  project: (point: ScatterPoint) => { cx: number; cy: number },
+  nearbyRadius = SCATTER_NEARBY_RADIUS,
+): number {
+  const centerPoint = points[index];
+  if (centerPoint === undefined) return 0;
+  const center = project(centerPoint);
+  return points.filter((candidate, candidateIndex) => {
+    if (candidateIndex === index) return false;
+    const { cx, cy } = project(candidate);
+    return Math.hypot(cx - center.cx, cy - center.cy) <= nearbyRadius;
+  }).length;
 }
 
 /** Point affiché le plus proche du toucher, et superposition locale. */
@@ -382,6 +551,8 @@ export function selectScatterPoint(
   shown: readonly ShownScatterPoint[], px: number, py: number,
   project: (point: ScatterPoint) => { cx: number; cy: number },
   nearbyRadius = SCATTER_NEARBY_RADIUS,
+  allPoints?: readonly ScatterPoint[],
+  maxDistance = Infinity,
 ): ScatterSelection | null {
   if (shown.length === 0) return null;
   let best = shown[0]!;
@@ -391,12 +562,15 @@ export function selectScatterPoint(
     const distance = Math.hypot(cx - px, cy - py);
     if (distance < bestDistance) { best = candidate; bestDistance = distance; }
   }
-  const center = project(best.point);
-  const nearbyCount = shown.filter((candidate) => {
-    if (candidate.index === best.index) return false;
-    const { cx, cy } = project(candidate.point);
-    return Math.hypot(cx - center.cx, cy - center.cy) <= nearbyRadius;
-  }).length;
+  if (bestDistance > maxDistance) return null;
+  const nearbyCount = allPoints !== undefined
+    ? scatterNearbyCount(allPoints, best.index, project, nearbyRadius)
+    : shown.filter((candidate) => {
+      if (candidate.index === best.index) return false;
+      const { cx, cy } = project(candidate.point);
+      const center = project(best.point);
+      return Math.hypot(cx - center.cx, cy - center.cy) <= nearbyRadius;
+    }).length;
   return { shown: best, nearbyCount };
 }
 
@@ -430,22 +604,36 @@ export function ScatterChart({ title, xLabel, yLabel, points, note, diagonal, vL
   const fmtAxis = (v: number): string => v.toFixed(Math.abs(v) < 10 ? 1 : 0).replace('.', ',');
   const selectedIndex = scatterSelectionStillValid(selected, points)
     ? selected!.index : null;
-  const selection = model !== null && selectedIndex !== null
-    ? selectScatterPoint(model.shown,
-      model.x(points[selectedIndex]!.x),
-      model.y(points[selectedIndex]!.y),
-      (point) => ({ cx: model.x(point.x), cy: model.y(point.y) }))
+  // La sélection ne désigne que le point exact qui a été touché, et
+  // seulement s'il est encore dessiné : si l'échantillonnage a changé
+  // (période plus longue, pas plus grand), retrouver le point affiché
+  // le plus proche présenterait un autre relevé sous le nom du sien.
+  const selectedShown = model !== null && selectedIndex !== null
+    ? model.shown.find((candidate) => candidate.index === selectedIndex)
+    : undefined;
+  const selection: ScatterSelection | null = model !== null
+    && selectedShown !== undefined
+    ? {
+      shown: selectedShown,
+      nearbyCount: scatterNearbyCount(points, selectedShown.index,
+        (point) => ({ cx: model.x(point.x), cy: model.y(point.y) })),
+    }
     : null;
+  const lastShown = model?.shown.find(
+    (candidate) => candidate.index === points.length - 1);
   const onPointer = (e: React.PointerEvent<SVGSVGElement>): void => {
     if (model === null || !svgRef.current) return;
     const rect = svgRef.current.getBoundingClientRect();
     const px = ((e.clientX - rect.left) / rect.width) * W;
     const py = ((e.clientY - rect.top) / rect.height) * H;
     const picked = selectScatterPoint(model.shown, px, py,
-      (point) => ({ cx: model.x(point.x), cy: model.y(point.y) }));
+      (point) => ({ cx: model.x(point.x), cy: model.y(point.y) }),
+      SCATTER_NEARBY_RADIUS, points, SCATTER_TOUCH_RADIUS);
     setSelected(picked ? {
       index: picked.shown.index, x: picked.shown.point.x,
       y: picked.shown.point.y, detail: picked.shown.point.detail,
+      label: picked.shown.point.label,
+      highlight: picked.shown.point.highlight,
     } : null);
   };
   return (
@@ -476,12 +664,22 @@ export function ScatterChart({ title, xLabel, yLabel, points, note, diagonal, vL
           </>}
           {model.shown.map(({ point: p, index }) => (
             <circle key={index} cx={model.x(p.x)} cy={model.y(p.y)}
-              r={index === selectedIndex ? 4 : 2}
+              r="2"
               fill={p.highlight ? "var(--series-3)" : "var(--series-1)"}
-              opacity={p.highlight ? 0.85 : 0.45}
-              stroke={index === selectedIndex ? 'var(--text)' : 'none'}
-              strokeWidth={index === selectedIndex ? 1.5 : 0} />
+              opacity={p.highlight ? 0.85 : 0.45} />
           ))}
+          {lastShown && (
+            <circle cx={model.x(lastShown.point.x)} cy={model.y(lastShown.point.y)}
+              r="4.5" fill="none" stroke="var(--text)" strokeWidth="1.2"
+              opacity="0.75" />
+          )}
+          {selectedShown && (
+            <circle cx={model.x(selectedShown.point.x)}
+              cy={model.y(selectedShown.point.y)}
+              r="4" fill={selectedShown.point.highlight
+                ? 'var(--series-3)' : 'var(--series-1)'}
+              stroke="var(--text)" strokeWidth="1.5" />
+          )}
         </svg>
       )}
       {model !== null && (
@@ -492,11 +690,12 @@ export function ScatterChart({ title, xLabel, yLabel, points, note, diagonal, vL
               {selection.shown.point.detail
                 ?? `${xLabel} ${fmtAxis(selection.shown.point.x)} · ${yLabel} ${fmtAxis(selection.shown.point.y)}`}
               {selection.nearbyCount > 0
-                ? ` Plus ${selection.nearbyCount} autre(s) presque au même endroit.`
+                ? ` Plus ${selection.nearbyCount} autre(s) relevé(s) presque au même endroit`
+                  + `${model !== null && model.step > 1 ? ', comptés sur tous les points éligibles et pas seulement sur les affichés' : ''}.`
                 : ''}</>}
         </p>
       )}
-      <p className="muted small">Horizontal : {xLabel} · Vertical : {yLabel} · {model?.shown.length ?? 0} points affichés sur {points.length} relevé(s), valeurs suspectes exclues.{model !== null && model.step > 1 ? ` Sous-échantillonnage déterministe : un point sur ${model.step}, toujours les mêmes.` : ''} Corrélation descriptive, pas une cause.</p>
+      <p className="muted small">Horizontal : {xLabel} · Vertical : {yLabel} · {model?.shown.length ?? 0} points affichés sur {points.length} point(s) éligible(s), valeurs suspectes déjà exclues avant ce comptage{model !== null ? ', dernier relevé cerclé' : ''}.{model !== null && model.step > 1 ? ` Échantillonnage déterministe : environ un point sur ${model.step}, toujours les mêmes, dernier relevé inclus.` : ''} Corrélation descriptive, pas une cause.</p>
       {note && <p className="muted small">{note}</p>}
     </figure>
   );

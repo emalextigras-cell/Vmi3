@@ -51,8 +51,12 @@ export function DonneesTab({
   dataLoading?: boolean | undefined;
 }): React.JSX.Element {
   const dataBusy = dataOperationLabel !== null;
-  const dataDisabled = dataBusy || !dataReady;
-  const backupDisabled = dataBusy || !(backupReady ?? dataReady);
+  // Pendant le chargement local initial, compteurs et listes sont
+  // partiels : aucune action sur les données (import, sauvegarde,
+  // effacement) ne doit partir sur cet état incomplet.
+  const dataDisabled = dataBusy || !dataReady || dataLoading === true;
+  const backupDisabled = dataBusy || !(backupReady ?? dataReady)
+    || dataLoading === true;
   const quality = overview?.quality ?? periodRows.quality;
   const qualityScope = overview?.quality
     ? 'toutes données éligibles' : 'période sélectionnée';
@@ -115,6 +119,13 @@ export function DonneesTab({
           ou importe un export VMI+.
         </p>
       )}
+      {dataLoading ? (
+        <p className="muted" aria-live="polite">
+          Chargement des données locales… Les compteurs, la provenance
+          et la qualité s’afficheront une fois le chargement terminé,
+          plutôt que des zéros provisoires.
+        </p>
+      ) : (<>
       {overview && overview.count !== null ? (
         <>
           <div className="grid">
@@ -207,6 +218,7 @@ export function DonneesTab({
           </p>
         </>
       )}
+      </>)}
 
       <h3>Importer un export VMI+</h3>
       <input ref={fileRef} type="file" accept=".csv,.xlsx" hidden
@@ -242,7 +254,7 @@ export function DonneesTab({
               <li key={archive.sha256}>
                 {archive.fileName} · {Math.round(archive.size / 1024)} Ko ·{' '}
                 {new Date(archive.importedAt).toLocaleDateString('fr-FR')}{' '}
-                <button type="button" className="chip" disabled={dataBusy} onClick={() => {
+                <button type="button" className="chip" disabled={dataBusy || dataLoading} onClick={() => {
                   void getArchive(archive.sha256).then((full) => {
                     if (full) void download(full.fileName, base64ToBuffer(full.base64),
                       'application/octet-stream');
@@ -367,14 +379,16 @@ export function DonneesTab({
 
       <h3>Conservation de l’historique BLE</h3>
       <p className="muted small">
-        {storedRows.length} relevé(s) dans IndexedDB, plafond{' '}
+        {dataLoading
+          ? 'Chargement des données locales… nombre de relevés dans IndexedDB pas encore connu, plafond '
+          : `${storedRows.length} relevé(s) dans IndexedDB, plafond `}
         {HISTORY_MAX_ROWS.toLocaleString('fr-FR')} (alerte dès{' '}
         {HISTORY_WARN_ROWS.toLocaleString('fr-FR')}, soit plus de 4 ans au
         rythme actuel). Aucune purge automatique : au plafond, l’app continue
         d’enregistrer et te prévient à chaque transfert. Exporte alors la
         sauvegarde ci-dessus, puis efface manuellement ci-dessous.
       </p>
-      {historyRetentionLevel(storedRows.length) !== 'ok' && (
+      {!dataLoading && historyRetentionLevel(storedRows.length) !== 'ok' && (
         <p className="warning" aria-live="polite">
           {historyRetentionLevel(storedRows.length) === 'full'
             ? 'Plafond atteint : télécharge la sauvegarde, puis efface l’historique BLE local.'

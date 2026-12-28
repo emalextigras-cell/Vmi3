@@ -85,3 +85,44 @@ describe('corrections lot 3 à publier', () => {
     expect(donnees).not.toContain('content: humanReport,');
   });
 });
+
+describe('lot usage : identité, compteurs et chargement', () => {
+  it('nuage : sélection exacte, jamais le point affiché le plus proche', () => {
+    const charts = source('./Charts.tsx');
+    expect(charts).toContain(
+      'model.shown.find((candidate) => candidate.index === selectedIndex)');
+    expect(charts).not.toMatch(
+      /const selection = model !== null && selectedIndex !== null\s*\? selectScatterPoint/);
+    expect(charts).toContain('SCATTER_TOUCH_RADIUS');
+    expect(charts).toContain('point(s) éligible(s)');
+    expect(charts).not.toContain('relevé(s), valeurs suspectes exclues');
+  });
+
+  it('temporel : curseur exact, dernier point cerclé, compteur d’échantillon', () => {
+    const charts = source('./Charts.tsx');
+    expect(charts).toContain('model.times.includes(cursorT)');
+    expect(charts).toContain('lastDot');
+    expect(charts).toContain('points dessinés sur');
+    expect(charts).toContain(
+      'deterministicShownTimePoints(s.points, TIME_CHART_MAX_SHOWN, breakMs)');
+  });
+
+  it('Accueil : ni compteurs de période ni constats pendant le chargement', () => {
+    const accueil = source('./tabs/AccueilTab.tsx');
+    expect(accueil).toContain('{periodText && !dataLoading && (');
+    expect(accueil).toContain('{!dataLoading && hourly?.some');
+    expect(accueil).toContain('{!dataLoading && daily && daily.length > 0 && (');
+    expect(accueil).toMatch(/\{!dataLoading && \(\s*<details className="fold">/);
+  });
+
+  it('Données : compteurs masqués et actions bloquées pendant le chargement', () => {
+    const donnees = source('./tabs/DonneesTab.tsx');
+    expect(donnees).toContain(
+      'const dataDisabled = dataBusy || !dataReady || dataLoading === true;');
+    expect(donnees).toContain('|| dataLoading === true;');
+    expect(donnees).toContain('plutôt que des zéros provisoires');
+    expect(donnees).toContain(
+      "{!dataLoading && historyRetentionLevel(storedRows.length) !== 'ok' && (");
+    expect(donnees).toContain('disabled={dataBusy || dataLoading}');
+  });
+});

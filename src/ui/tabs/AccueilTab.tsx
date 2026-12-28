@@ -63,7 +63,11 @@ export function AccueilTab({
           </p>
         )}
         {conditions && <ConditionsBlock conditions={conditions} />}
-        {periodText && (
+        {/* Pendant le chargement local, la période et ses compteurs
+            vaudraient zéro : ne pas les afficher comme un état réel.
+            Conditions et réglages restent, ils peuvent venir du direct
+            et portent leur source et leur date. */}
+        {periodText && !dataLoading && (
           <p className="period-line muted small">
             <span>Période analysée : {periodText}
               {(floorExcluded ?? 0) > 0
@@ -102,7 +106,7 @@ export function AccueilTab({
 
       {settings && <SettingsSection settings={settings} />}
 
-      {hourly?.some((h) => h.count > 0) && (
+      {!dataLoading && hourly?.some((h) => h.count > 0) && (
         <>
           <h3>Par heure — journée typique (médianes de la période choisie)</h3>
           <HourStrip label="Journée typique : humidité, température et écart hygrométrique par heure"
@@ -114,7 +118,7 @@ export function AccueilTab({
         </>
       )}
 
-      {daily && daily.length > 0 && (
+      {!dataLoading && daily && daily.length > 0 && (
         <>
           <h3>Par jour — jours réels de la période choisie (médianes, 14 derniers jours affichés)</h3>
           <DayPills label="Résumés quotidiens"
@@ -131,6 +135,7 @@ export function AccueilTab({
         </>
       )}
 
+      {!dataLoading && (
       <details className="fold">
         <summary>Constats et points à surveiller (période choisie, diagnostic hebdomadaire et historique exploitable selon le constat)</summary>
         <div className="grid">
@@ -151,6 +156,7 @@ export function AccueilTab({
         </ul>
         <p className="muted small">{summary.method}</p>
       </details>
+      )}
     </section>
   );
 }

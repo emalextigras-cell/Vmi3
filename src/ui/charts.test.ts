@@ -3,7 +3,8 @@ import { prepareRows, usableValue } from '../domain/quality';
 import type { VmiRecord } from '../domain/records';
 import {
   breakThresholdMs, buildSegments, deterministicShownScatterPoints,
-  deterministicShownTimePoints, scatterSelectionStillValid, selectScatterPoint,
+  deterministicShownTimePoints, scatterNearbyCount,
+  scatterSelectionStillValid, selectScatterPoint,
   timeChartStep, type ChartPoint, type ScatterPoint,
 } from './Charts';
 import { historicalPointReason } from './tabs/GraphiquesTab';
@@ -137,6 +138,39 @@ describe('points de corrélation identifiables', () => {
     expect(picked?.nearbyCount).toBe(2);
   });
 
+  it('dernier relevé toujours dessiné, borne tenue', () => {
+    for (const count of [3002, 4502, 6000, 6001]) {
+      const points: ScatterPoint[] = Array.from(
+        { length: count }, (_, i) => ({ x: i, y: i }));
+      const shown = deterministicShownScatterPoints(points);
+      expect(shown.length).toBeLessThanOrEqual(1500);
+      expect(shown[shown.length - 1]?.index).toBe(count - 1);
+    }
+  });
+
+  it('superposition comptée sur tous les éligibles, pas l’échantillon', () => {
+    // 4 502 points : pas 4, seul un point du groupe serré sur quatre
+    // est dessiné, mais le compteur doit annoncer tout le groupe.
+    const points: ScatterPoint[] = Array.from({ length: 4502 }, (_, i) =>
+      (i < 40 ? { x: 0, y: 0 } : { x: 100 + i, y: 100 + i }));
+    const shown = deterministicShownScatterPoints(points);
+    const picked = selectScatterPoint(shown, 0, 0,
+      (point) => ({ cx: point.x, cy: point.y }),
+      8, points, 28);
+    expect(picked?.shown.index).toBe(0);
+    expect(picked?.nearbyCount).toBe(39);
+    expect(scatterNearbyCount(points, 0,
+      (point) => ({ cx: point.x, cy: point.y }))).toBe(39);
+  });
+
+  it('toucher loin de tout point : aucune identification inventée', () => {
+    const points: ScatterPoint[] = [{ x: 0, y: 0 }, { x: 10, y: 10 }];
+    const shown = deterministicShownScatterPoints(points);
+    expect(selectScatterPoint(shown, 200, 200,
+      (point) => ({ cx: point.x, cy: point.y }),
+      8, points, 28)).toBeNull();
+  });
+
   it('nuit sans saison : non évaluable, jamais bloquée par la nuit', () => {
     const night = new Date(2026, 11, 20, 23, 0).getTime();
     const { rows } = prepareRows([record(night, {
@@ -175,12 +209,83 @@ describe('sous-échantillonnage temporel borné', () => {
     }
   });
 
-  it('valeurs exclues nombreuses : borne totale tenue, marqueurs gardés', () => {
+  it('dernier point toujours dessiné, même hors multiple du pas', () => {
+    for (const count of [4001, 10001]) {
+      const points = Array.from({ length: count }, (_, i) => pt(i, i));
+      const shown = deterministicShownTimePoints(points);
+      expect(shown.length).toBeLessThanOrEqual(2000);
+      expect(shown[0]?.t).toBe(0);
+      expect(shown[shown.length - 1]?.t).toBe((count - 1) * H);
+    }
+  });
+
+  it('série dense longue : pas de fausses ruptures d’échantillonnage', () => {
+    // 50 000 relevés toutes les 15 min : l'ancien pas d'indice
+    // espaçait les points dessinés de 6,25 h, au-delà du seuil de
+    // trou de 4 h, et la courbe devenait 2 000 points isolés.
+    const points = Array.from({ length: 50000 }, (_, i) =>
+      ({ t: i * 900_000, v: i % 10 }));
+    const shown = deterministicShownTimePoints(points);
+    expect(shown.length).toBeLessThanOrEqual(2000);
+    const { solid, bridges } = buildSegments(shown, 4 * H);
+    expect(solid).toHaveLength(1);
+    expect(bridges).toHaveLength(0);
+    expect(solid[0]?.[solid[0].length - 1]?.t).toBe(49999 * 900_000);
+  });
+
+  it('mesure isolée entre deux trous : marqueur gardé après échantillonnage', () => {
+    const points = [
+      ...Array.from({ length: 3001 }, (_, i) => pt(i, 10)),
+      pt(3021, 99),
+      ...Array.from({ length: 3000 }, (_, i) => pt(3042 + i, 10)),
+    ];
+    const shown = deterministicShownTimePoints(points);
+    expect(shown.length).toBeLessThanOrEqual(2000);
+    expect(shown.some((point) => point.v === 99)).toBe(true);
+    const { solid } = buildSegments(shown, 4 * H);
+    expect(solid.some((seg) => seg.length === 1 && seg[0]?.v === 99)).toBe(true);
+  });
+
+  it('valeur exclue dans une longue série : liaison pointillée, pas trait plein', () => {
+    const points = Array.from({ length: 3001 }, (_, i) =>
+      pt(i, i === 1500 ? null : 10, i === 1500));
+    const shown = deterministicShownTimePoints(points);
+    expect(shown.length).toBeLessThanOrEqual(2000);
+    const { solid, bridges } = buildSegments(shown, 4 * H);
+    expect(solid).toHaveLength(2);
+    expect(bridges).toHaveLength(1);
+    expect(bridges[0]?.[0].t).toBe(1499 * H);
+    expect(bridges[0]?.[1].t).toBe(1501 * H);
+  });
+
+  it('valeurs exclues nombreuses : borne tenue, dernier valide dessiné, aucun trait plein par-dessus une exclue', () => {
     const points = Array.from({ length: 6000 }, (_, i) =>
       pt(i, i % 2 === 0 ? i : null, i % 2 !== 0));
     const shown = deterministicShownTimePoints(points);
     expect(shown.length).toBeLessThanOrEqual(2000);
-    expect(shown.some((point) => point.v === null)).toBe(true);
+    expect(shown.every((point) => point.v !== null)).toBe(true);
+    expect(shown[shown.length - 1]?.t).toBe(5998 * H);
+    const { solid } = buildSegments(shown, 4 * H);
+    for (const seg of solid) {
+      for (let i = 1; i < seg.length; i++) {
+        // Deux valides dessinées en trait plein sont voisines dans
+        // la série d'origine : aucune exclue entre elles.
+        expect(seg[i]!.t - seg[i - 1]!.t).toBe(H);
+      }
+    }
+    // Motif deux valides, une exclue, répété : l'ancien second
+    // échantillonnage perdait tous les marqueurs nuls et dessinait
+    // un trait plein par-dessus chaque valeur exclue.
+    const patterned = Array.from({ length: 12000 }, (_, i) =>
+      pt(i, i % 3 === 2 ? null : 10, i % 3 === 2));
+    const shownPatterned = deterministicShownTimePoints(patterned);
+    expect(shownPatterned.length).toBeLessThanOrEqual(2000);
+    const patternedSegments = buildSegments(shownPatterned, 4 * H);
+    for (const seg of patternedSegments.solid) {
+      for (let i = 1; i < seg.length; i++) {
+        expect(seg[i]!.t - seg[i - 1]!.t).toBe(H);
+      }
+    }
   });
 
   it('sélection nuage réinitialisée quand les points changent', () => {
@@ -193,5 +298,11 @@ describe('sous-échantillonnage temporel borné', () => {
     ])).toBe(false);
     expect(scatterSelectionStillValid(selected, [{ x: 0, y: 0 }])).toBe(false);
     expect(scatterSelectionStillValid(null, [])).toBe(false);
+    // Même indice, mêmes valeurs, mais mise en évidence changée par
+    // un seuil : ce n'est plus le même état de relevé.
+    expect(scatterSelectionStillValid(
+      { ...selected, highlight: true },
+      [{ x: 0, y: 0 }, { x: 2, y: 3, detail: 'relevé A', highlight: false }],
+    )).toBe(false);
   });
 });
