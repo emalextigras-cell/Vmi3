@@ -892,9 +892,12 @@ describe('lot 2 : états périmés et seuils sûrs', () => {
     // sinon le rapport garde les anciens seuils jusqu'au redémarrage.
     const next = { ...DEFAULT_THRESHOLDS, minSalonTempC: 18.5 };
     const seen: string[] = [];
-    commitThresholds(next, (v) => seen.push(`app:${v.minSalonTempC}`),
-      (v) => seen.push(`save:${v.minSalonTempC}`));
+    expect(commitThresholds(next, (v) => { seen.push(`app:${v.minSalonTempC}`); },
+      (v) => { seen.push(`save:${v.minSalonTempC}`); return true; })).toBe(true);
     expect(seen).toEqual(['save:18.5', 'app:18.5']);
+    // Échec de persistance : remonté, jamais avalé, App reste source
+    // canonique de la session et l'interface doit le dire.
+    expect(commitThresholds(next, undefined, () => false)).toBe(false);
   });
 
   it('verdict gaté sur valeur acceptée périmée, wording explicite', () => {

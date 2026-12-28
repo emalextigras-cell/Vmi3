@@ -98,8 +98,9 @@ export function loadAnalysisFloor(): AnalysisFloor {
   } catch { return { ...DEFAULT_ANALYSIS_FLOOR }; }
 }
 
-export function saveAnalysisFloor(floor: AnalysisFloor): void {
-  try { localStorage.setItem(FLOOR_KEY, JSON.stringify(floor)); } catch { /* affichage seul */ }
+export function saveAnalysisFloor(floor: AnalysisFloor): boolean {
+  try { localStorage.setItem(FLOOR_KEY, JSON.stringify(floor)); return true; }
+  catch { return false; }
 }
 
 export interface FlooredRecords {
@@ -476,18 +477,24 @@ export function loadThresholds(): TrialThresholds {
   } catch { return { ...DEFAULT_THRESHOLDS }; }
 }
 
-export function saveThresholds(thresholds: TrialThresholds): void {
-  try { localStorage.setItem(THRESHOLDS_KEY, JSON.stringify(thresholds)); } catch { /* affichage */ }
+export function saveThresholds(thresholds: TrialThresholds): boolean {
+  try { localStorage.setItem(THRESHOLDS_KEY, JSON.stringify(thresholds)); return true; }
+  catch { return false; }
 }
 
-/** Enregistre puis remonte à App : le rapport ne garde pas d'anciens seuils. */
+/**
+ * Enregistre puis remonte à App, source canonique de la session.
+ * Retourne false si l'écriture locale échoue : l'appelant doit le dire,
+ * car un redémarrage retrouverait les anciens seuils.
+ */
 export function commitThresholds(
   next: TrialThresholds,
   onChange?: ((thresholds: TrialThresholds) => void) | undefined,
-  save: (thresholds: TrialThresholds) => void = saveThresholds,
-): void {
-  save(next);
+  save: (thresholds: TrialThresholds) => boolean = saveThresholds,
+): boolean {
+  const saved = save(next);
   onChange?.(next);
+  return saved;
 }
 
 /** Débit nominal rapporté par la VMI selon mode + palier de vitesse,

@@ -28,7 +28,8 @@ const LEVEL_LABEL: Record<AssistantFindingLevel, string> = {
 
 export function AccueilTab({
   summary, conditions, settings, hourly, daily,
-  periodText, hasData, onOpenAnalyses, onGoHistorique, alerts,
+  periodText, floorExcluded, hasData, dataLoading,
+  onOpenAnalyses, onGoHistorique, alerts,
 }: {
   summary: AssistantSummary;
   conditions?: ConditionsSnapshot | null;
@@ -38,6 +39,10 @@ export function AccueilTab({
   daily?: DailyMedian[];
   /** Période qui gouverne le verdict (réglable dans Analyses). */
   periodText?: string;
+  /** Relevés écartés par le plancher d'analyse, affichés si non nul. */
+  floorExcluded?: number | undefined;
+  /** Chargement local initial : aucun état vide ne doit être affirmé. */
+  dataLoading?: boolean | undefined;
   /** false au premier lancement : chemin guidé au lieu d'un verdict vide. */
   hasData?: boolean;
   onOpenAnalyses?: () => void;
@@ -49,14 +54,21 @@ export function AccueilTab({
       <h2 id="accueil-title">Accueil</h2>
       <CodeAlerts alerts={alerts} />
       <div className="hero">
-        <p className="hero-headline">{summary.headline}</p>
-        <p className="muted small">
-          {STATE_LABEL[summary.state]} · confiance {summary.confidence}
-        </p>
+        <p className="hero-headline">{dataLoading
+          ? 'Chargement des données locales…'
+          : summary.headline}</p>
+        {!dataLoading && (
+          <p className="muted small">
+            {STATE_LABEL[summary.state]} · confiance {summary.confidence}
+          </p>
+        )}
         {conditions && <ConditionsBlock conditions={conditions} />}
         {periodText && (
           <p className="period-line muted small">
-            <span>Période analysée : {periodText}</span>
+            <span>Période analysée : {periodText}
+              {(floorExcluded ?? 0) > 0
+                ? ` · ${floorExcluded} relevé(s) antérieur(s) au plancher d’analyse exclu(s) des constats, conservé(s) dans les données`
+                : ''}</span>
             {onOpenAnalyses && (
               <button type="button" className="chip" onClick={onOpenAnalyses}>
                 Changer dans Analyses
@@ -66,7 +78,7 @@ export function AccueilTab({
         )}
       </div>
 
-      {hasData === false && (
+      {hasData === false && !dataLoading && (
         <>
           <h3>Pour commencer</h3>
           <p className="muted">

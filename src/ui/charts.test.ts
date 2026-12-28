@@ -3,7 +3,8 @@ import { prepareRows, usableValue } from '../domain/quality';
 import type { VmiRecord } from '../domain/records';
 import {
   breakThresholdMs, buildSegments, deterministicShownScatterPoints,
-  selectScatterPoint, type ChartPoint, type ScatterPoint,
+  deterministicShownTimePoints, scatterSelectionStillValid, selectScatterPoint,
+  timeChartStep, type ChartPoint, type ScatterPoint,
 } from './Charts';
 import { historicalPointReason } from './tabs/GraphiquesTab';
 import { mode2Config, DEFAULT_THRESHOLDS } from '../domain/regulation';
@@ -156,5 +157,41 @@ describe('points de corrélation identifiables', () => {
     })]);
     const result = historicalPointReason(rows[0]!, mode2Config(DEFAULT_THRESHOLDS));
     expect(result.reason).toContain('nuit d’hiver');
+  });
+});
+
+
+describe('sous-échantillonnage temporel borné', () => {
+  it('2 001 à 3 999 points : pas 2, jamais tous dessinés', () => {
+    expect(timeChartStep(2000)).toBe(1);
+    expect(timeChartStep(2001)).toBe(2);
+    expect(timeChartStep(3999)).toBe(2);
+    expect(timeChartStep(4000)).toBe(2);
+    expect(timeChartStep(4001)).toBe(3);
+    for (const count of [2001, 3000, 3999, 10000]) {
+      const points = Array.from({ length: count }, (_, i) => pt(i, i));
+      expect(deterministicShownTimePoints(points).length)
+        .toBeLessThanOrEqual(2000);
+    }
+  });
+
+  it('valeurs exclues nombreuses : borne totale tenue, marqueurs gardés', () => {
+    const points = Array.from({ length: 6000 }, (_, i) =>
+      pt(i, i % 2 === 0 ? i : null, i % 2 !== 0));
+    const shown = deterministicShownTimePoints(points);
+    expect(shown.length).toBeLessThanOrEqual(2000);
+    expect(shown.some((point) => point.v === null)).toBe(true);
+  });
+
+  it('sélection nuage réinitialisée quand les points changent', () => {
+    const selected = { index: 1, x: 2, y: 3, detail: 'relevé A' };
+    expect(scatterSelectionStillValid(selected, [
+      { x: 0, y: 0 }, { x: 2, y: 3, detail: 'relevé A' },
+    ])).toBe(true);
+    expect(scatterSelectionStillValid(selected, [
+      { x: 0, y: 0 }, { x: 2, y: 3, detail: 'relevé B' },
+    ])).toBe(false);
+    expect(scatterSelectionStillValid(selected, [{ x: 0, y: 0 }])).toBe(false);
+    expect(scatterSelectionStillValid(null, [])).toBe(false);
   });
 });

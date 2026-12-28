@@ -1,8 +1,8 @@
 import { useEffect, useMemo, useState } from 'react';
 import type { PreparedRow } from '../../domain/quality';
 import {
-  dailyProgramme, DEFAULT_THRESHOLDS, forecastAgeLabel, loadThresholds,
-  commitThresholds, nominalAirflow, startVerdict, summarizeBySeasonMode,
+  dailyProgramme, DEFAULT_THRESHOLDS, forecastAgeLabel,
+  nominalAirflow, startVerdict, summarizeBySeasonMode,
   thresholdsDifferFromFrozenBase, thresholdsToDraft, validateThresholdDraft,
   visibleProgrammeBlockers,
   WEATHER_PLACE,
@@ -31,7 +31,7 @@ const hourOnly = (t: number): string =>
  */
 export function RegulationSection({
   regulation, recentRows, forecast, forecastTried, conditions,
-  connected, liveConditionsAt, onThresholdsChange,
+  connected, liveConditionsAt, thresholds, onThresholdsChange,
 }: {
   regulation: RegulationSummary | null;
   recentRows: PreparedRow[];
@@ -47,10 +47,13 @@ export function RegulationSection({
    * déclarer fraîches des mesures salon/entrant anciennes.
    */
   liveConditionsAt: number | undefined;
-  onThresholdsChange?: ((thresholds: TrialThresholds) => void) | undefined;
+  /** Seuils canoniques de la session, détenus par App. */
+  thresholds: TrialThresholds;
+  /** false = appliqués en session mais non enregistrés durablement. */
+  onThresholdsChange: (thresholds: TrialThresholds) => boolean;
 }): React.JSX.Element {
-  const [thresholds, setThresholds] = useState<TrialThresholds>(() => loadThresholds());
-  const [draft, setDraft] = useState(() => thresholdsToDraft(loadThresholds()));
+  const [draft, setDraft] = useState(() => thresholdsToDraft(thresholds));
+  useEffect(() => { setDraft(thresholdsToDraft(thresholds)); }, [thresholds]);
   const [thresholdMessage, setThresholdMessage] = useState<string | null>(null);
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
@@ -105,10 +108,14 @@ export function RegulationSection({
       setThresholdMessage('Seuils non appliqués : base gelée conservée.');
       return;
     }
-    setThresholds(next);
     setDraft(thresholdsToDraft(next));
-    commitThresholds(next, onThresholdsChange);
-    setThresholdMessage('Seuils appliqués.');
+    const saved = onThresholdsChange(next);
+    setThresholdMessage(saved
+      ? 'Seuils appliqués et enregistrés.'
+      : 'Seuils appliqués pour cette session, mais NON enregistrés durablement '
+        + '(stockage local indisponible ou plein) : au redémarrage, les anciens '
+        + 'seuils reviendront. Graphiques, rapport et sauvegarde utilisent '
+        + 'les seuils affichés ici tant que l’application reste ouverte.');
   };
   const applyDraft = (): void => {
     const validated = validateThresholdDraft(draft);
@@ -419,8 +426,17 @@ export function AnalysisFloorSection({
 }: {
   analysisFloor: AnalysisFloor;
   floorExcluded: number;
-  onAnalysisFloorChange: (floor: AnalysisFloor) => void;
+  /** false = appliqué en session mais non enregistré durablement. */
+  onAnalysisFloorChange: (floor: AnalysisFloor) => boolean;
 }): React.JSX.Element {
+  const [floorMessage, setFloorMessage] = useState<string | null>(null);
+  const applyFloor = (floor: AnalysisFloor): void => {
+    setFloorMessage(onAnalysisFloorChange(floor)
+      ? null
+      : 'Plancher appliqué pour cette session, mais NON enregistré durablement '
+        + '(stockage local indisponible ou plein) : au redémarrage, l’ancien '
+        + 'plancher reviendra.');
+  };
   return (
     <details className="fold">
       <summary>Plancher d’analyse — relevés mal datés exclus</summary>
@@ -428,14 +444,14 @@ export function AnalysisFloorSection({
       <div className="actions">
         <label>
           <input type="checkbox" checked={analysisFloor.enabled}
-            onChange={(e) => onAnalysisFloorChange(
+            onChange={(e) => applyFloor(
               { ...analysisFloor, enabled: e.target.checked })} />{' '}
           Ne pas analyser avant le
         </label>
         <input type="date" value={analysisFloor.date} aria-label="Date plancher d’analyse"
           onChange={(e) => {
             if (e.target.value) {
-              onAnalysisFloorChange({ ...analysisFloor, date: e.target.value });
+              applyFloor({ ...analysisFloor, date: e.target.value });
             }
           }} />
       </div>
@@ -444,6 +460,7 @@ export function AnalysisFloorSection({
           ? `${floorExcluded} relevé(s) antérieur(s) au ${new Date(`${analysisFloor.date}T00:00:00`).toLocaleDateString('fr-FR')} exclu(s) des analyses : journées mal datées par l’horloge de l’époque. Données conservées en local et dans les archives, jamais détruites ; décoche pour tout réinclure.`
           : 'Exclusion désactivée : tous les relevés, y compris mal datés, entrent dans les analyses.'}
       </p>
+      {floorMessage && <p className="warning" aria-live="polite">{floorMessage}</p>}
       <p className="muted small">
         Saison 0 (été documenté) n’est jamais exclue : chez toi, le bloc
         observé est un épisode chaud réel de mi-octobre (air entrant

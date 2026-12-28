@@ -7,7 +7,7 @@
 import { useMemo } from 'react';
 import type { PeriodId, PeriodSelection } from '../../domain/period';
 import {
-  loadThresholds, mode2Config, type AnalysisFloor,
+  mode2Config, type AnalysisFloor, type TrialThresholds,
 } from '../../domain/regulation';
 import {
   conditionsEntreeInstantaneesRemplies, evaluateMode2, isNightHour,
@@ -88,7 +88,7 @@ const fmtSeuil = (v: number): string =>
 
 export function GraphiquesTab({
   period, setPeriod, selection, onSelectionChange, availableRange, periodRows,
-  analysisFloor, floorExcluded,
+  analysisFloor, floorExcluded, thresholds, dataLoading,
 }: {
   period: PeriodId; setPeriod: (p: PeriodId) => void;
   selection: PeriodSelection;
@@ -99,11 +99,11 @@ export function GraphiquesTab({
    * commencer après le début de la plage couverte (relevés mal datés). */
   analysisFloor?: AnalysisFloor | undefined;
   floorExcluded?: number | undefined;
+  /** Seuils canoniques de la session, détenus par App. */
+  thresholds: TrialThresholds;
+  dataLoading?: boolean | undefined;
 }): React.JSX.Element {
   const rows = periodRows.rows;
-  // Même source stockée que le planificateur et le verdict frais :
-  // pas de jeu de seuils séparé pour les graphiques.
-  const thresholds = useMemo(() => loadThresholds(), []);
   const config = useMemo(() => mode2Config(thresholds), [thresholds]);
   const salonEntryC = thresholds.minSalonTempC + MARGE_ENTREE_SALON_C;
   const incomingEntryC = thresholds.minOutdoorTempC + MARGE_ENTREE_EXT_C;
@@ -124,7 +124,9 @@ export function GraphiquesTab({
         selection={selection} onSelectionChange={onSelectionChange}
         availableRange={availableRange} rowsCount={rows.length} />
       {rows.length === 0
-        ? <p className="muted">Aucun relevé sur la période : télécharge l’historique ou importe un export VMI+.</p>
+        ? <p className="muted">{dataLoading
+          ? 'Chargement des données locales…'
+          : 'Aucun relevé sur la période : télécharge l’historique ou importe un export VMI+.'}</p>
         : <>
           <p className="muted small">
             Valeurs suspectes (placeholder 20 °C / 50 %, pics isolés) exclues ;

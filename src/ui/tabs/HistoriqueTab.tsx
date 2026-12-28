@@ -44,7 +44,9 @@ export function HistoriqueTab({
           onClick={() => { if (window.confirm('Tout retélécharger relit tout le tampon VMI, prend plusieurs minutes et met les mesures directes en pause pendant le transfert et le flood résiduel. Continuer ?')) void session.downloadHistory(true); }}>
           Tout retélécharger (plusieurs minutes)
         </button>
-        <button type="button" disabled={storedRows.length === 0}
+        <button type="button"
+          disabled={storedRows.length === 0 || history.status === 'downloading'
+            || dataBusy || history.storageState === 'loading'}
           onClick={() => void download(
             `vmi-historique-${new Date().toISOString().slice(0, 10)}.csv`,
             historyToCsv(history.store), 'text/csv;charset=utf-8')}>
@@ -66,7 +68,9 @@ export function HistoriqueTab({
             + ' · garde l’application au premier plan'
           : history.message ?? (storedRows.length > 0
             ? `${storedRows.length} lignes BLE en local, de ${storedRows[storedRows.length - 1]?.date} à ${storedRows[0]?.date}.`
-            : 'Aucun historique téléchargé pour le moment.')}
+            : history.storageState === 'loading'
+              ? 'Chargement de l’historique local…'
+              : 'Aucun historique téléchargé pour le moment.')}
       </p>
       <details className="fold">
         <summary>Comment se passe le téléchargement</summary>

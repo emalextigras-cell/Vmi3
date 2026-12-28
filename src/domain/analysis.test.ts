@@ -99,6 +99,12 @@ describe('audit : tendance hebdomadaire en fenêtres calendaires', () => {
     expect(weekly.previous).toHaveLength(7);
     expect(weekly.current).toHaveLength(7);
     expect(weekly.current[0]!.day).toBe('2026-12-08');
+    expect(weekly.previousWindow).toEqual(
+      { fromDay: '2026-12-01', toDay: '2026-12-07' });
+    expect(weekly.currentWindow).toEqual(
+      { fromDay: '2026-12-08', toDay: '2026-12-14' });
+    expect(weekly.statement).toContain('2026-12-01 → 2026-12-07');
+    expect(weekly.statement).toContain('2026-12-08 → 2026-12-14');
     expect(weekly.deltaHaChange).not.toBeNull();
     expect(weekly.deltaHaChange!).toBeGreaterThan(0.8);
     expect(weekly.statement).toContain('en hausse');

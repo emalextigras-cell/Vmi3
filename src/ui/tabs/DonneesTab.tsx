@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type RefObject } from 'react';
+import { useCallback, useEffect, useMemo, useState, type RefObject } from 'react';
 import type { HistorySnapshot } from '../../ble/types';
 import type { PeriodAnalysis, WeeklyDiagnostic } from '../../domain/analysis';
 import type { ImportReport } from '../../domain/import';
@@ -10,7 +10,7 @@ import {
 import type { PreparedRow, QualityReport } from '../../domain/quality';
 import type { VmiRecord } from '../../domain/records';
 import { aiDiagnostic, analyticCsvBundle, textReport } from '../../domain/reports';
-import { loadThresholds } from '../../domain/regulation';
+import type { TrialThresholds } from '../../domain/regulation';
 import {
   base64ToBuffer, getArchive, requestPersistentStorage,
   type PersistentStorageStatus, type SourceArchive,
@@ -31,7 +31,7 @@ export function DonneesTab({
   dataMessage, setDataMessage, period, periodRows, periodAnalysis, weekly,
   fileRef, backupRef, onImport, onRestore, onBackupExport, onEraseHistory,
   onEraseImports, dataOperationLabel, dataReady, lastBackupExportAt, backupReady, thresholds,
-  overview, periodSelection,
+  overview, periodSelection, dataLoading,
 }: {
   history: HistorySnapshot;
   storedRows: HistorySnapshot['store']['rows']; imported: VmiRecord[];
@@ -44,10 +44,11 @@ export function DonneesTab({
   onImport: (file: File) => Promise<void>; onRestore: (file: File) => Promise<void>;
   onBackupExport: (action: ExportAction) => Promise<void>;
   onEraseHistory: () => Promise<void>; onEraseImports: () => Promise<void>;
-  dataOperationLabel: string | null; dataReady: boolean; backupReady?: boolean; thresholds?: ReturnType<typeof loadThresholds>;
+  dataOperationLabel: string | null; dataReady: boolean; backupReady?: boolean; thresholds: TrialThresholds;
   lastBackupExportAt: number | null;
   overview?: DataOverview | undefined;
   periodSelection?: PeriodSelection | undefined;
+  dataLoading?: boolean | undefined;
 }): React.JSX.Element {
   const dataBusy = dataOperationLabel !== null;
   const dataDisabled = dataBusy || !dataReady;
@@ -69,12 +70,17 @@ export function DonneesTab({
     });
     return () => { cancelled = true; };
   }, []);
-  const noLocalData = !overview && storedRows.length === 0
+  const noLocalData = !dataLoading && !overview && storedRows.length === 0
     && imported.length === 0 && archives.length === 0;
-  const humanReport = useMemo(() => (periodRows.rows.length === 0 ? ''
-    : textReport(periodRows.rows, periodRows.quality, periodAnalysis, weekly.statement,
-      Date.now(), { thresholds: thresholds ?? loadThresholds() })),
+  // L'âge imprimé dans le rapport est recalculé au moment de l'export,
+  // pas figé à l'ouverture de l'onglet Données.
+  const makeHumanReport = useCallback((now: number): string =>
+    (periodRows.rows.length === 0 ? ''
+      : textReport(periodRows.rows, periodRows.quality, periodAnalysis,
+        weekly.statement, now, { thresholds })),
   [periodRows, periodAnalysis, weekly.statement, thresholds]);
+  const humanReport = useMemo(
+    () => makeHumanReport(Date.now()), [makeHumanReport]);
   const diagnosticJson = useMemo(() => (periodRows.rows.length === 0 ? ''
     : aiDiagnostic(periodRows.rows, periodRows.quality, periodAnalysis)),
   [periodRows, periodAnalysis]);
@@ -166,7 +172,9 @@ export function DonneesTab({
       </p>
       <p><strong>Qualité ({qualityScope})</strong></p>
       {quality.total === 0 ? (
-        <p className="muted">Aucun relevé dans ce périmètre : qualité indisponible.</p>
+        <p className="muted">{dataLoading
+          ? 'Chargement des données locales…'
+          : 'Aucun relevé dans ce périmètre : qualité indisponible.'}</p>
       ) : (
         <>
           <p className="muted">
@@ -270,7 +278,7 @@ export function DonneesTab({
           };
         })}
         {exportButtons('le rapport', async () => ({
-          name: 'vmi-rapport.txt', content: humanReport,
+          name: 'vmi-rapport.txt', content: makeHumanReport(Date.now()),
           type: 'text/plain;charset=utf-8',
         }))}
         {exportButtons('le diagnostic IA', async () => ({
@@ -283,7 +291,7 @@ export function DonneesTab({
           <summary>Lire le rapport dans Vmi3</summary>
           <pre className="report-preview">{humanReport}</pre>
           <p className="muted small">
-            Même texte que l’export .txt : aucun programme du jour ni verdict
+            Même contenu que l’export .txt, âge recalculé à l’export : aucun programme du jour ni verdict
             sur mesures fraîches n’y est fabriqué.
           </p>
         </details>

@@ -5,20 +5,83 @@ const source = (path: string): string => readFileSync(
   new URL(path, import.meta.url), 'utf8');
 
 describe('branchement App des seuils', () => {
-  it('remonte Analyses jusqu’à App, donc jusqu’au rapport', () => {
+  it('App est la source canonique, Analyses, Graphiques, rapport et sauvegarde la lisent', () => {
     const app = source('./App.tsx');
     const analyses = source('./tabs/AnalysesTab.tsx');
     const regulation = source('./tabs/RegulationSection.tsx');
+    const graphiques = source('./tabs/GraphiquesTab.tsx');
+    const donnees = source('./tabs/DonneesTab.tsx');
 
-    // Régression lot 3 : tester commitThresholds seul laissait passer
-    // un onThresholdsChange oublié dans App. Ce contrôle de câblage
-    // suit la prop de bout en bout, sans rendu React ni données.
     expect(app).toMatch(
-      /<AnalysesTab[\s\S]*?onThresholdsChange=\{setThresholds\}/);
-    expect(analyses).toMatch(
-      /<RegulationSection[\s\S]*?onThresholdsChange=\{onThresholdsChange\}/);
-    expect(regulation).toContain(
-      'commitThresholds(next, onThresholdsChange)');
+      /<AnalysesTab[\s\S]*?thresholds=\{thresholds\}[\s\S]*?onThresholdsChange=\{applyThresholds\}/);
+    expect(app).toMatch(/<GraphiquesTab[\s\S]*?thresholds=\{thresholds\}/);
     expect(app).toMatch(/<DonneesTab[\s\S]*?thresholds=\{thresholds\}/);
+    expect(analyses).toMatch(
+      /<RegulationSection[\s\S]*?thresholds=\{thresholds\}[\s\S]*?onThresholdsChange=\{onThresholdsChange\}/);
+    // Aucune relecture du stockage local hors chargement initial d'App :
+    // un échec d'écriture ne doit pas faire diverger les écrans.
+    expect(graphiques).not.toContain('loadThresholds');
+    expect(donnees).not.toContain('loadThresholds');
+    expect(regulation).not.toContain('loadThresholds');
+    expect(app).not.toContain('thresholds: loadThresholds()');
+    expect(app).toContain('thresholds,');
+    // Échec de persistance dit, en session comme en restauration.
+    expect(regulation).toContain('NON enregistrés durablement');
+    expect(regulation).toContain('NON enregistré durablement');
+    expect(app).toContain('NON enregistré(s) durablement');
+  });
+});
+
+describe('corrections lot 3 à publier', () => {
+  it('Accueil affiche les relevés écartés par le plancher', () => {
+    const app = source('./App.tsx');
+    const accueil = source('./tabs/AccueilTab.tsx');
+    expect(app).toMatch(/<AccueilTab[\s\S]*?floorExcluded=\{floored\.excludedCount\}/);
+    expect(accueil).toContain('antérieur(s) au plancher d’analyse exclu(s)');
+  });
+
+  it('CSV brut désactivé pendant transfert, opération et chargement', () => {
+    const historique = source('./tabs/HistoriqueTab.tsx');
+    expect(historique).toContain("history.status === 'downloading'");
+    expect(historique).toMatch(/disabled=\{storedRows\.length === 0 \|\| history\.status === 'downloading'\s*\|\| dataBusy \|\| history\.storageState === 'loading'\}[\s\S]*?Exporter CSV brut/);
+  });
+
+  it('onglets rattachés à l’unique panneau monté, clavier conservé', () => {
+    const app = source('./App.tsx');
+    expect(app).toContain('aria-controls="panel-main"');
+    expect(app).toContain('id="panel-main"');
+    expect(app).not.toContain('aria-controls={`panel-$' + '{t.id}`}');
+    expect(app).toContain("event.key === 'ArrowRight'");
+    expect(app).toContain("event.key === 'ArrowLeft'");
+    expect(app).toContain("event.key === 'Home'");
+    expect(app).toContain("event.key === 'End'");
+  });
+
+  it('aucun faux vide pendant le chargement local initial', () => {
+    const app = source('./App.tsx');
+    expect(app).toContain('const dataLoading = !dataLoaded');
+    for (const path of [
+      './tabs/AccueilTab.tsx', './tabs/GraphiquesTab.tsx',
+      './tabs/AnalysesTab.tsx', './tabs/DonneesTab.tsx',
+    ]) {
+      expect(source(path)).toContain('dataLoading');
+    }
+    expect(source('./tabs/AccueilTab.tsx'))
+      .toContain('hasData === false && !dataLoading');
+    expect(source('./tabs/AccueilTab.tsx'))
+      .toContain('Chargement des données locales…');
+    expect(source('./tabs/DonneesTab.tsx')).toContain('!dataLoading && !overview');
+  });
+
+  it('diagnostic hebdomadaire nommé par ses deux fenêtres', () => {
+    const analyses = source('./tabs/AnalysesTab.tsx');
+    expect(analyses).toContain('deux fenêtres de sept jours ancrées au dernier relevé');
+    expect(analyses).not.toContain('tout l’historique après plancher');
+  });
+
+  it('rapport régénéré au moment de l’export, âge non figé', () => {
+    const donnees = source('./tabs/DonneesTab.tsx');
+    expect(donnees).toContain('content: makeHumanReport(Date.now())');
+    expect(donnees).not.toContain('content: humanReport,');
   });
 });

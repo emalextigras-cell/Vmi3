@@ -33,7 +33,8 @@ function quality(partial: Partial<QualityReport> = {}): QualityReport {
 
 function weekly(partial: Partial<WeeklyDiagnostic> = {}): WeeklyDiagnostic {
   return {
-    current: [], previous: [], deltaHaChange: 0.2,
+    current: [], previous: [], currentWindow: null, previousWindow: null,
+    deltaHaChange: 0.2,
     statement: 'ΔHA médian stable d’une semaine à l’autre (écart < 0,8 g/m³, de l’ordre de l’incertitude des sondes).',
     ...partial,
   };

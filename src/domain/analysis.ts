@@ -561,6 +561,9 @@ export function estimateFanEnergy(rows: PreparedRow[]): EnergyEstimate {
 export interface WeeklyDiagnostic {
   current: DailyMedian[];
   previous: DailyMedian[];
+  /** Fenêtres calendaires comparées (jours AAAA-MM-JJ inclus), null sans relevé. */
+  currentWindow: { fromDay: string; toDay: string } | null;
+  previousWindow: { fromDay: string; toDay: string } | null;
   deltaHaChange: number | null;
   statement: string;
 }
@@ -598,6 +601,8 @@ export function weeklyDiagnostic(rows: PreparedRow[]): WeeklyDiagnostic {
       && (usablePerDay.get(d.day) ?? 0) >= WEEKLY_MIN_READINGS_PER_DAY);
   let current: DailyMedian[] = [];
   let previous: DailyMedian[] = [];
+  let currentWindow: WeeklyDiagnostic['currentWindow'] = null;
+  let previousWindow: WeeklyDiagnostic['previousWindow'] = null;
   if (Number.isFinite(lastT)) {
     const anchor = new Date(lastT);
     const dayAt = (offset: number): string => dayKey(new Date(
@@ -606,6 +611,8 @@ export function weeklyDiagnostic(rows: PreparedRow[]): WeeklyDiagnostic {
     const currentEnd = dayAt(0);
     const previousStart = dayAt(-13);
     const previousEnd = dayAt(-7);
+    currentWindow = { fromDay: currentStart, toDay: currentEnd };
+    previousWindow = { fromDay: previousStart, toDay: previousEnd };
     current = exploitable.filter((d) => d.day >= currentStart && d.day <= currentEnd);
     previous = exploitable.filter((d) => d.day >= previousStart && d.day <= previousEnd);
   }
@@ -614,15 +621,24 @@ export function weeklyDiagnostic(rows: PreparedRow[]): WeeklyDiagnostic {
   const previousMedian = medianOfNullable(previous.map((d) => d.deltaHa));
   const change = enough && currentMedian !== null && previousMedian !== null
     ? currentMedian - previousMedian : null;
+  const windowLabel = currentWindow && previousWindow
+    ? ` Fenêtres comparées, ancrées au dernier relevé : `
+      + `${previousWindow.fromDay} → ${previousWindow.toDay} contre `
+      + `${currentWindow.fromDay} → ${currentWindow.toDay}.`
+    : '';
   let statement = 'Pas assez de jours exploitables pour comparer les deux semaines '
     + `(7 derniers jours : ${current.length} j, 7 jours précédents : ${previous.length} j ; `
-    + `minimum ${WEEKLY_MIN_DAYS} j exploitables par fenêtre).`;
+    + `minimum ${WEEKLY_MIN_DAYS} j exploitables par fenêtre).${windowLabel}`;
   if (change !== null) {
     statement = Math.abs(change) < 0.8
       ? 'ΔHA médian stable d’une semaine à l’autre (écart < 0,8 g/m³, de l’ordre de l’incertitude des sondes).'
       : change > 0
         ? 'ΔHA médian en hausse : l’air entrant a été relativement plus sec cette semaine. Constat descriptif, pas causal.'
         : 'ΔHA médian en baisse : l’air entrant a été relativement plus humide cette semaine. Constat descriptif, pas causal.';
+    statement += windowLabel;
   }
-  return { current, previous, deltaHaChange: change, statement };
+  return {
+    current, previous, currentWindow, previousWindow,
+    deltaHaChange: change, statement,
+  };
 }

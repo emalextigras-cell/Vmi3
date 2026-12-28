@@ -25,7 +25,9 @@ import {
   BACKUP_MAX_FILE_BYTES, BACKUP_MAX_JSON_BYTES, makeBackup, parseBackup,
 } from '../domain/reports';
 import { DataOperationLock, type DataOperation } from '../domain/data-operation';
-import { analysisRowsChanged, snapshotAnalysisRows } from '../domain/analysis-cache';
+import {
+  analysisRowsChanged, canRefreshAnalysisRows, snapshotAnalysisRows,
+} from '../domain/analysis-cache';
 import { backupExportAllowed, importedLoadExclusion } from '../domain/backup-export';
 import { dedupeRecords } from '../domain/records';
 import { exportFile, type ExportAction, type PeriodId } from './common';
@@ -94,7 +96,15 @@ export function App(): React.JSX.Element {
   const [forecastTried, setForecastTried] = useState(false);
   const [dataLoaded, setDataLoaded] = useState(false);
   const [importedLoadOk, setImportedLoadOk] = useState(true);
+  // Source canonique des seuils pour toute la session : Analyses les
+  // modifie ici, Graphiques, rapport et sauvegarde lisent cet état,
+  // jamais une relecture du stockage local qui pourrait diverger.
   const [thresholds, setThresholds] = useState(() => loadThresholds());
+  const applyThresholds = useCallback((next: typeof thresholds): boolean => {
+    const saved = saveThresholds(next);
+    setThresholds(next);
+    return saved;
+  }, []);
   const [appInfo, setAppInfo] = useState<{ versionCode: number; versionName: string } | null>(null);
   const [update, setUpdate] = useState<UpdateCheckResult | null>(null);
   const [updateBusy, setUpdateBusy] = useState<string | null>(null);
@@ -261,7 +271,8 @@ export function App(): React.JSX.Element {
   // les deux refs avant la lecture de analysisRows.
   const analysisRowsRef = useRef<typeof storedRows>([]);
   const analysisSignatureRef = useRef<ReturnType<typeof snapshotAnalysisRows>>([]);
-  if (history.status !== 'downloading'
+  if (canRefreshAnalysisRows(
+    history.status, history.receivedRows, history.storageState)
     && analysisRowsChanged(analysisSignatureRef.current, storedRows)) {
     analysisRowsRef.current = storedRows;
     analysisSignatureRef.current = snapshotAnalysisRows(storedRows);
@@ -429,14 +440,24 @@ export function App(): React.JSX.Element {
           ? ' Réglages non restaurés : absents ou invalides dans cette sauvegarde, réglages actuels conservés.'
           : ' Réglages non restaurés : confirmation refusée, réglages actuels conservés.';
         if (restored.settings !== null && restoreSettings) {
-          saveThresholds(restored.settings.thresholds);
+          const thresholdsSaved = saveThresholds(restored.settings.thresholds);
           setThresholds(restored.settings.thresholds);
-          saveAnalysisFloor(restored.settings.analysisFloor);
+          const floorSaved = saveAnalysisFloor(restored.settings.analysisFloor);
           setAnalysisFloor(restored.settings.analysisFloor);
           const clockSaved = await session.mergeRestoredClockJournal(
             restored.settings.clockJournal);
+          const notDurable = [
+            ...(thresholdsSaved ? [] : ['seuils']),
+            ...(floorSaved ? [] : ['plancher d’analyse']),
+            ...(clockSaved ? [] : ['journal d’horloge']),
+          ];
           settingsMessage = ' Réglages restaurés après confirmation : seuils et plancher '
-            + `d’analyse remplacés, journal d’horloge fusionné${clockSaved ? '' : ' mais NON enregistré durablement'}.`;
+            + 'd’analyse remplacés pour cette session, journal d’horloge fusionné'
+            + (notDurable.length
+              ? `, mais NON enregistré(s) durablement : ${notDurable.join(', ')} `
+                + '(stockage local indisponible ou plein ; au redémarrage, '
+                + 'les anciens réglages reviendront).'
+              : ' et enregistrés durablement.');
         }
 
         const rejected = restored.report.rejected;
@@ -502,7 +523,7 @@ export function App(): React.JSX.Element {
         }
         const backup = makeBackup(
           imported, storedRows, history.store.header, fullArchives, {
-            thresholds: loadThresholds(),
+            thresholds,
             analysisFloor,
             clockJournal: clockJournal.entries,
           }, importedLoadOk ? [] : [importedLoadExclusion(imported.length)]);
@@ -551,7 +572,7 @@ export function App(): React.JSX.Element {
         setDataMessage(error instanceof Error ? error.message : String(error));
       }
     }, { allowImportedLoadFailure: true });
-  }, [analysisFloor, archives, archivesLoaded, archivesOk, history.store.header, imported, importedLoadOk, runDataOperation, storedRows]);
+  }, [analysisFloor, archives, archivesLoaded, archivesOk, history.store.header, imported, importedLoadOk, runDataOperation, storedRows, thresholds]);
 
   const onEraseHistory = useCallback(async (): Promise<void> => {
     await runDataOperation('Effacement de l’historique BLE', async () => {
@@ -601,6 +622,7 @@ export function App(): React.JSX.Element {
   const settings = useMemo(() => latestSettings(allRecords.eligible, {
     connected, at: snap.data.stateAt, state: snap.data.state,
   }), [allRecords, connected, snap.data.stateAt, snap.data.state]);
+  const dataLoading = !dataLoaded || history.storageState === 'loading';
   const livePsychro = psychroPair(
     room?.temperature ?? null, room?.humidity ?? null,
     probes?.second.reading?.temperature ?? null, probes?.second.reading?.humidity ?? null);
@@ -668,7 +690,7 @@ export function App(): React.JSX.Element {
       <div className="tabs" role="tablist" aria-label="Sections">
         {TABS.map((t) => (
           <button key={t.id} type="button" role="tab" id={`tab-${t.id}`}
-            aria-selected={tab === t.id} aria-controls={`panel-${t.id}`}
+            aria-selected={tab === t.id} aria-controls="panel-main"
             tabIndex={tab === t.id ? 0 : -1}
             ref={(node) => {
               if (node) tabRefs.current.set(t.id, node);
@@ -715,16 +737,17 @@ export function App(): React.JSX.Element {
         </section>
       )}
 
-      {(!dataLoaded || history.storageState === 'loading') && (
+      {dataLoading && (
         <p className="muted" aria-live="polite">Chargement des données locales…</p>
       )}
-      <div role="tabpanel" id={`panel-${tab}`} aria-labelledby={`tab-${tab}`}>
+      <div role="tabpanel" id="panel-main" aria-labelledby={`tab-${tab}`}>
       {tab === 'accueil' && (
         <>
           <AccueilTab summary={assistant} hourly={hourly} daily={daily} alerts={alerts}
             conditions={conditions} settings={settings}
             periodText={`${periodLabel(selection)} · ${periodRows.rows.length} relevé(s) dans la période · ${allRecords.eligible.length} relevé(s) exploitable(s) au total`}
-            hasData={allRecords.eligible.length > 0}
+            floorExcluded={floored.excludedCount}
+            hasData={allRecords.eligible.length > 0} dataLoading={dataLoading}
             onOpenAnalyses={() => setTab('analyses')}
             onGoHistorique={() => setTab('historique')}
  />
@@ -742,7 +765,8 @@ export function App(): React.JSX.Element {
         <GraphiquesTab period={period} setPeriod={setPeriod}
           selection={selection} onSelectionChange={setSelection}
           availableRange={availableRange} periodRows={periodRows}
-          analysisFloor={analysisFloor} floorExcluded={floored.excludedCount} />
+          analysisFloor={analysisFloor} floorExcluded={floored.excludedCount}
+          thresholds={thresholds} dataLoading={dataLoading} />
       )}
       {tab === 'analyses' && (
         <AnalysesTab period={period} setPeriod={setPeriod}
@@ -752,9 +776,14 @@ export function App(): React.JSX.Element {
           energy={energy} weekly={weekly} drying={drying} motor={motor}
           regulation={regulation} recentRows={recentRows}
           analysisFloor={analysisFloor} floorExcluded={floored.excludedCount}
-          onAnalysisFloorChange={(floor) => { setAnalysisFloor(floor); saveAnalysisFloor(floor); }}
+          onAnalysisFloorChange={(floor) => {
+            const saved = saveAnalysisFloor(floor);
+            setAnalysisFloor(floor);
+            return saved;
+          }}
           forecast={forecast} forecastTried={forecastTried} conditions={conditions}
-          connected={connected} onThresholdsChange={setThresholds}
+          connected={connected} thresholds={thresholds}
+          onThresholdsChange={applyThresholds} dataLoading={dataLoading}
           liveConditionsAt={snap.data.roomAcceptedAt !== undefined
             && snap.data.incomingAcceptedAt !== undefined
             ? Math.min(snap.data.roomAcceptedAt, snap.data.incomingAcceptedAt)
@@ -780,7 +809,7 @@ export function App(): React.JSX.Element {
               && history.status !== 'downloading'}
             lastBackupExportAt={lastBackupExportAt}
             backupReady={backupExportAllowed(dataLoaded, history.status === 'downloading')}
-            thresholds={thresholds}
+            thresholds={thresholds} dataLoading={dataLoading}
             overview={overview} periodSelection={selection} />
         </>
       )}

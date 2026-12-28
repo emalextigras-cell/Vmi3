@@ -20,6 +20,37 @@ export interface ChartSeries {
   points: ChartPoint[];
 }
 
+export const TIME_CHART_MAX_SHOWN = 2000;
+
+/**
+ * Pas temporel déterministe bornant réellement les points dessinés :
+ * ceil, pas floor. Avec floor, 2 001 à 3 999 points restaient tous
+ * dessinés (pas 1) malgré la borne annoncée de 2 000.
+ */
+export function timeChartStep(
+  pointCount: number, maxShown = TIME_CHART_MAX_SHOWN,
+): number {
+  return Math.max(1, Math.ceil(pointCount / maxShown));
+}
+
+/**
+ * Points temporels réellement dessinés, bornés à maxShown au total.
+ * Un marqueur nul par suite de valeurs exclues est gardé pour ne pas
+ * transformer une liaison pointillée en trait plein ; si ces marqueurs
+ * dépassent à eux seuls la borne, ils sont échantillonnés aussi.
+ */
+export function deterministicShownTimePoints(
+  points: readonly ChartPoint[], maxShown = TIME_CHART_MAX_SHOWN,
+): ChartPoint[] {
+  if (points.length <= maxShown) return [...points];
+  const step = timeChartStep(points.length, maxShown);
+  const candidates = points.filter((point, index) => index % step === 0
+    || (point.v === null && points[index - 1]?.v !== null));
+  if (candidates.length <= maxShown) return candidates;
+  return Array.from({ length: maxShown }, (_, index) =>
+    candidates[Math.floor(index * candidates.length / maxShown)]!);
+}
+
 interface Props {
   title: string;
   unit: string;
@@ -159,8 +190,7 @@ export function TimeChart({ title, unit, series, yMin, yMax, note }: Props): Rea
     const paths = visible.map((s) => {
       // Sous-échantillonnage par pas au-delà de 2 000 points, en gardant
       // les points exclus/absents qui portent les ruptures.
-      const step = Math.max(1, Math.floor(s.points.length / 2000));
-      const pts = s.points.filter((p, i) => i % step === 0 || p.v === null);
+      const pts = deterministicShownTimePoints(s.points);
       const { solid, bridges } = buildSegments(pts, breakMs);
       const d = solid
         .filter((seg) => seg.length > 1)
@@ -328,6 +358,25 @@ export interface ScatterSelection {
   nearbyCount: number;
 }
 
+export interface ScatterSelectedPoint {
+  index: number; x: number; y: number; detail?: string | undefined;
+}
+
+/**
+ * Une sélection ne survit que si le même relevé est toujours au même
+ * indice. Changer de période ou de seuils remplace les points : garder
+ * l'ancien indice désignerait un autre relevé, ou aucun.
+ */
+export function scatterSelectionStillValid(
+  selected: ScatterSelectedPoint | null,
+  points: readonly ScatterPoint[],
+): boolean {
+  if (selected === null) return false;
+  const point = points[selected.index];
+  return point !== undefined && point.x === selected.x && point.y === selected.y
+    && point.detail === selected.detail;
+}
+
 /** Point affiché le plus proche du toucher, et superposition locale. */
 export function selectScatterPoint(
   shown: readonly ShownScatterPoint[], px: number, py: number,
@@ -358,7 +407,7 @@ export function ScatterChart({ title, xLabel, yLabel, points, note, diagonal, vL
   vLines?: { value: number; secondary?: boolean }[];
   hLine?: number;
 }): React.JSX.Element {
-  const [selectedIndex, setSelectedIndex] = useState<number | null>(null);
+  const [selected, setSelected] = useState<ScatterSelectedPoint | null>(null);
   const svgRef = useRef<SVGSVGElement | null>(null);
   const model = useMemo(() => {
     if (points.length === 0) return null;
@@ -379,10 +428,12 @@ export function ScatterChart({ title, xLabel, yLabel, points, note, diagonal, vL
     return { xMin, xMax, yMin, yMax, x, y, shown, step: shown[0]?.step ?? 1 };
   }, [points, diagonal]);
   const fmtAxis = (v: number): string => v.toFixed(Math.abs(v) < 10 ? 1 : 0).replace('.', ',');
+  const selectedIndex = scatterSelectionStillValid(selected, points)
+    ? selected!.index : null;
   const selection = model !== null && selectedIndex !== null
     ? selectScatterPoint(model.shown,
-      model.x(points[selectedIndex]?.x ?? model.xMin),
-      model.y(points[selectedIndex]?.y ?? model.yMin),
+      model.x(points[selectedIndex]!.x),
+      model.y(points[selectedIndex]!.y),
       (point) => ({ cx: model.x(point.x), cy: model.y(point.y) }))
     : null;
   const onPointer = (e: React.PointerEvent<SVGSVGElement>): void => {
@@ -392,7 +443,10 @@ export function ScatterChart({ title, xLabel, yLabel, points, note, diagonal, vL
     const py = ((e.clientY - rect.top) / rect.height) * H;
     const picked = selectScatterPoint(model.shown, px, py,
       (point) => ({ cx: model.x(point.x), cy: model.y(point.y) }));
-    setSelectedIndex(picked?.shown.index ?? null);
+    setSelected(picked ? {
+      index: picked.shown.index, x: picked.shown.point.x,
+      y: picked.shown.point.y, detail: picked.shown.point.detail,
+    } : null);
   };
   return (
     <figure className="chart">

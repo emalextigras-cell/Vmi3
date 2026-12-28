@@ -11,7 +11,7 @@ import { motorPlainConclusion } from '../../domain/conclusions';
 import { Card, fmt } from '../common';
 import type { MotorTrend } from '../../domain/surveillance';
 import type {
-  AnalysisFloor, Forecast, RegulationSummary,
+  AnalysisFloor, Forecast, RegulationSummary, TrialThresholds,
 } from '../../domain/regulation';
 import { AnalysisFloorSection, RegulationSection } from './RegulationSection';
 import type { ConditionsSnapshot } from '../../domain/conditions';
@@ -22,7 +22,8 @@ export function AnalysesTab({
   selection, onSelectionChange, availableRange, drying, motor,
   regulation, recentRows, analysisFloor, floorExcluded,
   onAnalysisFloorChange,
-  forecast, forecastTried, conditions, connected, liveConditionsAt, onThresholdsChange,
+  forecast, forecastTried, conditions, connected, liveConditionsAt,
+  thresholds, onThresholdsChange, dataLoading,
 }: {
   period: PeriodId; setPeriod: (p: PeriodId) => void;
   periodRows: { rows: PreparedRow[]; quality: QualityReport };
@@ -45,13 +46,16 @@ export function AnalysesTab({
   recentRows?: PreparedRow[] | undefined;
   analysisFloor?: AnalysisFloor | undefined;
   floorExcluded?: number | undefined;
-  onAnalysisFloorChange?: ((floor: AnalysisFloor) => void) | undefined;
+  onAnalysisFloorChange?: ((floor: AnalysisFloor) => boolean) | undefined;
   forecast?: Forecast | null | undefined;
   forecastTried?: boolean | undefined;
   conditions?: ConditionsSnapshot | null | undefined;
   connected?: boolean | undefined;
   liveConditionsAt?: number | undefined;
-  onThresholdsChange?: ((thresholds: import('../../domain/regulation').TrialThresholds) => void) | undefined;
+  thresholds: TrialThresholds;
+  /** Applique les seuils canoniques ; false = persistance locale échouée. */
+  onThresholdsChange: (thresholds: TrialThresholds) => boolean;
+  dataLoading?: boolean | undefined;
 }): React.JSX.Element {
   const effective = selection ?? presetPeriod(period);
   return (
@@ -66,7 +70,8 @@ export function AnalysesTab({
           forecast={forecast ?? null} forecastTried={forecastTried ?? false}
           conditions={conditions ?? null}
           connected={connected ?? false}
-          liveConditionsAt={liveConditionsAt} onThresholdsChange={onThresholdsChange} />
+          liveConditionsAt={liveConditionsAt} thresholds={thresholds}
+          onThresholdsChange={onThresholdsChange} />
       )}
 
           {analysisFloor && onAnalysisFloorChange && (
@@ -75,7 +80,9 @@ export function AnalysesTab({
               onAnalysisFloorChange={onAnalysisFloorChange} />
           )}
       {periodRows.rows.length === 0
-        ? <p className="muted">Aucun relevé sur la période : télécharge l’historique ou importe un export VMI+.</p>
+        ? <p className="muted">{dataLoading
+          ? 'Chargement des données locales…'
+          : 'Aucun relevé sur la période : télécharge l’historique ou importe un export VMI+.'}</p>
         : <>
           <h3>Passé — hygrométrie observée (période choisie, {periodRows.rows.length} relevé(s))</h3>
           <p>{periodAnalysis.verdict}</p>
@@ -212,7 +219,9 @@ export function AnalysesTab({
             jamais une consommation totale.
           </p>
 
-          <h3>Diagnostic hebdomadaire (tout l’historique après plancher, pas la période choisie)</h3>
+          <h3>Diagnostic hebdomadaire (deux fenêtres de sept jours ancrées au dernier relevé, après plancher, pas la période choisie{weekly.previousWindow && weekly.currentWindow
+            ? ` : ${weekly.previousWindow.fromDay} → ${weekly.previousWindow.toDay} contre ${weekly.currentWindow.fromDay} → ${weekly.currentWindow.toDay}`
+            : ''})</h3>
           <p>{weekly.statement}</p>
 
           <h3>Qualité des données (période choisie)</h3>
