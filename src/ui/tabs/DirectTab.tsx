@@ -122,7 +122,8 @@ export function DirectTab({
           <Card label="Jours de fonctionnement" value={`${state.days} j`} />
           <Card label="Boost" value={state.boost ? 'Oui' : 'Non'} />
           <Card label="Surventilation" value={state.surventilation ? 'Active' : 'Inactive'} />
-          <Card label="Vacances" value={state.holiday ? 'Oui' : 'Non'} />
+          <Card label="Vacances probable (octet 43, à confirmer)"
+            value={state.holiday ? 'Oui probable' : 'Non probable'} />
           <Card label="Débit fixe" value={state.fixedAirflow ? 'Oui' : 'Non'} />
           <Card label="Limite été" value={`${state.summerLimit} °C`} />
           <Card label="Préchauffage"

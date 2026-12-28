@@ -4,8 +4,8 @@ Lecture et analyse d'une VMI Ventilairsec Purevent, conseil seulement,
 aucun pilotage. Projet non officiel, sans lien avec Ventilairsec.
 
 Le fabricant ne fournit pas d'outil d'analyse pour les propriétaires.
-Vmi3 décode le protocole Bluetooth, conserve l'historique complet,
-affiche températures et humidités dedans/dehors, et conseille les
+Vmi3 décode le protocole Bluetooth, conserve les relevés reçus et
+leurs archives sources, sans inventer les mesures absentes, affiche températures et humidités dedans/dehors, et conseille les
 heures où le mode 2 assèche vraiment, avec les raisons. Aucune
 commande de réglage, aucun contournement de l'accès professionnel.
 Matériel observé : Purevent firmware 6.4.2 ; un autre modèle ou
@@ -13,26 +13,29 @@ firmware peut différer, les écarts rapportés aident le projet.
 
 ## Installation
 
-- Android : APK signé dans les releases GitHub, mise à jour par-dessus
-  sans perte de données. Ne jamais désinstaller sans sauvegarde
+- Android : APK signé lorsqu'une Release est publiée manuellement,
+  mise à jour par-dessus sans perte de données. Ne jamais désinstaller sans sauvegarde
   exportée hors du téléphone.
 - Web : version PWA sur GitHub Pages, navigateur compatible Web
   Bluetooth ; sur certains téléphones la reconnexion web coince,
   l'APK natif contourne.
-- Documentation : protocole et niveaux de preuve dans
-  `docs/protocole-public.md`, index interne dans `docs/index.md`.
+- Documentation publique : protocole et niveaux de preuve dans
+  `docs/protocole-public.md`. L'index de reprise interne n'est pas une
+  documentation contributeur ; sa publication éventuelle demande une
+  décision et une relecture séparées.
 
-- Android natif (APK signé dans les releases) et version web.
-- Plus de 450 tests, dont des rejeux sur diagnostics réels,
-  critères de décision écrits d'avance.
+- Android natif et version web secondaire.
+- Tests automatisés, dont des rejeux sur diagnostics réels et des
+  cas synthétiques bornés, critères de décision écrits d'avance.
 - Protocole documenté avec niveaux de preuve : certain, probable,
   inconnu. Une étiquette se gagne par l'observation.
 - Licence MIT. Contributions bienvenues, voir CONTRIBUTING.md.
 
 
-Application **React + TypeScript strict + Vite**, en version web (PWA GitHub
-Pages, Web Bluetooth) et **application Android native** (Capacitor, Bluetooth
-natif) pour une VMI Purevent. Réécriture organisée de Vmi2 (qui reste le
+Application **React + TypeScript strict + Vite**, en **application
+Android native** (Capacitor, Bluetooth natif), voie principale sur le
+téléphone d'essai, et version web secondaire (PWA GitHub Pages, Web
+Bluetooth) pour une VMI Purevent. Réécriture organisée de Vmi2 (qui reste le
 repli, intact). Aucune commande manuelle de réglage pour l'instant :
 connexion, données en direct, mise à l'heure comme VMI+, historique,
 imports CSV/XLSX, accueil décisionnel (synthèse prudente, confiance affichée),
@@ -75,31 +78,35 @@ npm run dev
 
 ## Déploiement
 
-GitHub Actions sur `main` : CI (typecheck + tests + build), déploiement
-GitHub Pages (https://emalextigras-cell.github.io/Vmi3/) et construction
-de l'APK Android signé (signature fixe via secrets, artefact `Vmi3-apk`,
-mises à jour par-dessus sans perte de données). Voir
-`docs/workflow-apk-github-actions.md` et `docs/audit-complet-2026-12-13.md`.
+GitHub Actions sur `main`, dans les workflows présents dans ce dépôt :
+CI (typecheck, lint, tests avec couverture, build) et déploiement
+GitHub Pages (https://emalextigras-cell.github.io/Vmi3/) après les
+mêmes contrôles. Aucun workflow présent ici ne construit l'APK, ne le
+signe ni ne publie de Release ; la procédure APK réelle doit être
+vérifiée avant d'être décrite comme automatisée.
 
 ## Mise à jour intégrée (Android)
 
-Chaque push sur `main` publie aussi une Release GitHub taguée
-`vmi3-<versionCode>` (`versionCode = github.run_number + 100`) contenant
-l'asset `Vmi3-<versionCode>.apk`. Côté application,
+L'application sait vérifier une Release GitHub si elle existe ; sa
+publication reste manuelle et sur décision, aucun push ne la publie
+automatiquement dans les workflows présents ici. Côté application,
 `src/domain/update.ts` compare le versionCode installé à la dernière
 Release (`/releases/latest` de l'API GitHub, dépôt public, aucun secret)
 et signale une mise à jour disponible avec son lien de téléchargement,
 ses notes et sa date ; hors-ligne ou sans Release publiée, la
-vérification échoue proprement sans bloquer l'application. Convention et
-workflow exact : `docs/workflow-apk-github-actions.md`.
+vérification échoue proprement sans bloquer l'application. La procédure APK
+réelle reste à vérifier avant publication.
 
 ## Limites connues
 
 - Web Bluetooth : sur certains téléphones (Pixel 9 Pro XL constaté), la
   pile Android/Chrome coince après une session web ; l'APK natif contourne.
 - Transfert d'historique : garder l'app au premier plan ; le compteur
-  annoncé (824) est la taille du tampon, la fin peut arriver par
+  annoncé est la taille du tampon rapportée par l'appareil (824 sur
+  le matériel observé), la fin peut arriver par
   inactivité ou dès recouvrement des dates déjà connues.
-- Étiquettes de sondes supposées, seuils hygrométriques heuristiques,
-  énergie estimée (préchauffage exclu) : méthode et limites affichées
-  dans l'application.
+- P1 avant préchauffage et P0 après sont établis par observation sur
+  le matériel observé ; d'autres étiquettes restent probables ou
+  inconnues, voir `docs/protocole-public.md`. Seuils hygrométriques
+  heuristiques, énergie estimée (préchauffage exclu) : méthode et
+  limites affichées dans l'application.

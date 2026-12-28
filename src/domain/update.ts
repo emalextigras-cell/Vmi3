@@ -2,12 +2,13 @@
  * Mise à jour intégrée (APK Android) : comparaison du `versionCode`
  * installé avec la dernière Release GitHub du dépôt public.
  *
- * Convention de publication (voir docs/workflow-apk-github-actions.md) :
- * chaque push sur `main` construit l'APK signé avec
- * `versionCode = github.run_number + 100` et publie une Release GitHub
- * taguée `vmi3-<versionCode>` contenant l'asset `Vmi3-<versionCode>.apk`.
- * Le `versionCode` est donc lisible à la fois dans le tag et dans le nom
- * de l'asset ; les deux doivent concorder pour proposer un téléchargement.
+ * Convention attendue si une Release est publiée manuellement : tag
+ * `vmi3-<versionCode>` et asset `Vmi3-<versionCode>.apk`. Aucun
+ * workflow présent dans ce dépôt ne construit, ne signe ni ne publie
+ * l'APK à chaque push ; docs/workflow-apk-github-actions.md décrit
+ * une proposition, pas une chaîne en vigueur prouvée ici. Le
+ * `versionCode` est lisible dans le tag et dans le nom de l'asset ;
+ * les deux doivent concorder pour proposer un téléchargement.
  *
  * Module pur et défensif : aucune exception ne sort de `checkForUpdate`.
  * Réseau coupé, aucune Release publiée (404), JSON malformé, asset absent

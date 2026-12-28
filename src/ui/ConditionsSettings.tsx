@@ -111,8 +111,8 @@ export function SettingsSection({ settings }: {
   bool('Surventilation', settings.surventilation, 'Active', 'Inactive');
   if (settings.holiday !== null) {
     cards.push({
-      label: 'Vacances',
-      value: settings.holiday ? 'Oui' : 'Non',
+      label: 'Vacances probable (octet 43, à confirmer)',
+      value: settings.holiday ? 'Oui probable' : 'Non probable',
     });
   }
   bool('Débit fixe', settings.fixedAirflow, 'Oui', 'Non');

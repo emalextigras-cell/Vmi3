@@ -6,22 +6,23 @@ manuelle de réglage, aucun contournement de l'accès professionnel.
 
 ## Signaler un problème
 
-Ne pas ouvrir d'issue publique pour une faille. Utiliser le signalement
-privé de vulnérabilité de GitHub sur ce dépôt (onglet Security), sans y
-joindre de données personnelles, de sauvegarde, ni de capture contenant
-des identifiants. Décrire le comportement observé, la version (numéro
-de build) et les étapes pour le reproduire.
+Ne pas ouvrir d'issue publique pour une faille et ne joindre ni
+données personnelles, ni sauvegarde, ni capture contenant des
+identifiants. Avant publication, le signalement privé de
+vulnérabilité de GitHub doit être activé et testé sur ce dépôt
+(onglet Security) ; tant que ce n'est pas vérifié, cette page ne
+promet pas une porte qui n'existe peut-être pas. Décrire le
+comportement observé, la version (numéro de build) et les étapes
+pour le reproduire, sans secret dans le message.
 
 ## Périmètre
 
-- La signature APK vit dans les secrets GitHub Actions, pas dans le
-  dépôt. L'historique Git complet (clone miroir du dépôt public,
-  branches, anciennes branches d'audit et tags, 81 commits) a été
-  scanné par motifs le 23 décembre 2026 (jetons GitHub, clefs privées,
-  clefs API connues) : aucun secret trouvé. Les 51 fichiers joints aux releases
-  (APK) ont été contrôlés le même jour, noms et contenu, mêmes motifs :
-  aucun suspect. Ce scan par motifs ne prouve pas l'absence de tout
-  secret.
+- Aucun secret ne doit vivre dans le dépôt. Un scan par motifs du
+  23 décembre 2026 n'avait rien trouvé sur l'historique alors relu,
+  mais il ne couvre pas l'état actuel à publier. Avant publication :
+  scan de tout l'historique actuel en échec fermé, relecture humaine
+  des captures, des données personnelles et du diff complet. Ce scan
+  par motifs ne prouve pas l'absence de tout secret.
 - Les actions GitHub sont épinglées par SHA de commit.
 - Le vendor SheetJS est vérifié par empreinte SHA-256 en CI.
 - Les dépendances sont suivies par Dependabot.

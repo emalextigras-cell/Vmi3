@@ -1,11 +1,16 @@
-# Vmi3 — à lire d'abord
+# Vmi3 — index interne de reprise, à lire d'abord
+
+Statut : carte de reprise interne pour Alexis et Blob, pas une
+documentation publique ni contributeur. Ne pas publier tel quel sans
+décision explicite, expurgation et relecture humaine des données
+personnelles, habitudes, dates et décisions internes.
 
 Conseil seulement, aucun pilotage : lecture et compréhension d'une VMI Ventilairsec Purevent, Alexis choisit le mode.
-État daté à lire d'abord : docs/etat-2026-12-25.md, prochaine échéance essai build 159 retour Alexis puis journal avant 15/01/2027.
+État daté à lire d'abord : docs/etat-2026-12-28.md, prochaine échéance essai build 159 retour Alexis puis journal avant 15/01/2027.
 
 Lecteur visé : Alexis Malgras, propriétaire de la VMI, ou Blob, son
 assistant, ayant tout oublié, en mars 2027 ou 2028.
-Index stable, état daté séparé : docs/etat-2026-12-25.md
+Index stable, état daté séparé : docs/etat-2026-12-28.md
 
 ## Glossaire
 - Mode 2 : régime de ventilation conseillé quand il assèche vraiment.
@@ -20,7 +25,7 @@ Index stable, état daté séparé : docs/etat-2026-12-25.md
 - Pause : une heure en mode 1 après fenêtre mode 2.
 - Mode dégradé : journal visible mais incomplet, dit explicitement.
 - Export Données : fichiers ouverts par Alexis, ouvrir enregistrer partager distincts.
-- Annonce de référence : dernière exécution au moins 3 h avant créneau, décidée 22/12 cœur local.
+- Annonce de référence : dernière exécution au moins 3 h avant créneau ; délai de 3 h codé en local, à confirmer au gel du 05/01/2027.
 - Nuits douces : hors hiver, non validées.
 - Point de gel : commit daté avant première ligne journal.
 - État courant : phase mode1, mode2 ou pause du moteur.
@@ -55,7 +60,7 @@ Index stable, état daté séparé : docs/etat-2026-12-25.md
 - En vigueur : isolation processus, docs/audit-isolation-flood-2026-12-15.md
 - En vigueur : points restants, docs/audit-points-restants-2026-12-17.md
 - En vigueur : audit du 20/12/2026, docs/audit-2026-12-20.md, lots données, états faux, usage quotidien, Android/maintenance ; lot 1 publié build 158, lot 2 publié build 159 essai complet en attente retour Alexis, lots 3 et 4 faits en local non publiés
-- En vigueur : workflow APK, docs/workflow-apk-github-actions.md
+- Proposition non en vigueur : workflow APK, docs/workflow-apk-github-actions.md ; aucun workflow APK présent dans ce dépôt au 28/12/2026
 - En vigueur : permissions, docs/permissions-ci-et-dependances.md
 - En vigueur : README.md, présentation
 - Historique : navigation 4 onglets, docs/navigation-4-onglets-inventaire.md, utile
@@ -67,7 +72,7 @@ Index stable, état daté séparé : docs/etat-2026-12-25.md
   docs/audit-nettoyage-historique-separe-2026-12-15.md,
   décision historique manuel séparé reprise dans état daté
 - Remplacé : point étape, docs/point-etape-2026-12-14.md,
-  remplacé par docs/etat-2026-12-25.md
+  remplacé par docs/etat-2026-12-28.md
 
 ## Base du gel des seuils réglables
 - Vérifiée par capture d'Alexis le 19/12/2026 à 21 h 04 :
@@ -166,13 +171,14 @@ Index stable, état daté séparé : docs/etat-2026-12-25.md
   `e6d6c2a74071cbda961644a6b383e1bb3b240272`. Essai téléphone en
   attente : synchronisation le matin, ouverture le soir, plus verdict
   indisponible demandant une synchronisation.
-- **Proposition, décision le 5 janvier** — « confirmé » a posteriori :
+- **Formulation validée le 26/12/2026** — « confirmé » a posteriori :
   après téléchargement de l’historique VMI le lendemain, évaluer les
   conditions d’entrée sur le relevé le plus proche de l’heure de
   démarrage du créneau, tolérance ±30 minutes ; sinon catégorie
   « mesure absente ». Le mode relevé dans l’historique sert pour la
   pause et l’état courant. Le verdict en direct reste une aide à
-  l’usage, pas la mesure du critère.
+  l’usage, pas la mesure du critère. Seul le délai minimal de 3 h
+  reste à confirmer au gel du 05/01/2027.
 - **Proposition, décision le 5 janvier** — catégories à part, hors du
   taux de confirmation : mesure absente, placeholder, verdict
   indisponible, repli historique. Elles sont comptées séparément et
@@ -210,7 +216,7 @@ Index stable, état daté séparé : docs/etat-2026-12-25.md
   synchronisation peut donc journaliser une annonce différente de
   celle qui a guidé son geste. Alexis est d’accord le 20/12/2026
   avec l’instantané dédupliqué quand les entrées changent ; le
-  délai minimal 3 h décidé 22/12 cœur local, à confirmer au gel 05/01 sans changer définition.
+  délai minimal 3 h codé en local, à confirmer au gel 05/01 sans changer la définition.
 
 ### Instantanés d'exécution du planificateur, proposition 19/12/2026
 - Fichier séparé du journal décisif, une ligne par exécution
@@ -224,6 +230,16 @@ Index stable, état daté séparé : docs/etat-2026-12-25.md
   seuils, stock absolu et relatif, version/build application,
   hash règle, fenêtres annoncées et blocages. Les conditions
   réalisées viennent ensuite de l'historique VMI.
+- **À figer au gel du 05/01/2027, avant première ligne** : bloqueurs
+  par ligne de créneau, en catégories stables, avec résultat
+  explicite et dénominateurs, jamais seulement en texte libre au
+  niveau exécution. Champs non reconstructibles à enregistrer à
+  l'annonce : nom explicite de la source météo, heure de
+  récupération, température, HR et humidité absolue prévues dehors
+  et au salon en valeurs propres, profil salon médian de l'heure,
+  température de décision, nombre de relevés de cette heure précise,
+  code saison et empreinte du fichier règle. Sans ces champs, la
+  carte de confiance et le bloqueur principal ne seront pas fiables.
 - La liste de champs du journal par créneau est identique de
   d6a8e16 à a107124 ; la correction ultérieure porte sur la
   population décisive. Lier proprement le journal à l'exécution
@@ -231,7 +247,7 @@ Index stable, état daté séparé : docs/etat-2026-12-25.md
   avant la première ligne, plus propre qu'un lien fragile par
   horodatages. Le fichier séparé préserve le contenu décisif,
   pas l'absence totale d'amendement.
-- Annonce décisive décidée 22/12 : dernière exécution au moins 3 h avant début, remplace première franche ou dernière avant démarrage. Reste à geler 05/01 : définition exacte fenêtre manquée réalisée, pause et état courant compris.
+- Annonce de référence : dernière exécution au moins 3 h avant début, remplace première franche ou dernière avant démarrage ; délai de 3 h à confirmer au gel. Reste à geler 05/01 : définition exacte fenêtre manquée réalisée, pause et état courant compris.
 - Dictionnaire compagnon préparé puis publié le 19/12/2026 au
   soir, commit d11b123, build 157 : export ZIP contenant vmi-analytique.csv et
   vmi-analytique-dictionnaire.md, schéma CSV version 2, version et
@@ -254,7 +270,7 @@ chaque minute.
    ±30 minutes ; sinon « mesure absente ». Catégories hors taux,
    comptées à part : mesure absente, placeholder, verdict
    indisponible, repli historique.
-2. Annonce de référence et délai minimal 3 h, décidé 22/12 cœur local, à confirmer au gel :
+2. Annonce de référence et délai minimal 3 h codé en local, à confirmer au gel :
    pour la population décisive, dernière exécution distincte au
    moins 3 h avant le début du créneau ; toutes les exécutions sont
    journalisées et le délai d’annonce est enregistré. Les exécutions
@@ -296,7 +312,7 @@ chaque minute.
    chaque ligne, âge du dernier relevé à l’annonce, chemin de calcul
    `base-recente` (≤ 6 h) ou `profil-horaire-seul` (6–26 h), délai
    d’annonce avant le début du créneau, âge du stock et horodatage
-   du dernier relevé ayant servi au stock. Horodatage journal décidé code local Europe/Paris explicite, à confirmer au gel : chaque horodatage du journal et des
+   du dernier relevé ayant servi au stock. Horodatage journal : Europe/Paris avec décalage UTC explicite, décidé le 26/12/2026, codé en local : chaque horodatage du journal et des
    instantanés en ISO avec décalage UTC explicite, par exemple
    `+01:00` puis `+02:00`, et en epoch ms si possible ; fuseau
    Europe/Paris nommé dans le dictionnaire. La bascule à l’heure
@@ -382,7 +398,9 @@ Renvoi critère figé sans paraphrase : docs/regle-mode2-2026-12-18.md section c
 ## Dates clés
 - 05/01/2027 : décision déplacement critère puis branchement journal.
 - 15/01/2027 : journal en service au plus tard, sinon première
-  échéance saute, cible hiver 2027-2028.
+  échéance saute, cible hiver 2027-2028. « En service » veut dire
+  build installé sur le téléphone, première ligne écrite, relue
+  après redémarrage de l'application et présente dans l'export.
 - 31/03/2027 : décision stock si minimums, sinon insuffisant.
 - 31/03/2028 : échéance finale repli, abandon sans promotion si
   minimums toujours non atteints.

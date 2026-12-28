@@ -15,7 +15,7 @@ Trois niveaux : **certain** (observé et vérifié), **probable**
 (compatible avec les observations, non démontré), **inconnu**
 (présent dans les trames, signification non établie).
 
-## Certain
+## Certain, sur Purevent firmware 6.4.2 observé
 
 - Connexion Bluetooth, trames de lecture de registres et
   notifications, checksum vérifié ; une trame à checksum invalide ou
@@ -49,8 +49,9 @@ Trois niveaux : **certain** (observé et vérifié), **probable**
   observation directe.
 - Champ d'humidité constructeur : très probablement en g/kg, pas en
   g/m³. Le programme de conseil garde son calcul Magnus en g/m³.
-- Code saison : valeurs observées 1 en hiver, 2 sur un bloc de mai ;
-  le déclencheur n'est pas prouvé.
+- Code saison : valeurs observées 0, 1 et 2 selon les blocs ; 1
+  partout du 20 novembre au 20 décembre 2026 ; le déclencheur n'est
+  pas prouvé.
 
 ## Inconnu
 

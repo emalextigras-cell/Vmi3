@@ -1,5 +1,6 @@
 /** Observation des trois modifications, étape 7 du 18/12/2026.
- * Calculées et affichées en détail replié, sans pouvoir bloquant,
+ * Définies pour l'observation, sans pouvoir bloquant ; valeurs non
+ * affichées ni journalisées tant que le journal n'est pas branché,
  * sans changer le verdict frais. */
 export interface ObservationModification {
   id: string;

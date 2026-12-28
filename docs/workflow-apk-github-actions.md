@@ -1,5 +1,10 @@
 # Workflow GitHub Actions — construction automatique de l'APK signé
 
+> Proposition non en vigueur au 28/12/2026 : aucun workflow présent
+> dans ce dépôt ne construit, ne signe ni ne publie l'APK ou une
+> Release. Ne pas décrire cette chaîne comme automatisée avant
+> vérification du dépôt distant et décision explicite.
+
 L'intégration Muse ne peut pas écrire `.github/workflows/*` : Alexis crée
 (ou remplace) le fichier lui-même dans le dépôt Vmi3
 (github.com/emalextigras-cell/Vmi3 → `.github/workflows/apk.yml`), avec le
