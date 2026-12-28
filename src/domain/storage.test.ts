@@ -6,8 +6,10 @@ import {
 import type { VmiRecord } from './records';
 import {
   appendClockJournalEntry, backupExportGate, base64ToBuffer, bufferToBase64, clearBleHistory,
-  getArchive, listArchives, loadBleHistory, loadClockJournal, loadImportedRecords,
-  mergeClockJournal, requestPersistentStorage, saveArchive, saveBleHistoryRows,
+  CLOCK_JOURNAL_INVALID_ORIGINAL_KEY, getArchive, listArchives, loadBleHistory,
+  loadClockJournal, loadClockJournalStrict, loadImportedRecords,
+  mergeClockJournal, repairClockJournal, requestPersistentStorage, saveArchive,
+  saveBleHistoryRows,
   saveImportedRecords, type SourceArchive,
 } from './storage';
 
@@ -762,7 +764,7 @@ describe('backupExportGate', () => {
 });
 
 
-describe('journal d’horloge : lecture échouée ne doit rien écraser', () => {
+describe('journal d’horloge : aucune perte silencieuse, réparation conservant l’original', () => {
   const entry = (receivedAt: number) => ({
     receivedAt, rawDate: '27/12/2026 10:00:00', rawTimestamp: receivedAt,
     durationDays: 100, timeOfDayAdvanceMinutes: 94,
@@ -802,25 +804,103 @@ describe('journal d’horloge : lecture échouée ne doit rien écraser', () => 
     expect(await loadClockJournal()).toEqual([entry(1_000)]);
   });
 
-  it('entrée invalide dans le tableau : rien écrasé, pas de réécriture filtrée', async () => {
+  it('entrée invalide dans le tableau : réparation, original conservé, valides gardées', async () => {
     const fake = installFakeIndexedDb();
     await appendClockJournalEntry(entry(1_000));
     const stored = [entry(1_000), { corrompu: true }];
     fake.db.stores.get('kv')?.set('clock-journal-v1', stored);
-    const failed = await appendClockJournalEntry(entry(2_000));
-    expect(failed.ok).toBe(false);
-    expect(fake.db.stores.get('kv')?.get('clock-journal-v1')).toEqual(stored);
+    const repaired = await appendClockJournalEntry(entry(2_000));
+    expect(repaired).toEqual({
+      ok: true, entries: [entry(1_000), entry(2_000)],
+      repaired: true, discarded: 1,
+    });
+    // Journal actif réparé, original invalide intact sous sa clé.
+    expect(await loadClockJournal()).toEqual([entry(1_000), entry(2_000)]);
+    expect(fake.db.stores.get('kv')?.get(CLOCK_JOURNAL_INVALID_ORIGINAL_KEY))
+      .toEqual(stored);
+    expect((await loadClockJournalStrict()).invalidOriginalKept).toBe(true);
+    // Le journal réparé accepte de nouveau les fusions.
     const merged = await mergeClockJournal([entry(3_000)]);
-    expect(merged.ok).toBe(false);
-    expect(fake.db.stores.get('kv')?.get('clock-journal-v1')).toEqual(stored);
+    expect(merged.ok).toBe(true);
+    expect(await loadClockJournal())
+      .toEqual([entry(1_000), entry(2_000), entry(3_000)]);
   });
 
-  it('valeur stockée corrompue (pas un tableau) : rien écrasé', async () => {
+  it('valeur stockée corrompue (pas un tableau) : réparation, original conservé', async () => {
     const fake = installFakeIndexedDb();
     await appendClockJournalEntry(entry(1_000));
     fake.db.stores.get('kv')?.set('clock-journal-v1', 'corrompu');
+    const repaired = await appendClockJournalEntry(entry(2_000));
+    expect(repaired).toEqual({
+      ok: true, entries: [entry(2_000)], repaired: true, discarded: 1,
+    });
+    expect(fake.db.stores.get('kv')?.get(CLOCK_JOURNAL_INVALID_ORIGINAL_KEY))
+      .toBe('corrompu');
+    expect(await loadClockJournal()).toEqual([entry(2_000)]);
+  });
+
+  it('réparation au démarrage : valides réécrites, original conservé', async () => {
+    const fake = installFakeIndexedDb();
+    const stored = [entry(1_000), { ...entry(2_000), timeOfDayAdvanceMinutes: -720 }];
+    fake.db.stores.set('kv', new Map([['clock-journal-v1', stored]]));
+    expect(await repairClockJournal()).toEqual({
+      ok: true, entries: [entry(1_000)], repaired: true, discarded: 1,
+    });
+    expect(fake.db.stores.get('kv')?.get(CLOCK_JOURNAL_INVALID_ORIGINAL_KEY))
+      .toEqual(stored);
+    expect(await loadClockJournal()).toEqual([entry(1_000)]);
+  });
+
+  it('seconde réparation différente : premier original jamais écrasé', async () => {
+    const fake = installFakeIndexedDb();
+    fake.db.stores.set('kv', new Map([['clock-journal-v1', 'premier']]));
+    await repairClockJournal();
+    fake.db.stores.get('kv')?.set('clock-journal-v1', 'second');
+    await repairClockJournal();
+    expect(fake.db.stores.get('kv')?.get(CLOCK_JOURNAL_INVALID_ORIGINAL_KEY))
+      .toBe('premier');
+    expect(fake.db.stores.get('kv')
+      ?.get(`${CLOCK_JOURNAL_INVALID_ORIGINAL_KEY}-2`)).toBe('second');
+  });
+
+  it('écriture échouée pendant la réparation : original actif intact, pas de copie', async () => {
+    const fake = installFakeIndexedDb();
+    const stored = [entry(1_000), { corrompu: true }];
+    fake.db.stores.set('kv', new Map([['clock-journal-v1', stored]]));
+    fake.options.failPutStores = new Set(['kv']);
     const failed = await appendClockJournalEntry(entry(2_000));
     expect(failed.ok).toBe(false);
-    expect(fake.db.stores.get('kv')?.get('clock-journal-v1')).toBe('corrompu');
+    fake.options.failPutStores?.clear();
+    expect(fake.db.stores.get('kv')?.get('clock-journal-v1')).toEqual(stored);
+    expect(fake.db.stores.get('kv')?.has(CLOCK_JOURNAL_INVALID_ORIGINAL_KEY))
+      .toBe(false);
+  });
+
+  it('validation avant écriture : entrée invalide refusée, base inchangée', async () => {
+    const fake = installFakeIndexedDb();
+    await appendClockJournalEntry(entry(1_000));
+    for (const bad of [
+      { ...entry(2_000), timeOfDayAdvanceMinutes: -720 },
+      { ...entry(2_000), durationDays: -1 },
+    ]) {
+      expect(await appendClockJournalEntry(bad))
+        .toEqual({ ok: false, entries: [], discarded: 1 });
+    }
+    expect(await loadClockJournal()).toEqual([entry(1_000)]);
+    expect(fake.db.stores.get('kv')?.has(CLOCK_JOURNAL_INVALID_ORIGINAL_KEY))
+      .toBe(false);
+  });
+
+  it('fusion : entrées fournies invalides écartées et comptées, valides écrites', async () => {
+    installFakeIndexedDb();
+    await appendClockJournalEntry(entry(1_000));
+    const merged = await mergeClockJournal([
+      entry(2_000),
+      { ...entry(3_000), durationDays: -5 },
+    ]);
+    expect(merged).toEqual({
+      ok: true, entries: [entry(1_000), entry(2_000)], discarded: 1,
+    });
+    expect(await loadClockJournal()).toEqual([entry(1_000), entry(2_000)]);
   });
 });

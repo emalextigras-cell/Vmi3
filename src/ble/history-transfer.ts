@@ -16,7 +16,8 @@ import {
 } from '../domain/history';
 import {
   appendClockJournalEntry, clearBleHistory, loadBleHistory,
-  loadClockJournal, mergeClockJournal, saveBleHistoryRows,
+  loadClockJournalStrict, mergeClockJournal, repairClockJournal,
+  saveBleHistoryRows,
   type HistorySaveResult,
 } from '../domain/storage';
 import {
@@ -170,7 +171,29 @@ export class HistoryTransfer {
   }
 
   private async load(): Promise<void> {
-    this.mergeDisplayedClockJournal(await loadClockJournal());
+    // Journal d'horloge au démarrage : lecture stricte d'abord. Invalide
+    // ou illisible, on tente la réparation (entrées valides réécrites,
+    // original invalide conservé tel quel dans le stockage) et on le dit
+    // dans le journal de diagnostic de session, visible en Diagnostic :
+    // sans cet avertissement, des entrées écartées ou seulement en
+    // mémoire passaient pour un journal normalement enregistré.
+    const clockJournal = await loadClockJournalStrict();
+    if (clockJournal.ok) {
+      this.mergeDisplayedClockJournal(clockJournal.entries);
+    } else {
+      const repaired = await repairClockJournal();
+      this.mergeDisplayedClockJournal(repaired.entries);
+      this.deps.log('history.clock', repaired.ok
+        ? 'AVERTISSEMENT démarrage : journal d’horloge invalide réparé, '
+          + `${repaired.entries.length} entrée(s) valide(s) conservée(s), `
+          + `${repaired.discarded ?? clockJournal.discarded} entrée(s) invalide(s) `
+          + 'écartée(s) du journal actif, original invalide conservé tel quel '
+          + 'dans le stockage local (non inclus dans les sauvegardes exportées)'
+        : 'AVERTISSEMENT démarrage : journal d’horloge illisible ou invalide '
+          + 'et réparation impossible (stockage indisponible) : '
+          + `${repaired.entries.length} entrée(s) valide(s) affichée(s) pour `
+          + 'cette session seulement, rien n’a été écrasé dans le stockage');
+    }
     const result = await loadBleHistory(this.legacyStorage());
     this.store = result.store;
     this.state = {
@@ -489,10 +512,13 @@ export class HistoryTransfer {
         // la première ligne du flood + horodatage brut. Aucune
         // correction appliquée, série consultable en Diagnostic.
         this.clockJournalRecorded = true;
-        const counter = Number((line.split(';')[11] ?? '').trim().replace(',', '.'));
+        const counterText = (line.split(';')[11] ?? '').trim().replace(',', '.');
+        const counter = counterText === '' ? Number.NaN : Number(counterText);
         const entry = makeClockJournalEntry(
           this.deps.now(), parsed.date, parsed.timestamp,
-          Number.isInteger(counter) ? counter : null);
+          // Compteur négatif ou illisible : null, jamais une entrée
+          // que le validateur du journal rejetterait à la relecture.
+          Number.isInteger(counter) && counter >= 0 ? counter : null);
         this.deps.log('history.clock',
           `première ligne reçue à ${new Date(entry.receivedAt).toLocaleTimeString('fr-FR')}, `
           + `date brute ${entry.rawDate} : écart d'heure du jour `
@@ -504,12 +530,20 @@ export class HistoryTransfer {
           // plus la nouvelle, et le journal dit qu'elle n'est pas
           // enregistrée durablement au lieu de la montrer sauvée.
           this.mergeDisplayedClockJournal(result.entries);
-          if (!result.ok) {
+          if (result.repaired) {
             this.deps.log('history.clock',
-              'journal d’horloge NON enregistré durablement '
-              + '(lecture ou écriture IndexedDB échouée) : entrée '
-              + 'visible cette session seulement, anciennes entrées '
-              + 'conservées telles quelles dans le stockage');
+              'journal d’horloge invalide réparé à l’ajout : entrées '
+              + 'valides conservées, original invalide conservé tel quel '
+              + 'dans le stockage local');
+          }
+          if (!result.ok) {
+            this.deps.log('history.clock', result.discarded && result.entries.length === 0
+              ? 'entrée du journal d’horloge invalide refusée avant '
+                + 'écriture : rien n’a été écrit ni affiché comme enregistré'
+              : 'journal d’horloge NON enregistré durablement '
+                + '(lecture ou écriture IndexedDB échouée) : entrée '
+                + 'visible cette session seulement, anciennes entrées '
+                + 'conservées telles quelles dans le stockage');
           }
           this.deps.emit();
         }).catch(() => undefined);
@@ -734,6 +768,20 @@ export class HistoryTransfer {
     // Même fusion d'affichage qu'à l'ajout : un échec de lecture ne
     // doit pas faire disparaître de l'écran le journal déjà connu.
     this.mergeDisplayedClockJournal(merged.entries);
+    if (merged.repaired || merged.discarded) {
+      this.deps.log('history.clock',
+        'fusion du journal d’horloge restauré : '
+        + `${merged.discarded ?? 0} entrée(s) invalide(s) écartée(s) avant écriture`
+        + (merged.repaired
+          ? ', journal local invalide réparé, original conservé tel quel '
+            + 'dans le stockage local'
+          : ''));
+    }
+    if (!merged.ok) {
+      this.deps.log('history.clock',
+        'journal d’horloge restauré NON enregistré durablement : '
+        + 'entrées visibles cette session seulement');
+    }
     this.deps.emit();
     return merged.ok;
   }

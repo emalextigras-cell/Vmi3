@@ -40,6 +40,14 @@ const HISTORY_STORE = 'history';
 const HISTORY_META_KEY = 'history-meta-v1';
 const IMPORTED_KEY = 'imported-records-v1';
 const CLOCK_JOURNAL_KEY = 'clock-journal-v1';
+/**
+ * Copie intacte d'un journal d'horloge invalide, conservée lors d'une
+ * réparation (voir updateClockJournal). Des suffixes -2, -3… sont
+ * ajoutés si une copie différente occupe déjà la clé : une réparation
+ * n'écrase jamais l'original d'une réparation précédente.
+ */
+export const CLOCK_JOURNAL_INVALID_ORIGINAL_KEY =
+  'clock-journal-v1-original-invalide';
 const DECISION_LOGS_KEY = 'decision-logs-v1';
 const LAST_BACKUP_EXPORT_KEY = 'vmi3-last-backup-export-at';
 /** Ouverture bornée : une base bloquée (autre onglet) ne doit pas pendre l'UI. */
@@ -563,6 +571,24 @@ export function base64ToBuffer(base64: string): ArrayBuffer {
 
 // --- Journal du décalage d'horloge historique ---
 
+export interface ClockJournalLoad {
+  ok: boolean;
+  entries: ClockJournalEntry[];
+  /** Entrées invalides écartées de l'affichage (valeur non tableau : 1). */
+  discarded: number;
+  /** Un original invalide réparé est conservé localement (non exporté). */
+  invalidOriginalKept: boolean;
+}
+
+export interface ClockJournalUpdate {
+  ok: boolean;
+  entries: ClockJournalEntry[];
+  /** Journal stocké invalide réparé pendant cette écriture. */
+  repaired?: boolean;
+  /** Entrées invalides écartées (stockées ou fournies), jamais écrites. */
+  discarded?: number;
+}
+
 /**
  * Lecture stricte du journal d'horloge : ok=false si la lecture échoue,
  * si la valeur stockée n'est pas un tableau, ou si une entrée du tableau
@@ -571,25 +597,36 @@ export function base64ToBuffer(base64: string): ArrayBuffer {
  * liste vide, puis l'écriture suivante remplaçait le journal existant
  * par cette liste incomplète (perte silencieuse, constat Copilot du
  * 27/12/2026 vérifié dans le code). Les entrées valides sont rendues
- * même si ok=false, pour l'affichage seulement.
+ * même si ok=false, pour l'affichage seulement. Cette lecture ne répare
+ * rien : la réparation est un acte d'écriture explicite (démarrage,
+ * ajout ou fusion), pour qu'un export ne transforme jamais les données
+ * en prétendant les copier.
  */
 function parseClockJournal(value: unknown): {
-  ok: boolean; entries: ClockJournalEntry[];
+  ok: boolean; entries: ClockJournalEntry[]; discarded: number;
 } {
-  if (value === undefined) return { ok: true, entries: [] };
-  if (!Array.isArray(value)) return { ok: false, entries: [] };
+  if (value === undefined) return { ok: true, entries: [], discarded: 0 };
+  if (!Array.isArray(value)) return { ok: false, entries: [], discarded: 1 };
   const entries = value.filter(isClockJournalEntry);
-  return { ok: entries.length === value.length, entries };
+  return {
+    ok: entries.length === value.length,
+    entries,
+    discarded: value.length - entries.length,
+  };
 }
 
-export async function loadClockJournalStrict(): Promise<{
-  ok: boolean; entries: ClockJournalEntry[];
-}> {
+export async function loadClockJournalStrict(): Promise<ClockJournalLoad> {
   try {
-    const value = await transact(['kv'], 'readonly', (tx) => (
-      requestToPromise(tx.objectStore('kv').get(CLOCK_JOURNAL_KEY))));
-    return parseClockJournal(value);
-  } catch { return { ok: false, entries: [] }; }
+    return await transact(['kv'], 'readonly', async (tx) => {
+      const value = await requestToPromise(
+        tx.objectStore('kv').get(CLOCK_JOURNAL_KEY));
+      const original = await requestToPromise(
+        tx.objectStore('kv').get(CLOCK_JOURNAL_INVALID_ORIGINAL_KEY));
+      return { ...parseClockJournal(value), invalidOriginalKept: original !== undefined };
+    });
+  } catch {
+    return { ok: false, entries: [], discarded: 0, invalidOriginalKept: false };
+  }
 }
 
 export async function loadClockJournal(): Promise<ClockJournalEntry[]> {
@@ -608,43 +645,115 @@ function dedupeClockJournal(
     .slice(-CLOCK_JOURNAL_MAX);
 }
 
+/** Validation avant écriture : rien d'invalide ne doit entrer en base. */
+function isWritableClockJournal(
+  entries: readonly ClockJournalEntry[],
+): boolean {
+  return entries.length <= CLOCK_JOURNAL_MAX
+    && entries.every(isClockJournalEntry);
+}
+
+function sameStoredValue(a: unknown, b: unknown): boolean {
+  try { return JSON.stringify(a) === JSON.stringify(b); } catch { return false; }
+}
+
+/**
+ * Conserve la valeur stockée invalide, telle quelle, sous une clé de
+ * secours libre (ou déjà occupée par la même valeur). Appelée dans la
+ * transaction de réparation : copie de l'original et réécriture du
+ * journal réparé commitent ou échouent ensemble, jamais l'une sans
+ * l'autre. Échec (plus de clé libre) = exception = rien n'est écrit.
+ */
+async function keepInvalidOriginal(
+  tx: IDBTransaction, value: unknown,
+): Promise<void> {
+  for (let i = 1; i <= 100; i++) {
+    const key = i === 1
+      ? CLOCK_JOURNAL_INVALID_ORIGINAL_KEY
+      : `${CLOCK_JOURNAL_INVALID_ORIGINAL_KEY}-${i}`;
+    const existing = await requestToPromise(tx.objectStore('kv').get(key));
+    if (existing === undefined) {
+      await requestToPromise(tx.objectStore('kv').put(value, key));
+      return;
+    }
+    if (sameStoredValue(existing, value)) return;
+  }
+  throw new Error('journal d’horloge : aucune clé libre pour conserver l’original invalide');
+}
+
 /**
  * Lecture-modification-écriture en une seule transaction IndexedDB :
  * un ajout et une fusion simultanés ne peuvent plus lire le même état
- * puis s'écraser l'un l'autre. Si le journal local est illisible ou
- * contient une entrée invalide, rien n'est écrit et seules les entrées
- * de repli sont rendues, à afficher sans prétendre qu'elles sont
- * sauvées. Si l'écriture échoue, la série calculée est rendue avec
- * ok=false, pour l'affichage de session seulement.
+ * puis s'écraser l'un l'autre.
+ *
+ * Journal stocké invalide (entrée corrompue, valeur non tableau) :
+ * réparation dans la même transaction — l'original est d'abord copié
+ * tel quel sous CLOCK_JOURNAL_INVALID_ORIGINAL_KEY, puis le journal
+ * actif est réécrit avec les seules entrées valides transformées.
+ * Sans réparation, une seule entrée invalide (par exemple l'ancien
+ * écart -720 produit par arrondi) bloquait définitivement tout ajout.
+ * Échec de lecture ou d'écriture : la transaction avorte, l'original
+ * reste intact, ok=false et la série calculée (ou le repli) est rendue
+ * pour l'affichage de session seulement.
  */
 async function updateClockJournal(
   transform: (local: ClockJournalEntry[]) => ClockJournalEntry[],
   fallback: ClockJournalEntry[],
-): Promise<{ ok: boolean; entries: ClockJournalEntry[] }> {
+  discardedInput = 0,
+): Promise<ClockJournalUpdate> {
   let computed: ClockJournalEntry[] | null = null;
+  let discarded = discardedInput;
   try {
-    const result = await transact(['kv'], 'readwrite', async (tx) => {
+    return await transact(['kv'], 'readwrite', async (tx) => {
       const value = await requestToPromise(
         tx.objectStore('kv').get(CLOCK_JOURNAL_KEY));
       const local = parseClockJournal(value);
-      if (!local.ok) return { ok: false, entries: fallback };
+      discarded += local.discarded;
       computed = transform(local.entries);
-      tx.objectStore('kv').put(computed, CLOCK_JOURNAL_KEY);
-      return { ok: true, entries: computed };
+      if (!isWritableClockJournal(computed)) {
+        return { ok: false, entries: fallback, ...(discarded > 0 ? { discarded } : {}) };
+      }
+      if (!local.ok) await keepInvalidOriginal(tx, value);
+      await requestToPromise(
+        tx.objectStore('kv').put(computed, CLOCK_JOURNAL_KEY));
+      return {
+        ok: true,
+        entries: computed,
+        ...(local.ok ? {} : { repaired: true }),
+        ...(discarded > 0 ? { discarded } : {}),
+      };
     });
-    return result;
   } catch {
-    return { ok: false, entries: computed ?? fallback };
+    return { ok: false, entries: computed ?? fallback, ...(discarded > 0 ? { discarded } : {}) };
   }
 }
 
-/** Fusionne un journal restauré avec le journal local, borné et dédupliqué. */
+/**
+ * Réparation au démarrage : réécrit les seules entrées valides en
+ * conservant l'original invalide. Journal déjà valide : simple
+ * réécriture dédupliquée bornée. Lecture impossible : ok=false, rien
+ * n'est écrit, les entrées rendues sont à marquer « session seulement ».
+ */
+export async function repairClockJournal(): Promise<ClockJournalUpdate> {
+  const loaded = await loadClockJournalStrict();
+  return updateClockJournal(
+    (local) => dedupeClockJournal(local), loaded.entries);
+}
+
+/**
+ * Fusionne un journal restauré avec le journal local, borné et
+ * dédupliqué. Les entrées fournies invalides sont écartées avant
+ * écriture et comptées (discarded) : elles ne doivent pas empoisonner
+ * le journal local, et leur écart n'est pas silencieux.
+ */
 export async function mergeClockJournal(
   restored: readonly ClockJournalEntry[],
-): Promise<{ ok: boolean; entries: ClockJournalEntry[] }> {
+): Promise<ClockJournalUpdate> {
+  const valid = restored.filter(isClockJournalEntry);
   return updateClockJournal(
-    (local) => dedupeClockJournal([...local, ...restored]),
-    dedupeClockJournal(restored));
+    (local) => dedupeClockJournal([...local, ...valid]),
+    dedupeClockJournal(valid),
+    restored.length - valid.length);
 }
 
 /** Date du dernier export de sauvegarde lancé (pas une preuve de conservation). */
@@ -660,15 +769,20 @@ export function saveLastBackupExportAt(at: number): void {
 }
 
 /**
- * Ajoute une entrée au journal persistant. ok=false si la lecture ou
- * l'écriture échoue : dans ce cas rien n'est écrasé, et les entrées
- * rendues sont à afficher comme non enregistrées, pas comme sauvées.
+ * Ajoute une entrée au journal persistant. Entrée invalide : refusée
+ * avant toute écriture (ok=false, discarded=1, aucune entrée rendue,
+ * l'appelant garde son journal affiché). Lecture ou écriture échouée :
+ * rien n'est écrasé, ok=false, et les entrées rendues sont à afficher
+ * comme non enregistrées (session seulement), pas comme sauvées.
  * Lecture échouée : seule la nouvelle entrée est rendue, l'appelant
  * garde son journal affiché et y fusionne cette entrée.
  */
 export async function appendClockJournalEntry(
   entry: ClockJournalEntry,
-): Promise<{ ok: boolean; entries: ClockJournalEntry[] }> {
+): Promise<ClockJournalUpdate> {
+  if (!isClockJournalEntry(entry)) {
+    return { ok: false, entries: [], discarded: 1 };
+  }
   return updateClockJournal(
     (local) => appendClockJournal(local, entry), [entry]);
 }

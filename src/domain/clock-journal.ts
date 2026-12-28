@@ -40,9 +40,22 @@ export function makeClockJournalEntry(
   let advance = rawMinutes - realMinutes;
   if (advance > 720) advance -= 1440;
   if (advance <= -720) advance += 1440;
+  // Normaliser APRÈS l'arrondi : un écart de -719,7 min (secondes
+  // comprises) s'arrondit à -720, valeur hors de l'intervalle
+  // documenté (-720, 720] et donc rejetée par isClockJournalEntry.
+  // Le producteur émettait ainsi une entrée que le stockage relisait
+  // comme corrompue. -720 et +720 désignent le même écart de 12 h.
+  let rounded = Math.round(advance);
+  if (rounded <= -720) rounded += 1440;
+  if (rounded > 720) rounded -= 1440;
   return {
-    receivedAt, rawDate, rawTimestamp, durationDays,
-    timeOfDayAdvanceMinutes: Math.round(advance),
+    receivedAt, rawDate, rawTimestamp,
+    // Compteur illisible ou aberrant (négatif, non entier) : null,
+    // jamais une valeur que le validateur rejetterait ensuite.
+    durationDays: durationDays !== null
+      && Number.isInteger(durationDays) && durationDays >= 0
+      ? durationDays : null,
+    timeOfDayAdvanceMinutes: rounded,
   };
 }
 
@@ -56,7 +69,7 @@ export function isClockJournalEntry(value: unknown): value is ClockJournalEntry 
       || (typeof e.durationDays === 'number'
         && Number.isInteger(e.durationDays) && e.durationDays >= 0))
     && typeof e.timeOfDayAdvanceMinutes === 'number'
-    && Number.isFinite(e.timeOfDayAdvanceMinutes)
+    && Number.isInteger(e.timeOfDayAdvanceMinutes)
     && e.timeOfDayAdvanceMinutes > -720
     && e.timeOfDayAdvanceMinutes <= 720;
 }

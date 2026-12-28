@@ -542,6 +542,12 @@ export function App(): React.JSX.Element {
           + `${backup.contents.sourceArchivesExcluded} archive(s) exclue(s) `
           + `(${(backup.contents.sourceArchivesExcludedBytes / (1024 * 1024)).toFixed(1).replace('.', ',')} Mio d’originaux), `
           + 'réglages inclus.'
+          + (clockJournal.invalidOriginalKept
+            ? '\n\nAttention : un ancien journal d’horloge invalide, réparé, '
+              + 'est conservé tel quel dans le stockage local du téléphone '
+              + 'mais n’est pas inclus dans cette sauvegarde ; seules ses '
+              + 'entrées valides, dans le journal actif, y figurent.'
+            : '')
           + (backup.contents.excluded.length
             ? `\n\nExclusions : ${backup.contents.excluded.join(' ')}` : '')
           + '\n\n' + (action === 'save' && isNative() ? 'Choisir où enregistrer ?' : action === 'share' && isNative() ? 'Ouvrir le partage ?' : 'Télécharger ?');

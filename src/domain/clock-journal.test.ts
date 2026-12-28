@@ -21,6 +21,41 @@ describe('journal du décalage d’horloge historique', () => {
       .timeOfDayAdvanceMinutes).toBe(30);
   });
 
+  it('producteur : arrondi à -720 normalisé en +720, entrée valide', () => {
+    // Écart brut -719 min 40 s : l'arrondi donnait -720, rejeté par le
+    // validateur, donc un journal relu comme corrompu dès l'écriture.
+    const receivedAt = new Date(2026, 11, 14, 12, 0, 0).getTime();
+    const raw = new Date(2018, 5, 12, 0, 0, 20).getTime();
+    const entry = makeClockJournalEntry(receivedAt, 'x', raw, null);
+    expect(entry.timeOfDayAdvanceMinutes).toBe(720);
+    expect(isClockJournalEntry(entry)).toBe(true);
+    const exact = makeClockJournalEntry(
+      receivedAt, 'x', new Date(2018, 5, 12, 0, 0, 0).getTime(), null);
+    expect(exact.timeOfDayAdvanceMinutes).toBe(720);
+    expect(isClockJournalEntry(exact)).toBe(true);
+  });
+
+  it('producteur : toute heure du jour donne une entrée valide', () => {
+    const receivedAt = new Date(2026, 11, 14, 12, 34, 56).getTime();
+    for (let minutes = 0; minutes < 1440; minutes += 7) {
+      const raw = new Date(2018, 5, 12, 0, minutes, 37).getTime();
+      const entry = makeClockJournalEntry(receivedAt, 'x', raw, null);
+      expect(isClockJournalEntry(entry)).toBe(true);
+      expect(entry.timeOfDayAdvanceMinutes).toBeGreaterThan(-720);
+      expect(entry.timeOfDayAdvanceMinutes).toBeLessThanOrEqual(720);
+    }
+  });
+
+  it('producteur : compteur négatif ou non entier devient null', () => {
+    const at = new Date(2026, 11, 14, 12, 0).getTime();
+    for (const bad of [-1, -720, 1.5, Number.NaN]) {
+      const entry = makeClockJournalEntry(at, 'x', at, bad);
+      expect(entry.durationDays).toBeNull();
+      expect(isClockJournalEntry(entry)).toBe(true);
+    }
+    expect(makeClockJournalEntry(at, 'x', at, 0).durationDays).toBe(0);
+  });
+
   it('validateur : écart hors intervalle documenté refusé', () => {
     const entry = makeClockJournalEntry(1_000, 'x', 1_000, null);
     expect(isClockJournalEntry(
@@ -33,6 +68,8 @@ describe('journal du décalage d’horloge historique', () => {
     expect(isClockJournalEntry({ ...entry, durationDays: null })).toBe(true);
     expect(isClockJournalEntry({ ...entry, durationDays: -1 })).toBe(false);
     expect(isClockJournalEntry({ ...entry, durationDays: 1.5 })).toBe(false);
+    expect(isClockJournalEntry(
+      { ...entry, timeOfDayAdvanceMinutes: 94.5 })).toBe(false);
   });
 
   it('série bornée aux entrées les plus récentes', () => {

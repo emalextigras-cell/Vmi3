@@ -1,5 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { HistoryRow } from '../domain/history';
+import type {
+  ClockJournalLoad, ClockJournalUpdate,
+} from '../domain/storage';
 import type { VmiNotification } from '../protocol/vmi';
 
 /**
@@ -11,7 +14,10 @@ const storage = vi.hoisted(() => ({
   saveBleHistoryRows: vi.fn(),
   loadBleHistory: vi.fn(),
   clearBleHistory: vi.fn(),
-  loadClockJournal: vi.fn(async () => []),
+  loadClockJournalStrict: vi.fn(async (): Promise<ClockJournalLoad> => ({
+    ok: true, entries: [], discarded: 0, invalidOriginalKept: false,
+  })),
+  repairClockJournal: vi.fn(async (): Promise<ClockJournalUpdate> => ({ ok: true, entries: [] })),
   appendClockJournalEntry: vi.fn(async (entry: unknown) => ({ ok: true, entries: [entry] })),
 }));
 
@@ -37,6 +43,7 @@ function dateAt(i: number): string {
 
 function makeTransfer(announced: number, feedFirst: number) {
   let transfer: HistoryTransfer;
+  const logs: string[] = [];
   let sequence = 0;
   const feedRow = (i: number): void => {
     sequence++;
@@ -57,7 +64,7 @@ function makeTransfer(announced: number, feedFirst: number) {
       historyFirstLineMs: 60_000, historyResponseMs: 1_000,
     },
     storage: null,
-    log: () => undefined,
+    log: (_step: string, message: string) => { logs.push(message); },
     emit: () => undefined,
     writeFrameAndWait: async (_frame, kind): Promise<VmiNotification | null> => {
       if (kind === 'history-count') {
@@ -81,7 +88,7 @@ function makeTransfer(announced: number, feedFirst: number) {
     markValidFrame: () => undefined,
     onTransferFinished: () => undefined,
   });
-  return { transfer, feedRow };
+  return { transfer, feedRow, logs };
 }
 
 const savedBatches = (): HistoryRow[][] =>
@@ -94,6 +101,42 @@ beforeEach(() => {
     migratedRows: 0, legacyKept: false,
   });
   storage.saveBleHistoryRows.mockResolvedValue(ok);
+  storage.loadClockJournalStrict.mockResolvedValue({
+    ok: true, entries: [], discarded: 0, invalidOriginalKept: false,
+  });
+  storage.repairClockJournal.mockResolvedValue({ ok: true, entries: [] });
+});
+
+describe('journal d’horloge au démarrage', () => {
+  it('invalide : réparation tentée, avertissement en session, valides affichées', async () => {
+    const valid = {
+      receivedAt: 1_000, rawDate: 'x', rawTimestamp: 1_000,
+      durationDays: null, timeOfDayAdvanceMinutes: 94,
+    };
+    storage.loadClockJournalStrict.mockResolvedValue({
+      ok: false, entries: [valid], discarded: 1, invalidOriginalKept: false,
+    });
+    storage.repairClockJournal.mockResolvedValue({
+      ok: true, entries: [valid], repaired: true, discarded: 1,
+    });
+    const { transfer, logs } = makeTransfer(0, 0);
+    await flush();
+    expect(storage.repairClockJournal).toHaveBeenCalledTimes(1);
+    expect(transfer.snapshot().clockJournal).toEqual([valid]);
+    expect(logs.some((l) => l.includes('AVERTISSEMENT démarrage')
+      && l.includes('réparé') && l.includes('original invalide conservé'))).toBe(true);
+  });
+
+  it('illisible et réparation impossible : marqué session seulement', async () => {
+    storage.loadClockJournalStrict.mockResolvedValue({
+      ok: false, entries: [], discarded: 0, invalidOriginalKept: false,
+    });
+    storage.repairClockJournal.mockResolvedValue({ ok: false, entries: [] });
+    const { logs } = makeTransfer(0, 0);
+    await flush();
+    expect(logs.some((l) => l.includes('AVERTISSEMENT démarrage')
+      && l.includes('cette session seulement'))).toBe(true);
+  });
 });
 
 describe('persistance incrémentale du transfert', () => {
