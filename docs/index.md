@@ -17,7 +17,7 @@ Index stable, état daté séparé : docs/etat-2026-12-28.md
 - Franche : fenêtre annoncée avec marge claire, pas limite.
 - Limite : fenêtre dans le bruit, marge juste.
 - ΔHA : humidité absolue salon moins air entrant, g/m³.
-- P1 : air entrant avant préchauffage. P0 : air livré après préchauffage.
+- P1 : air entrant avant préchauffage, référence ΔHA et garde-fou froid. P0 : air livré après préchauffage, référence coût thermique. Étiquettes documentées, cohérentes avec l'observation, non confirmées directement sur firmware 6.4.2.
 - Stock : humidité lente des murs et matériaux.
 - Placeholder : valeur de remplacement, pas une mesure.
 - Verdict : décision du code déterministe, pas du modèle.
@@ -60,7 +60,7 @@ Index stable, état daté séparé : docs/etat-2026-12-28.md
 - En vigueur : isolation processus, docs/audit-isolation-flood-2026-12-15.md
 - En vigueur : points restants, docs/audit-points-restants-2026-12-17.md
 - En vigueur : audit du 20/12/2026, docs/audit-2026-12-20.md, lots données, états faux, usage quotidien, Android/maintenance ; lot 1 publié build 158, lot 2 publié build 159 essai complet en attente retour Alexis, lots 3 et 4 faits en local non publiés
-- Proposition non en vigueur : workflow APK, docs/workflow-apk-github-actions.md ; aucun workflow APK présent dans ce dépôt au 28/12/2026
+- Proposition non en vigueur : workflow APK release signé, docs/workflow-apk-github-actions.md ; aucun apk.yml présent au 28/12/2026, CI locale en APK debug de contrôle seulement, sans signature release ni Release. Dependabot mensuel npm et GitHub Actions confirmé dans le dépôt local, fiche docs/permissions-ci-et-dependances.md
 - En vigueur : permissions, docs/permissions-ci-et-dependances.md
 - En vigueur : README.md, présentation
 - Historique : navigation 4 onglets, docs/navigation-4-onglets-inventaire.md, utile
@@ -379,6 +379,14 @@ chaque minute.
 8. Un seul commit daté, avant la première ligne de journal, pour
    tout ce qui touche à la mesure ci-dessus. Aucun de ces points ne
    modifie le critère figé a107124 par lui-même.
+9. Définition P0/P1 à figer au gel : P1 air entrant avant préchauffage
+   (référence ΔHA et garde-fou froid, inchangé), P0 air livré après
+   préchauffage (coût thermique) ; étiquettes documentées, non
+   confirmées directement sur firmware 6.4.2, niveau de preuve écrit
+   dans le dictionnaire du journal. Journaliser P0, P1 et taux de
+   préchauffage copiés du relevé de confirmation, comme le cœur local
+   le prévoit, sans déplacer le garde-fou de P1 vers P0 : P0 plafonné
+   par le préchauffage masquerait un air extérieur très froid.
 
 Nuances du rejeu du 20/12/2026, script et fichier résultats non conservés dans dépôt, à ne pas surinterpréter : en repli
 historique sans Open-Meteo, synchronisation simulée à 7 h et annonce

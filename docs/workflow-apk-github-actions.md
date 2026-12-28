@@ -1,14 +1,19 @@
-# Workflow GitHub Actions — construction automatique de l'APK signé
+# Proposition de workflow GitHub Actions — APK release signé (non en vigueur)
 
-> Proposition non en vigueur au 28/12/2026 : aucun workflow présent
-> dans ce dépôt ne construit, ne signe ni ne publie l'APK ou une
-> Release. Ne pas décrire cette chaîne comme automatisée avant
-> vérification du dépôt distant et décision explicite.
+> Proposition non en vigueur au 28/12/2026 : aucun fichier
+> `.github/workflows/apk.yml` n'est présent dans ce dépôt, et aucun
+> workflow présent ne construit d'APK **release signé** ni ne publie de
+> Release. La CI présente construit seulement un APK **debug** de
+> contrôle (`assembleDebug` + `lintDebug`), sans signature release, sans
+> artefact publié et sans Release : ce n'est pas la chaîne décrite ici.
+> Ne pas décrire cette chaîne comme automatisée avant vérification du
+> dépôt distant et décision explicite.
 
 L'intégration Muse ne peut pas écrire `.github/workflows/*` : Alexis crée
 (ou remplace) le fichier lui-même dans le dépôt Vmi3
 (github.com/emalextigras-cell/Vmi3 → `.github/workflows/apk.yml`), avec le
-contenu exact ci-dessous. Ensuite, chaque push sur `main` construit l'APK
+contenu exact ci-dessous. Si cette proposition est adoptée et le fichier
+créé, alors seulement chaque push sur `main` construirait l'APK
 (sauf un push de documentation seule, voir `paths-ignore` plus bas)
 **release signé avec la clé fixe**, téléchargeable dans l'onglet **Actions**
 du dépôt (artefact `Vmi3-apk`) **et publié en Release GitHub**, ce qui
@@ -181,8 +186,9 @@ Notes :
 
 ## Mise à jour intégrée : convention tag/asset
 
-Chaque push sur `main` qui déclenche le workflow (donc hors documentation
-seule, voir `paths-ignore` ci-dessus) publie une Release GitHub :
+Si le workflow proposé est créé, chaque push sur `main` qui le
+déclencherait (donc hors documentation seule, voir `paths-ignore`
+ci-dessus) publierait une Release GitHub :
 
 - **tag** : `vmi3-<versionCode>` (ex. `vmi3-142`) ;
 - **titre** : `Vmi3 build <versionCode>`, notes générées automatiquement
@@ -197,7 +203,8 @@ extrait le versionCode du tag (recoupé avec le nom de l'asset : les deux
 doivent concorder), le compare au versionCode installé et renvoie un
 résultat typé : à jour, mise à jour disponible (avec l'URL de
 téléchargement de l'asset, les notes et la date), ou inconnu. Tant
-qu'aucune Release n'existe (avant le premier push avec ce workflow),
+qu'aucune Release n'existe (état actuel, et avant un éventuel premier
+push avec ce workflow proposé),
 l'API répond 404 et l'application affiche proprement « vérification
 impossible », sans erreur bloquante. Idem hors-ligne ou en cas de réponse
 malformée. L'API publique GitHub limite les requêtes non authentifiées à

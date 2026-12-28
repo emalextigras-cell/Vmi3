@@ -25,10 +25,6 @@ Trois niveaux : **certain** (observé et vérifié), **probable**
 - Températures et humidités dedans/dehors, mode de régulation choisi
   par l'utilisateur ; les paliers internes de débit ne sont pas un
   réglage utilisateur.
-- « Extérieur » est la sonde avant résistances de préchauffage (P1) ;
-  l'air livré après résistances est une autre mesure (P0). L'écart
-  d'humidité absolue se calcule depuis P1, le coût thermique depuis
-  P0.
 - Consigne de préchauffage à 4 °C : minimum de préchauffage, jamais
   « désactivé ».
 - Atténuation assistant à 255 : pas de mesure, pas une valeur.
@@ -40,6 +36,12 @@ Trois niveaux : **certain** (observé et vérifié), **probable**
 
 ## Probable
 
+- P1 : air entrant avant résistances de préchauffage ; P0 : air livré
+  après résistances. Étiquettes documentées (documentation publique
+  EnOcean) et cohérentes avec les observations — l'écart P0−P1 apparaît
+  quand le préchauffage est actif et disparaît sinon — mais non
+  confirmées directement sur le firmware 6.4.2 observé. Vmi3 calcule
+  l'écart d'humidité absolue depuis P1 et le coût thermique depuis P0.
 - Cons Dp : consigne probable de pression différentielle, fonction
   déterministe du débit, unité inconnue. Pas une mesure.
 - Code 35 : activité probable hors cycle diurne, cause non prouvée.

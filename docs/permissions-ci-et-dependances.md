@@ -1,11 +1,39 @@
-# Permissions CI et audit des dépendances — 13/12/2026
+# Permissions CI et audit des dépendances — 13/12/2026, état confirmé le 28/12/2026
 
 Suite de l'audit complet (`docs/audit-complet-2026-12-13.md`, §5).
-L'intégration Muse ne peut pas écrire `.github/workflows/*` ni
-`.github/dependabot.yml` : les contenus exacts à coller sont ci-dessous,
-Alexis les crée/remplace lui-même dans le dépôt GitHub.
 
-## État actuel des permissions
+## État confirmé le 28/12/2026 (dépôt local)
+
+- `.github/workflows/ci.yml` est présent, en `permissions:
+  contents: read` au niveau workflow. Job `build` : vérification du
+  vendor SheetJS, `npm ci`, typecheck, lint, tests avec couverture,
+  build. Job `audit` séparé et bloquant :
+  `npm audit --omit=dev --audit-level=high` (dépendances livrées
+  seulement, devDependencies suivies par Dependabot ; aucun `npm ci`,
+  l'audit lit `package-lock.json`). Job `android` : build web,
+  `cap sync`, Gradle 8.11.1 installé par
+  `gradle/actions/setup-gradle` épinglé par SHA (v6.5.0,
+  `cache-provider: basic` open source, pas de `gradle-wrapper.jar`
+  dans le dépôt), puis `gradle :app:assembleDebug :app:lintDebug` —
+  APK **debug** de contrôle seulement, sans signature release, sans
+  artefact publié et sans Release.
+- `.github/workflows/deploy.yml` est présent, en `contents: read`,
+  `pages: write`, `id-token: write`.
+- `.github/workflows/apk.yml` est **absent** : la chaîne APK release
+  signé et Release automatique reste la proposition de
+  `docs/workflow-apk-github-actions.md`, non en vigueur.
+- `.github/dependabot.yml` est présent et confirmé dans le dépôt local :
+  npm et GitHub Actions, **mensuel** (`interval: monthly`, pas
+  hebdomadaire), limite de 5 PR ouvertes par écosystème, mineures et
+  correctifs npm groupés. L'activation côté dépôt distant n'est pas
+  vérifiée par cette fiche. SheetJS vendorisé reste hors Dependabot.
+
+Les sections datées du 13/12/2026 ci-dessous sont l'historique et les
+propositions d'alors ; quand elles contredisent l'état confirmé ci-dessus
+(permissions absentes, Dependabot hebdomadaire à créer, `npm audit` non
+proposé), c'est l'état confirmé qui fait foi.
+
+## État des permissions au 13/12/2026 (historique)
 
 | Workflow | Permissions déclarées | Verdict |
 | --- | --- | --- |
@@ -13,7 +41,7 @@ Alexis les crée/remplace lui-même dans le dépôt GitHub.
 | `.github/workflows/deploy.yml` | `contents: read`, `pages: write`, `id-token: write` | Correct : minimum requis pour GitHub Pages. Rien à changer. |
 | `.github/workflows/apk.yml` | `contents: write` (contenu proposé dans `docs/workflow-apk-github-actions.md`, pas encore dans le dépôt local) | Nécessaire et suffisant : `gh release create/upload` crée le tag et la Release avec le `GITHUB_TOKEN` du run. Un seul job, donc le déclarer au niveau workflow ou job revient au même. |
 
-## Changement proposé : `ci.yml` en lecture seule
+## Changement proposé le 13/12/2026 : `ci.yml` en lecture seule (historique, remplacé par l'état confirmé ci-dessus)
 
 Remplacer le contenu de `.github/workflows/ci.yml` par (ajouts : le bloc
 `permissions` en lecture seule et l'étape `npm run lint` — Biome existait
@@ -78,9 +106,9 @@ proposée pour l'instant : tant que le premier audit n'est pas connu
 propre, elle risquerait de mettre la CI au rouge d'emblée ; à ajouter
 après ce premier passage.
 
-## Changement proposé : Dependabot
+## Changement proposé le 13/12/2026 : Dependabot (historique, remplacé : fichier présent, mensuel, voir état confirmé ci-dessus)
 
-Créer `.github/dependabot.yml` avec :
+Proposition d'alors, hebdomadaire, **ne pas appliquer** : le fichier présent est mensuel (voir état confirmé ci-dessus). Contenu proposé le 13/12/2026 :
 
 ```yaml
 version: 2

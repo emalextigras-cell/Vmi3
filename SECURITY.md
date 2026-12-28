@@ -25,4 +25,6 @@ pour le reproduire, sans secret dans le message.
   par motifs ne prouve pas l'absence de tout secret.
 - Les actions GitHub sont épinglées par SHA de commit.
 - Le vendor SheetJS est vérifié par empreinte SHA-256 en CI.
-- Les dépendances sont suivies par Dependabot.
+- Les dépendances npm et les actions GitHub sont suivies par
+  Dependabot, mensuellement (`.github/dependabot.yml`) ; le vendor
+  SheetJS, hors npm, reste suivi manuellement.

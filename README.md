@@ -79,11 +79,18 @@ npm run dev
 ## Déploiement
 
 GitHub Actions sur `main`, dans les workflows présents dans ce dépôt :
-CI (typecheck, lint, tests avec couverture, build) et déploiement
-GitHub Pages (https://emalextigras-cell.github.io/Vmi3/) après les
-mêmes contrôles. Aucun workflow présent ici ne construit l'APK, ne le
-signe ni ne publie de Release ; la procédure APK réelle doit être
-vérifiée avant d'être décrite comme automatisée.
+CI (vérification du vendor, typecheck, lint, tests avec couverture,
+build, job séparé bloquant `npm audit --omit=dev --audit-level=high`
+sur les dépendances livrées, plus construction et lint d'un APK
+Android **debug** de contrôle via `setup-gradle` épinglé par SHA,
+sans `gradle-wrapper.jar` dans le dépôt) et déploiement GitHub Pages
+(https://emalextigras-cell.github.io/Vmi3/) après typecheck, lint,
+tests avec couverture et build. L'APK debug de CI n'est ni l'APK
+release signé avec la clé fixe, ni un artefact publié, ni une Release :
+aucun workflow présent ici ne signe en release ni ne publie de Release.
+La chaîne release signée reste une proposition
+(`docs/workflow-apk-github-actions.md`), et la procédure APK réelle doit
+être vérifiée avant d'être décrite comme automatisée.
 
 ## Mise à jour intégrée (Android)
 
@@ -105,8 +112,10 @@ réelle reste à vérifier avant publication.
   annoncé est la taille du tampon rapportée par l'appareil (824 sur
   le matériel observé), la fin peut arriver par
   inactivité ou dès recouvrement des dates déjà connues.
-- P1 avant préchauffage et P0 après sont établis par observation sur
-  le matériel observé ; d'autres étiquettes restent probables ou
-  inconnues, voir `docs/protocole-public.md`. Seuils hygrométriques
+- P1 avant préchauffage et P0 après sont des étiquettes documentées,
+  cohérentes avec les observations sur le matériel observé mais non
+  confirmées directement sur le firmware 6.4.2 ; d'autres étiquettes
+  restent probables ou inconnues, voir `docs/protocole-public.md`.
+  Seuils hygrométriques
   heuristiques, énergie estimée (préchauffage exclu) : méthode et
   limites affichées dans l'application.
