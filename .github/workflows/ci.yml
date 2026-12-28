@@ -20,3 +20,53 @@ jobs:
       - run: npm run lint
       - run: npm run test:coverage
       - run: npm run build
+  # Audit séparé et bloquant (aucun continue-on-error) : une vulnérabilité
+  # haute ou critique dans le code livré fait échouer la CI, sans masquer
+  # le résultat des tests ni celui du build Android.
+  # --omit=dev est un choix assumé : seules les dépendances livrées dans
+  # l'application (React, Capacitor) bloquent. Les devDependencies
+  # (Vite, Vitest, Biome, CLI Capacitor…) ne sont pas livrées ; les
+  # bloquer ici rendrait la CI rouge pour l'outillage de test et
+  # noierait le signal utile. Elles restent suivies par Dependabot
+  # (mensuel, .github/dependabot.yml). L'audit lit package-lock.json :
+  # aucun npm ci nécessaire, donc aucun code de dépendance exécuté.
+  audit:
+    name: Audit npm (dépendances livrées)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 22
+      - run: npm audit --omit=dev --audit-level=high
+  android:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 22
+          cache: npm
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
+        with:
+          distribution: temurin
+          java-version: 21
+      # Pas de gradle-wrapper.jar dans le dépôt (aucun binaire) : Gradle
+      # est installé par setup-gradle, épinglé par SHA, version alignée
+      # sur android/gradle/wrapper/gradle-wrapper.properties (8.11.1) —
+      # mettre les deux à jour ensemble. cache-provider: basic choisit
+      # le cache open source (MIT) plutôt que le fournisseur propriétaire
+      # « enhanced » par défaut en v6. Pas de cache: gradle sur
+      # setup-java : setup-gradle gère déjà le cache Gradle, les deux
+      # ensemble se marchent dessus.
+      - uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
+        with:
+          gradle-version: '8.11.1'
+          cache-provider: basic
+      - run: node scripts/verify-vendor.mjs
+      - run: npm ci
+      - run: npm run build
+      - run: npx cap sync android
+      - name: Construction et lint Android natif
+        working-directory: android
+        run: gradle :app:assembleDebug :app:lintDebug
