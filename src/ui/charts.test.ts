@@ -126,6 +126,46 @@ describe('points de corrélation identifiables', () => {
     expect(first.slice(0, 4).map((p) => p.index)).toEqual([0, 4, 8, 12]);
   });
 
+  it('verts rares hors pas : tous dessinés, borne et dernier tenus', () => {
+    // 3 002 points : pas 3. Le petit groupe vert aux indices
+    // 1, 2, 4, 5 ne contient aucun multiple de 3 : l'ancien
+    // échantillonnage le rendait invisible alors que le compteur
+    // métier annonçait quatre points verts.
+    const green = new Set([1, 2, 4, 5]);
+    const points: ScatterPoint[] = Array.from({ length: 3002 }, (_, i) =>
+      ({ x: i, y: i, highlight: green.has(i) }));
+    const shown = deterministicShownScatterPoints(points);
+    const shownIndices = shown.map((p) => p.index);
+    expect([...green].every((index) => shownIndices.includes(index))).toBe(true);
+    expect(shown.filter((p) => p.point.highlight)).toHaveLength(green.size);
+    expect(shown.length).toBeLessThanOrEqual(1500);
+    expect(shownIndices).toEqual([...shownIndices].sort((a, b) => a - b));
+    expect(new Set(shownIndices).size).toBe(shownIndices.length);
+    expect(shown[shown.length - 1]?.index).toBe(3001);
+  });
+
+  it('voisin sans vert rare : échantillonnage historique inchangé', () => {
+    const points: ScatterPoint[] = Array.from({ length: 3002 }, (_, i) =>
+      ({ x: i, y: i }));
+    const shown = deterministicShownScatterPoints(points);
+    expect(shown[0]?.step).toBe(3);
+    expect(shown.slice(0, 4).map((p) => p.index)).toEqual([0, 3, 6, 9]);
+    expect(shown.length).toBe(1002);
+    expect(shown[shown.length - 1]?.index).toBe(3001);
+  });
+
+  it('verts trop nombreux pour la borne : échantillonnés, pas débordés', () => {
+    const points: ScatterPoint[] = Array.from({ length: 4501 }, (_, i) =>
+      ({ x: i, y: i, highlight: i < 4500 }));
+    const shown = deterministicShownScatterPoints(points);
+    expect(shown.length).toBeLessThanOrEqual(1500);
+    expect(shown.filter((p) => p.point.highlight).length).toBeGreaterThan(0);
+    expect(shown.filter((p) => p.point.highlight).length).toBeLessThan(4500);
+    expect(shown[shown.length - 1]?.index).toBe(4500);
+    expect(deterministicShownScatterPoints(points).map((p) => p.index))
+      .toEqual(shown.map((p) => p.index));
+  });
+
   it('toucher : point le plus proche et superposition comptée', () => {
     const points: ScatterPoint[] = [
       { x: 0, y: 0, detail: 'a' }, { x: 1, y: 1, detail: 'b' },

@@ -474,25 +474,74 @@ export interface ShownScatterPoint { point: ScatterPoint; index: number; step: n
 /**
  * Sous-échantillonnage déterministe : environ un point sur k,
  * toujours les mêmes indices, et toujours le dernier relevé (le pas
- * seul le perdait dès que le compte n'était pas un multiple). Jamais
- * aléatoire, le nuage ne change pas à chaque ouverture. Les
+ * seul le perdait dès que le compte n'était pas un multiple). Les
+ * points verts (highlight) sont tous gardés quand ils tiennent dans
+ * la borne avec le dernier relevé : un petit groupe vert rare aux
+ * indices non multiples du pas restait sinon invisible dans le
+ * nuage alors que le compteur métier l'annonçait. Pour tenir la
+ * borne, des points non verts du pas sont retirés à intervalles
+ * réguliers. Si les verts seuls dépassent la borne, ils sont
+ * échantillonnés eux aussi, régulièrement, dernier relevé gardé.
+ * Jamais aléatoire, le nuage ne change pas à chaque ouverture. Les
  * compteurs métier restent calculés par l'appelant sur l'ensemble
- * complet.
+ * complet, et le compteur d'affichage dit le nombre réellement
+ * dessiné, verts forcés compris.
  */
 export function deterministicShownScatterPoints(
   points: readonly ScatterPoint[], maxShown = SCATTER_MAX_SHOWN,
 ): ShownScatterPoint[] {
   if (maxShown <= 0 || points.length === 0) return [];
   const step = Math.max(1, Math.ceil(points.length / maxShown));
-  const shown = points.flatMap((point, index) => index % step === 0
-    ? [{ point, index, step }] : []);
   const lastIndex = points.length - 1;
-  if (shown[shown.length - 1]!.index !== lastIndex) {
-    const last = { point: points[lastIndex]!, index: lastIndex, step };
-    if (shown.length < maxShown) shown.push(last);
-    else shown[shown.length - 1] = last;
+  const highlightIndices = points.flatMap((point, index) =>
+    point.highlight ? [index] : []);
+  const mandatoryCount = highlightIndices.length
+    + (points[lastIndex]!.highlight ? 0 : 1);
+  let selected: Set<number>;
+  if (mandatoryCount > maxShown) {
+    // Trop de verts pour tous les dessiner : échantillon régulier
+    // parmi eux, plus le dernier relevé, sans dépasser la borne.
+    selected = new Set([lastIndex]);
+    const slots = maxShown - 1;
+    for (let i = 0; i < slots; i++) {
+      selected.add(highlightIndices[
+        Math.floor((i * highlightIndices.length) / slots)]!);
+    }
+  } else {
+    selected = new Set(points.flatMap((_, index) =>
+      index % step === 0 ? [index] : []));
+    if (!selected.has(lastIndex)) {
+      if (selected.size < maxShown) selected.add(lastIndex);
+      else {
+        // Remplace le dernier point du pas, comme avant, sauf si
+        // c'est un vert à garder : on retire alors le plus grand
+        // indice non vert et non dernier.
+        const removable = [...selected].filter((index) =>
+          index !== lastIndex && !points[index]!.highlight);
+        const victim = removable[removable.length - 1];
+        if (victim !== undefined) selected.delete(victim);
+        selected.add(lastIndex);
+      }
+    }
+    const missing = highlightIndices.filter((index) => !selected.has(index));
+    if (missing.length > 0) {
+      const overflow = selected.size + missing.length - maxShown;
+      if (overflow > 0) {
+        // Retire des points non verts du pas, répartis régulièrement
+        // pour ne pas creuser un trou d'un seul côté du nuage.
+        const removable = [...selected]
+          .filter((index) => index !== lastIndex && !points[index]!.highlight)
+          .sort((a, b) => a - b);
+        for (let i = 0; i < overflow; i++) {
+          selected.delete(removable[
+            Math.floor(((i + 0.5) * removable.length) / overflow)]!);
+        }
+      }
+      for (const index of missing) selected.add(index);
+    }
   }
-  return shown;
+  return [...selected].sort((a, b) => a - b)
+    .map((index) => ({ point: points[index]!, index, step }));
 }
 
 export interface ScatterSelection {
@@ -599,7 +648,12 @@ export function ScatterChart({ title, xLabel, yLabel, points, note, diagonal, vL
     const x = (v: number): number => PAD.left + ((v - xMin) / (xMax - xMin)) * (W - PAD.left - PAD.right);
     const y = (v: number): number => PAD.top + (1 - (v - yMin) / (yMax - yMin)) * (H - PAD.top - PAD.bottom);
     const shown = deterministicShownScatterPoints(points);
-    return { xMin, xMax, yMin, yMax, x, y, shown, step: shown[0]?.step ?? 1 };
+    const highlightTotal = points.filter((p) => p.highlight).length;
+    const highlightShown = shown.filter((s) => s.point.highlight).length;
+    return {
+      xMin, xMax, yMin, yMax, x, y, shown,
+      step: shown[0]?.step ?? 1, highlightTotal, highlightShown,
+    };
   }, [points, diagonal]);
   const fmtAxis = (v: number): string => v.toFixed(Math.abs(v) < 10 ? 1 : 0).replace('.', ',');
   const selectedIndex = scatterSelectionStillValid(selected, points)
@@ -695,7 +749,9 @@ export function ScatterChart({ title, xLabel, yLabel, points, note, diagonal, vL
                 : ''}</>}
         </p>
       )}
-      <p className="muted small">Horizontal : {xLabel} · Vertical : {yLabel} · {model?.shown.length ?? 0} points affichés sur {points.length} point(s) éligible(s), valeurs suspectes déjà exclues avant ce comptage{model !== null ? ', dernier relevé cerclé' : ''}.{model !== null && model.step > 1 ? ` Échantillonnage déterministe : environ un point sur ${model.step}, toujours les mêmes, dernier relevé inclus.` : ''} Corrélation descriptive, pas une cause.</p>
+      <p className="muted small">Horizontal : {xLabel} · Vertical : {yLabel} · {model?.shown.length ?? 0} points affichés sur {points.length} point(s) éligible(s), valeurs suspectes déjà exclues avant ce comptage{model !== null ? ', dernier relevé cerclé' : ''}.{model !== null && model.step > 1 ? ` Échantillonnage déterministe : environ un point sur ${model.step}, toujours les mêmes, dernier relevé inclus.` : ''}{model !== null && model.step > 1 && model.highlightTotal > 0 ? (model.highlightShown === model.highlightTotal
+        ? ` Points verts tous affichés (${model.highlightShown} sur ${model.highlightTotal}), même hors pas d’échantillonnage.`
+        : ` Points verts aussi échantillonnés (${model.highlightShown} affichés sur ${model.highlightTotal}).`) : ''} Corrélation descriptive, pas une cause.</p>
       {note && <p className="muted small">{note}</p>}
     </figure>
   );
