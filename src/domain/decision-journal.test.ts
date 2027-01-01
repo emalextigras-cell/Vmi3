@@ -304,3 +304,21 @@ describe('cœur journal décisions', () => {
     expect(empty.lines.every((l) => l.confirmed === null)).toBe(true);
   });
 });
+
+describe('P1 motifs distincts au journal, schéma v2 inchangé', () => {
+  it('indetermine et base-ancienne passent par category/blockerCategories', () => {
+    for (const category of ['indetermine', 'base-ancienne']) {
+      const journal = buildDecisionJournal(input({
+        windows: [window({ mode: 1, category, headline: 'Rester en mode 1.' })],
+      }));
+      const line = journal.lines[0]!;
+      expect(line.schema).toBe(2);
+      expect(line.category).toBe(category);
+      expect(line.blockerCategories).toEqual([category]);
+      expect(line.categorie).toBe('mode1');
+      // Relecture du schéma gelé : la ligne reste valide telle quelle.
+      expect(isDecisionSlotLine(JSON.parse(JSON.stringify(line)))).toBe(true);
+      expect(decisionJournalCsv(journal)).toContain(category);
+    }
+  });
+});

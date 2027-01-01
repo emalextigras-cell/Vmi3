@@ -23,6 +23,7 @@ export function AnalysesTab({
   regulation, recentRows, analysisFloor, floorExcluded,
   onAnalysisFloorChange,
   forecast, forecastTried, conditions, connected, liveConditionsAt,
+  liveSalonAt, liveIncomingAt,
   thresholds, onThresholdsChange, dataLoading,
   onProgrammeJournal, journalOk, journalLines,
 }: {
@@ -53,6 +54,8 @@ export function AnalysesTab({
   conditions?: ConditionsSnapshot | null | undefined;
   connected?: boolean | undefined;
   liveConditionsAt?: number | undefined;
+  liveSalonAt?: number | undefined;
+  liveIncomingAt?: number | undefined;
   thresholds: TrialThresholds;
   onProgrammeJournal?: ((programme: DailyProgramme, seasonCode: number | null) => void) | undefined;
   journalOk?: boolean | null | undefined;
@@ -74,7 +77,9 @@ export function AnalysesTab({
           forecast={forecast ?? null} forecastTried={forecastTried ?? false}
           conditions={conditions ?? null}
           connected={connected ?? false}
-          liveConditionsAt={liveConditionsAt} thresholds={thresholds}
+          liveConditionsAt={liveConditionsAt}
+          liveSalonAt={liveSalonAt} liveIncomingAt={liveIncomingAt}
+          thresholds={thresholds}
           onThresholdsChange={onThresholdsChange}
           onProgrammeJournal={onProgrammeJournal} journalOk={journalOk}
           journalLines={journalLines} />

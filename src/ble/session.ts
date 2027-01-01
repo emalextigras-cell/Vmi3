@@ -1009,6 +1009,44 @@ export class VmiBleSession {
     }
   }
 
+  /**
+   * Écriture GATT bornée pour l'appelant, mais pas libérée trop tôt :
+   * un timeout local ne peut pas annuler la promesse sous-jacente, qui
+   * peut encore aboutir. L'exécution reste donc tenue jusqu'à sa
+   * terminaison réelle, afin que le canal sérialisé ne démarre pas la
+   * commande suivante pendant que cette écriture est encore en vol.
+   * Le timeout du canal rejette l'appelant pendant ce temps ; si
+   * l'écriture ne se termine jamais, le canal reste occupé, comme le
+   * contrat de CommandChannel le prévoit déjà.
+   */
+  private async writeGatt(char: BleCharacteristic, frame: Uint8Array<ArrayBuffer>): Promise<void> {
+    const write = char.writeValueWithResponse?.bind(char)
+      ?? char.writeValue?.bind(char)
+      ?? char.writeValueWithoutResponse?.bind(char);
+    if (!write) throw new Error('Caractéristique commande non inscriptible.');
+    const writing = Promise.resolve(write(frame));
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let timedOut = false;
+    const timeout = new Promise<never>((_resolve, reject) => {
+      timer = setTimeout(() => {
+        timedOut = true;
+        reject(new StepTimeout('gatt.write', this.timeouts.writeMs));
+      }, this.timeouts.writeMs);
+    });
+    try {
+      await Promise.race([writing, timeout]);
+    } catch (e) {
+      if (timedOut) {
+        this.log('gatt.write', `écriture toujours pendante après ${this.timeouts.writeMs} ms : `
+          + 'canal tenu jusqu’à terminaison réelle');
+        await writing.catch(() => { /* issue tardive journalisée par l’appelant */ });
+      }
+      throw e;
+    } finally {
+      if (timer !== undefined) clearTimeout(timer);
+    }
+  }
+
   private async writeAndWaitRaw(register: number, value: number, kind: string): Promise<boolean> {
     const char = this.commandChar;
     if (!char) return false;
@@ -1023,11 +1061,7 @@ export class VmiBleSession {
     });
     try {
       const frame = commandFrame(register, value);
-      const write = char.writeValueWithResponse?.bind(char)
-        ?? char.writeValue?.bind(char)
-        ?? char.writeValueWithoutResponse?.bind(char);
-      if (!write) throw new Error('Caractéristique commande non inscriptible.');
-      await withTimeout(write(frame), this.timeouts.writeMs, 'gatt.write');
+      await this.writeGatt(char, frame);
     } catch (e) {
       if (waiterRef && this.waiters.get(kind) === waiterRef) this.waiters.delete(kind);
       this.log('gatt.write', `échec registre ${register} : ${errorMessage(e)}`, { errorName: errorName(e) });
@@ -1069,11 +1103,7 @@ export class VmiBleSession {
       this.waiters.set(kind, waiterRef);
     });
     try {
-      const write = char.writeValueWithResponse?.bind(char)
-        ?? char.writeValue?.bind(char)
-        ?? char.writeValueWithoutResponse?.bind(char);
-      if (!write) throw new Error('Caractéristique commande non inscriptible.');
-      await withTimeout(write(frame), this.timeouts.writeMs, 'gatt.write');
+      await this.writeGatt(char, frame);
     } catch (e) {
       if (waiterRef && this.waiters.get(kind) === waiterRef) this.waiters.delete(kind);
       this.log('gatt.write', `échec : ${errorMessage(e)}`, { errorName: errorName(e) });

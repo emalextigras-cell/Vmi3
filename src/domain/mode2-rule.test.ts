@@ -367,3 +367,34 @@ describe('conditions instantanées graphique = blocages moteur, hors pause', () 
   });
 });
 
+
+describe('P1 indéterminé dans la règle', () => {
+  it('état indéterminé : retour manuel conseillé, pause, motif distinct', () => {
+    const d = evaluateMode2(
+      { phase: 'indetermine', since: at(20) - 26 * H }, cond({}), config);
+    expect(d.mode).toBe(1);
+    expect(d.category).toBe('indetermine');
+    expect(d.reasons.join(' ')).toContain('26 h');
+    expect(d.reasons.join(' ')).toContain('reviens manuellement en mode 1');
+    expect(d.nextState.phase).toBe('pause');
+    // Pause d'1 h ensuite : pas de montée avant son terme, nouvelle
+    // vérification complète à exactement 1 h (borne existante).
+    const during = evaluateMode2(d.nextState, cond({ t: at(20, 30) }), config);
+    expect(during.action).toBe('pause');
+    expect(during.mode).toBe(1);
+    expect(evaluateMode2(d.nextState, cond({ t: at(21) }), config).action)
+      .toBe('entrer');
+  });
+
+  it('mode 2 en cours, donnée essentielle inconnue : indéterminé distinct', () => {
+    const inside: Mode2State = { phase: 'mode2', since: at(19) };
+    const d = evaluateMode2(inside, cond({ deltaHa: null }), config);
+    expect(d.mode).toBe(1);
+    expect(d.category).toBe('indetermine');
+    expect(d.reasons.join(' ')).toContain('reviens manuellement en mode 1');
+    expect(d.nextState.phase).toBe('pause');
+    // Voisin sain : sortie de confort prouvée reste une sortie ordinaire.
+    const comfort = evaluateMode2(inside, cond({ salonRhPct: 44 }), config);
+    expect(comfort.category).toBe('sortie');
+  });
+});

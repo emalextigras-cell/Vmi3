@@ -56,6 +56,34 @@ describe('protocole historique (capture VMI+)', () => {
     expect(assembler.stats.gaps).toBe(1); // saut 24→25 de la fixture isolée
   });
 
+  it('payload vide refusé, voisin sain d’un caractère accepté', () => {
+    // Aucun fragment vide dans la capture : l'accepter ferait avancer
+    // l'assembleur et pourrait certifier une ligne incomplète.
+    expect(decodeHistoryFrame(historyFrame(0, 0, '')))
+      .toEqual({ valid: false, reason: 'payload' });
+    expect(decodeNotification(historyFrame(0, 0, '')))
+      .toMatchObject({ kind: 'history', valid: false, reason: 'payload' });
+    const neighbour = decodeHistoryFrame(historyFrame(0, 0, 'x'));
+    expect(neighbour.valid).toBe(true);
+    if (neighbour.valid) expect(neighbour.fragment.payload).toHaveLength(1);
+  });
+
+  it('caractérisation : 85 caractères terminés acceptés, sans zéro accepté aussi', () => {
+    const full = decodeHistoryFrame(historyFrame(0, 0, 'x'.repeat(85)));
+    expect(full.valid).toBe(true);
+    if (full.valid) expect(full.fragment.payload).toHaveLength(85);
+    // Sans zéro dans la zone observée : accepté aujourd'hui. La longueur
+    // maximale firmware n'est pas prouvée, donc pas de refus durci ici.
+    const unterminated = historyFrame(0, 0, 'x'.repeat(85));
+    unterminated[99] = 'y'.charCodeAt(0);
+    let checksum = 0;
+    for (let i = 2; i < 114; i++) checksum ^= unterminated[i] ?? 0;
+    unterminated[115] = checksum;
+    const decoded = decodeHistoryFrame(unterminated);
+    expect(decoded.valid).toBe(true);
+    if (decoded.valid) expect(decoded.fragment.payload.length).toBeGreaterThan(85);
+  });
+
   it('checksum invalide : trame rejetée et ligne condamnée', () => {
     const bad = historyFrame(0, 0, 'Date;Event;\r');
     bad[115] = (bad[115] ?? 0) ^ 0xff;

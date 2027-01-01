@@ -45,10 +45,16 @@ export function timeFrame(d: Date): Uint8Array<ArrayBuffer> {
 export const toHex = (a: ArrayLike<number>): string =>
   Array.from(a, (x) => x.toString(16).padStart(2, '0')).join('');
 
+/**
+ * `length` = longueur déclarée de la trame pour une notification reconnue
+ * et valide ; longueur réelle de la notification pour `invalid`/`unknown`.
+ * Les notifications réelles peuvent être paddées au-delà de la trame
+ * déclarée (capture : 182 octets pour une trame historique de 116).
+ */
 export type VmiNotification =
   | { kind: 'invalid'; type: number; length: number; reason: 'truncated' | 'length' | 'checksum' }
   | { kind: 'history'; valid: true; length: number; sequence: number; chunkIndex: number; blockType: number; payload: Uint8Array }
-  | { kind: 'history'; valid: false; length: number; reason: 'truncated' | 'length' | 'checksum' }
+  | { kind: 'history'; valid: false; length: number; reason: 'truncated' | 'length' | 'checksum' | 'payload' }
   | { kind: 'history-prepare'; length: number }
   | { kind: 'history-count'; count: number; length: number }
   | { kind: 'ack'; length: number }
@@ -64,7 +70,10 @@ export type VmiNotification =
       kind: 'probes'; firstLocation: number; firstTemperature: number; firstHumidity: number;
       secondLocation: number; secondTemperature: number; secondHumidity: number;
     }
-  | { kind: 'unknown'; type: number; length: number };
+  | {
+      kind: 'unknown'; type: number; length: number;
+      reason: 'type' | 'room-discriminant' | 'history-count-discriminant';
+    };
 
 export type StateNotification = Extract<VmiNotification, { kind: 'state' }>;
 export type RoomNotification = Extract<VmiNotification, { kind: 'room' }>;
@@ -94,7 +103,7 @@ export function decodeNotification(input: Uint8Array | ArrayBuffer | number[]): 
   const type = bytes[2] ?? 0;
   const requiredLengths: Record<number, number> = { 0x01: 61, 0x02: 15, 0x03: 15, 0x04: 11, 0x23: 6, 0x30: 116, 0x50: 21 };
   const requiredLength = requiredLengths[type];
-  if (!requiredLength) return { kind: 'unknown', type, length: bytes.length };
+  if (!requiredLength) return { kind: 'unknown', type, length: bytes.length, reason: 'type' };
   const invalid = (reason: 'truncated' | 'length' | 'checksum'): VmiNotification =>
     type === 0x30
       ? { kind: 'history', valid: false, length: bytes.length, reason }
@@ -116,6 +125,14 @@ export function decodeNotification(input: Uint8Array | ArrayBuffer | number[]): 
     // octet 12 (pas de 10), texte CSV latin-1 dès l'octet 14.
     let end = 14;
     while (end < frameLength - 1 && bytes[end] !== 0) end++;
+    // Aucun fragment vide dans la capture : l'accepter ferait avancer
+    // l'assembleur et pourrait certifier une ligne incomplète. En
+    // revanche, un texte sans zéro reste accepté : la longueur maximale
+    // réelle du firmware n'est pas prouvée au-delà des 85 caractères
+    // observés, donc on ne refuse pas un éventuel fragment plus long.
+    if (end === 14) {
+      return { kind: 'history', valid: false, length: bytes.length, reason: 'payload' };
+    }
     return {
       kind: 'history', valid: true, length: frameLength,
       sequence: u16(9), chunkIndex: u8(12), blockType: u8(11),
@@ -141,7 +158,9 @@ export function decodeNotification(input: Uint8Array | ArrayBuffer | number[]): 
     };
   }
   if (type === 0x02) {
-    if (u8(10) !== 0x03) return { kind: 'unknown', type, length: frameLength };
+    if (u8(10) !== 0x03) {
+      return { kind: 'unknown', type, length: bytes.length, reason: 'room-discriminant' };
+    }
     return { kind: 'room', temperature: i8(11), humidity: u8(13) };
   }
   if (type === 0x03) {
@@ -153,5 +172,8 @@ export function decodeNotification(input: Uint8Array | ArrayBuffer | number[]): 
   }
   if (type === 0x04 && u8(5) === 0x02) return { kind: 'history-count', count: u16(6), length: frameLength };
   if (type === 0x23) return { kind: 'ack', length: frameLength };
-  return { kind: 'unknown', type, length: frameLength };
+  return {
+    kind: 'unknown', type, length: bytes.length,
+    reason: type === 0x04 ? 'history-count-discriminant' : 'type',
+  };
 }

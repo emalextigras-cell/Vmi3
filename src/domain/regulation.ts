@@ -721,6 +721,8 @@ const HEADLINES: Record<string, string> = {
   pause: 'Pause après la fenêtre : rester en mode 1.',
   sortie: 'Retour mode 1, puis pause.',
   inconnu: 'Conditions inconnues : rester en mode 1.',
+  indetermine: 'Indéterminé : retour manuel en mode 1 si tu es en mode 2, puis pause.',
+  'base-ancienne': 'Base salon trop ancienne : rester en mode 1, aucune montée proposée.',
 };
 
 /** Couverture météo utilisable : proche de 24 h contiguës dès l'heure courante. */
@@ -890,17 +892,34 @@ export function dailyProgramme(
   // en partant de l'état réel déduit de l'historique : fenêtre
   // bornée 4 h, pause 1 h, nouvelle vérification, hystérésis.
   let ruleState = deriveMode2State(sorted, now);
+  // Cohérence bloqueur/fenêtres : sans base salon récente, le
+  // bloqueur global dit « aucune montée proposée » ; le profil 7 j
+  // seul ne doit pas proposer de fenêtre mode supérieur en
+  // contradiction, ni à l'écran ni au journal. Recalculé à chaque
+  // ouverture : dès que la base redevient fraîche, programme normal.
+  const baseBlocker = basis.length === 0
+    ? blockers.find((b) => b.includes('base salon récente')) ?? null : null;
   for (const hour of hours) {
     // Entrée du planning décidée sur la température prudente
     // (quantile bas, non lissée) ; une fenêtre déjà ouverte sort
     // sur la médiane prévue, et le verdict frais reste inchangé.
     const decisionTempC = ruleState.phase === 'mode2'
       ? hour.salonTempC : hour.salonDecisionTempC ?? hour.salonTempC;
-    const decision = evaluateMode2(ruleState, {
-      t: hour.t, salonTempC: decisionTempC, salonRhPct: hour.salonRhPct,
-      incomingTempC: hour.outdoorTempC, incomingRhPct: hour.outdoorRhPct,
-      deltaHa: hour.expectedDeltaHa, seasonCode: hour.seasonCode,
-    }, mode2Config(thresholds));
+    const decision: Mode2Decision = baseBlocker !== null
+      ? {
+        phase: 'mode1', action: 'rester-mode1', mode: 1,
+        category: 'base-ancienne',
+        reasons: [`${baseBlocker} : aucune fenêtre mode supérieur `
+          + 'proposée tant que la base salon récente est absente ou '
+          + 'trop ancienne, même si le profil 7 jours semble favorable'],
+        warnings: [], entryDeltaHa: null, exitDeltaHa: null,
+        nextState: ruleState,
+      }
+      : evaluateMode2(ruleState, {
+        t: hour.t, salonTempC: decisionTempC, salonRhPct: hour.salonRhPct,
+        incomingTempC: hour.outdoorTempC, incomingRhPct: hour.outdoorRhPct,
+        deltaHa: hour.expectedDeltaHa, seasonCode: hour.seasonCode,
+      }, mode2Config(thresholds));
     ruleState = decision.nextState;
     const details = [...decision.reasons, ...decision.warnings];
     if (decisionTempC !== null && hour.salonTempC !== null
@@ -941,7 +960,7 @@ export function dailyProgramme(
       || (ratio !== null && ratio < 0.8)
       || (hour.outdoorTempC !== null
         && hour.outdoorTempC < thresholds.minOutdoorTempC));
-    const limit = decision.category === 'nuit' || farBlocker ? false
+    const limit = baseBlocker !== null || decision.category === 'nuit' || farBlocker ? false
       : decision.mode >= 2
       ? ratio !== null && ratio < PLANNING_FIRM_FACTOR
       : (hour.salonRhPct !== null && hour.salonRhPct >= 48
@@ -953,7 +972,8 @@ export function dailyProgramme(
         || (hour.outdoorTempC !== null
           && hour.outdoorTempC >= thresholds.minOutdoorTempC
           && hour.outdoorTempC < thresholds.minOutdoorTempC + 1);
-    const salonFarCold = decision.mode === 1 && decisionTempC !== null
+    const salonFarCold = baseBlocker === null && decision.mode === 1
+      && decisionTempC !== null
       && decisionTempC < thresholds.minSalonTempC;
     const last = segments[segments.length - 1];
     const lastHour = last?.hours[last.hours.length - 1];
@@ -1043,6 +1063,10 @@ export interface StartVerdictInput {
   connected: boolean;
   /** Plus ancien horodatage accepté salon/entrant (ms), undefined si aucun. */
   at: number | undefined;
+  /** Horodatage accepté de la mesure salon seule ; repli sur `at`. */
+  salonAt?: number | undefined;
+  /** Horodatage accepté de la mesure air entrant seule ; repli sur `at`. */
+  incomingAt?: number | undefined;
   salonTempC: number | null;
   salonRhPct: number | null;
   incomingTempC: number | null;
@@ -1059,7 +1083,7 @@ export interface StartVerdictInput {
 
 
 export interface StartVerdict {
-  status: 'pret' | 'pas-encore' | 'indisponible';
+  status: 'pret' | 'pas-encore' | 'indisponible' | 'indetermine';
   /** Température salon réellement utilisée dans le calcul. */
   salonTempUsedC: number | null;
   /** Mode conseillé maintenant (1 = ne pas monter). */
@@ -1077,6 +1101,9 @@ export interface StartVerdict {
 
 /** Fraîcheur exigée : l'assistant émet ~toutes les 10 min. */
 export const VERDICT_MAX_AGE_MS = 15 * 60_000;
+/** Âge négatif borné : petit décalage d'horloge toléré, au-delà
+ * l'horodatage futur est une donnée invalide, jamais un verdict prêt. */
+export const VERDICT_FUTURE_TOLERANCE_MS = 2 * 60_000;
 
 /**
  * Verdict de démarrage : l'application vérifie les conditions
@@ -1103,38 +1130,98 @@ export function startVerdict(
       + 'mesures fraîches complètes du salon et de l’air entrant '
       + 'requises pour vérifier les conditions réelles.',
   });
-  if (!input.connected) return unavailable('Pas de connexion Bluetooth en cours.');
-  if (input.at === undefined || now - input.at > VERDICT_MAX_AGE_MS) {
-    return unavailable('Mesures salon ou air entrant périmées : valeur acceptée trop ancienne pour trancher honnêtement.');
+  if (!input.connected) {
+    // Symétrie : déconnecté mais sortie du mode 2 non vérifiable,
+    // le conseil de retour manuel ne doit pas disparaître derrière
+    // un simple « synchronise ».
+    if (input.state?.phase === 'indetermine') {
+      const ageMs = now - input.state.since;
+      return {
+        status: 'indetermine', mode: 1, deltaHa: null, salonTempUsedC: null,
+        headline: 'Indéterminé : pas de connexion et sortie du mode 2 '
+          + 'non vérifiable. Si tu es en mode 2, reviens manuellement '
+          + 'en mode 1, puis pause de 1 h avant nouvelle vérification '
+          + 'sur mesures fraîches.',
+        reasons: [ageMs >= 3_600_000
+          ? `dernier relevé mode 2 il y a ${Math.round(ageMs / 3_600_000)} h`
+          : 'aucun relevé avec mode récent'],
+        warnings: [], decision: null,
+      };
+    }
+    return unavailable('Pas de connexion Bluetooth en cours.');
   }
   const { salonTempC, salonRhPct, incomingTempC, incomingRhPct } = input;
-  if (salonTempC === null || salonRhPct === null
-    || incomingTempC === null || incomingRhPct === null) {
-    return unavailable('Mesures salon ou air entrant incomplètes.');
+  // Péremption par mesure : chaque flux est jugé sur son propre âge,
+  // borné des deux côtés. Donnée absente, périmée ou invalide =
+  // indéterminé distinct : retour manuel en mode 1 conseillé si un
+  // mode supérieur est en cours, âge affiché, pause de 1 h, jamais
+  // un verdict prêt ni un « déjà revenu en mode 1 » inventé.
+  const problems: string[] = [];
+  const checkAge = (label: string, at: number | undefined): void => {
+    if (at === undefined) { problems.push(`mesure ${label} absente`); return; }
+    if (!Number.isFinite(at)) {
+      problems.push(`mesure ${label} : horodatage invalide`); return;
+    }
+    const ageMs = now - at;
+    if (ageMs > VERDICT_MAX_AGE_MS) {
+      problems.push(`mesure ${label} périmée : vieille de `
+        + `${Math.round(ageMs / 60_000)} min, valeur acceptée trop `
+        + 'ancienne pour trancher honnêtement');
+    } else if (ageMs < -VERDICT_FUTURE_TOLERANCE_MS) {
+      problems.push(`mesure ${label} : horodatage dans le futur de `
+        + `${Math.round(-ageMs / 60_000)} min, donnée invalide`);
+    }
+  };
+  checkAge('salon', input.salonAt ?? input.at);
+  checkAge('air entrant', input.incomingAt ?? input.at);
+  const checkValue = (
+    label: string, value: number | null, rh = false,
+  ): void => {
+    if (value === null || !Number.isFinite(value)
+      || (rh && (value < 0 || value > 100))) {
+      problems.push(`${label} absent ou invalide`
+        + (value !== null ? ` (valeur reçue : ${value})` : ''));
+    }
+  };
+  checkValue('température salon', salonTempC);
+  checkValue('humidité salon', salonRhPct, true);
+  checkValue('température air entrant', incomingTempC);
+  checkValue('humidité air entrant', incomingRhPct, true);
+  if (problems.length > 0) {
+    return {
+      status: 'indetermine', mode: 1, deltaHa: null, salonTempUsedC: null,
+      headline: 'Indéterminé : données absentes, périmées ou invalides, '
+        + 'on ne peut pas trancher. Si tu es en mode 2, reviens '
+        + 'manuellement en mode 1, puis pause de 1 h avant nouvelle '
+        + 'vérification sur mesures fraîches ; ne monte pas sur ces données.',
+      reasons: problems, warnings: [], decision: null,
+    };
   }
   // Température salon live utilisée telle quelle : la sonde
   // indépendante d'Alexis (20,1 °C) concordait avec l'application
   // et la télécommande (20 °C) le 18/12/2026, donc pas de
   // correction de résolution en dur.
-  const salonTempUsedC = salonTempC;
-  const salonHa = absoluteHumidity(salonTempUsedC, salonRhPct);
-  const incomingHa = absoluteHumidity(incomingTempC, incomingRhPct);
+  const salonTempUsedC = salonTempC!;
+  const salonHa = absoluteHumidity(salonTempUsedC, salonRhPct!);
+  const incomingHa = absoluteHumidity(incomingTempC!, incomingRhPct!);
   const deltaHa = salonHa !== null && incomingHa !== null
     ? salonHa - incomingHa : null;
   const decision = evaluateMode2(
     input.state ?? { phase: 'mode1', since: now },
     {
-      t: now, salonTempC: salonTempUsedC, salonRhPct,
-      incomingTempC, incomingRhPct,
+      t: now, salonTempC: salonTempUsedC, salonRhPct: salonRhPct!,
+      incomingTempC: incomingTempC!, incomingRhPct: incomingRhPct!,
       deltaHa, seasonCode: input.seasonCode ?? null,
     },
     mode2Config(thresholds));
-  const salonLabel = `salon ${fmtFr(salonTempC, 1)} °C`;
-  const values = `${salonLabel} / ${fmtFr(salonRhPct)} % HR, `
-    + `air entrant ${fmtFr(incomingTempC, 1)} °C / ${fmtFr(incomingRhPct)} % HR, `
+  const salonLabel = `salon ${fmtFr(salonTempC!, 1)} °C`;
+  const values = `${salonLabel} / ${fmtFr(salonRhPct!)} % HR, `
+    + `air entrant ${fmtFr(incomingTempC!, 1)} °C / ${fmtFr(incomingRhPct!)} % HR, `
     + `ΔHA ${deltaHa === null ? 'inconnu'
       : `${deltaHa >= 0 ? '+' : ''}${fmtFr(deltaHa, 2)} g/m³`}`;
-  const headline = decision.action === 'entrer'
+  const headline = decision.category === 'indetermine'
+    ? `Indéterminé : ${decision.reasons.join(' ; ')} (${values}).`
+    : decision.action === 'entrer'
     ? `Conditions remplies : fenêtre mode ${decision.mode} possible, `
       + `bornée à 4 h, pause de 1 h ensuite (${values}).`
     : decision.action === 'rester-mode2'
@@ -1147,7 +1234,8 @@ export function startVerdict(
             + `vérification ensuite sur mesures fraîches (${values}).`
           : `Pas encore : rester en mode 1 (${values}).`;
   return {
-    status: decision.mode >= 2 ? 'pret' : 'pas-encore',
+    status: decision.category === 'indetermine' ? 'indetermine'
+      : decision.mode >= 2 ? 'pret' : 'pas-encore',
     mode: decision.mode, deltaHa, salonTempUsedC, headline,
     reasons: decision.reasons, warnings: decision.warnings, decision,
   };

@@ -26,7 +26,7 @@ export interface HistoryFragment {
 
 export type HistoryFrameDecode =
   | { valid: true; fragment: HistoryFragment }
-  | { valid: false; reason: 'truncated' | 'length' | 'checksum' | 'header' };
+  | { valid: false; reason: 'truncated' | 'length' | 'checksum' | 'payload' | 'header' };
 
 /** Décode une trame 0x30 — délègue au décodeur unique (protocol/vmi). */
 export function decodeHistoryFrame(bytes: Uint8Array): HistoryFrameDecode {

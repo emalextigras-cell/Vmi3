@@ -44,15 +44,16 @@ describe('politique d’âge historique', () => {
       record({ t: now - 2 * H, mode: 2 }),
       record({ t: now - H, mode: 2 }),
     ), now)).toEqual({ phase: 'mode2', since: now - 2 * H });
-    // Dernier relevé mode 2 vieux de plus de 3 h : pas de fenêtre fictive.
+    // Dernier relevé mode 2 vieux de plus de 3 h : pas de fenêtre
+    // fictive, et pas de mode 1 inventé non plus, indéterminé daté.
     expect(deriveMode2State(rows(
       record({ t: now - 26 * H, mode: 2 }),
-    ), now)).toEqual({ phase: 'mode1', since: now });
+    ), now)).toEqual({ phase: 'indetermine', since: now - 26 * H });
     // Bloc commencé il y a plus de fenêtre 4 h + pause 1 h.
     expect(deriveMode2State(rows(
       record({ t: now - 5 * H, mode: 2 }),
       record({ t: now - 2 * H, mode: 2 }),
-    ), now)).toEqual({ phase: 'mode1', since: now });
+    ), now)).toEqual({ phase: 'indetermine', since: now - 2 * H });
   });
 
   it('deriveMode2State : pause récente seulement', () => {
@@ -64,5 +65,35 @@ describe('politique d’âge historique', () => {
       record({ t: now - 2 * H, mode: 2 }),
       record({ t: now, mode: 1 }),
     ), now).phase).toBe('mode1');
+  });
+});
+
+describe('P1 état ancien mode 2 : indéterminé, jamais mode 1 inventé', () => {
+  it('dernier relevé mode 2 trop vieux : indéterminé daté du relevé', () => {
+    expect(deriveMode2State(rows(
+      record({ t: now - 26 * H, mode: 2 }),
+    ), now)).toEqual({ phase: 'indetermine', since: now - 26 * H });
+    // Voisin sain : exactement 3 h, fenêtre encore déductible.
+    expect(deriveMode2State(rows(
+      record({ t: now - 3 * H, mode: 2 }),
+    ), now)).toEqual({ phase: 'mode2', since: now - 3 * H });
+    // Sortie prouvée par un relevé mode 1, même ancien : mode 1.
+    expect(deriveMode2State(rows(
+      record({ t: now - 26 * H, mode: 2 }),
+      record({ t: now - 25 * H, mode: 1 }),
+    ), now).phase).toBe('mode1');
+  });
+
+  it('bloc mode 2 au-delà de fenêtre + pause : indéterminé, pas mode 1', () => {
+    expect(deriveMode2State(rows(
+      record({ t: now - 5 * H, mode: 2 }),
+      record({ t: now - 2 * H, mode: 2 }),
+    ), now)).toEqual({ phase: 'indetermine', since: now - 2 * H });
+  });
+
+  it('aucun relevé avec mode : indéterminé, donnée absente', () => {
+    expect(deriveMode2State([], now).phase).toBe('indetermine');
+    expect(deriveMode2State(rows(record({ t: now, mode: null })), now).phase)
+      .toBe('indetermine');
   });
 });

@@ -455,6 +455,10 @@ describe('profil horaire salon, nuit, verdict de démarrage', () => {
         salonTemp: 21, salonHumidity: 49,
       }));
     }
+    records.push(record({
+      t: new Date(2026, 11, 14, 11).getTime(),
+      salonTemp: 21, salonHumidity: 49,
+    }));
     const now = new Date(2026, 11, 15, 11, 30).getTime();
     const fc: Forecast = {
       fetchedAt: now,
@@ -488,6 +492,10 @@ describe('profil horaire salon, nuit, verdict de démarrage', () => {
         salonTemp: 18.2, salonHumidity: 49,
       }));
     }
+    records.push(record({
+      t: new Date(2026, 11, 14, 11).getTime(),
+      salonTemp: 18.2, salonHumidity: 49,
+    }));
     const now = new Date(2026, 11, 15, 11, 30).getTime();
     const fc: Forecast = {
       fetchedAt: now,
@@ -647,8 +655,10 @@ describe('profil horaire salon, nuit, verdict de démarrage', () => {
         salonRhPct: 50, incomingTempC: 7, incomingRhPct: 80 },
     ]) {
       const waiting = startVerdict(input, DEFAULT_THRESHOLDS, at20);
-      expect(waiting.status).toBe('indisponible');
-      expect(waiting.headline).toContain('Synchronise pour obtenir un verdict');
+      // P1 : donnée absente, incomplète ou périmée = indéterminé
+      // distinct, jamais « connecte-toi » alors qu'on est connecté.
+      expect(waiting.status).toBe('indetermine');
+      expect(waiting.headline).toContain('Indéterminé');
       expect(waiting.headline).not.toContain('connecte-toi');
       expect(waiting.reasons.join(' '))
         .not.toContain('Pas de connexion Bluetooth');
@@ -662,7 +672,7 @@ describe('profil horaire salon, nuit, verdict de démarrage', () => {
     expect(startVerdict({
       connected: true, at: at20 - 60 * 60_000, salonTempC: 22,
       salonRhPct: 50, incomingTempC: 7, incomingRhPct: 80,
-    }, DEFAULT_THRESHOLDS, at20).status).toBe('indisponible');
+    }, DEFAULT_THRESHOLDS, at20).status).toBe('indetermine');
   });
 });
 
@@ -690,6 +700,10 @@ describe('nuit hors hiver autorisée si douce, étiquetée', () => {
         salonTemp: 26, salonHumidity: 55,
       }));
     }
+    records.push(record({
+      t: new Date(2026, 6, 14, 22).getTime(), seasonCode: 0,
+      salonTemp: 26, salonHumidity: 55,
+    }));
     const now = new Date(2026, 6, 15, 21, 30).getTime();
     const fc: Forecast = {
       fetchedAt: now,
@@ -714,6 +728,10 @@ describe('nuit hors hiver autorisée si douce, étiquetée', () => {
         salonTemp: 22, salonHumidity: 52,
       }));
     }
+    records.push(record({
+      t: new Date(2026, 3, 14, 22).getTime(), seasonCode: 2,
+      salonTemp: 22, salonHumidity: 52,
+    }));
     const now = new Date(2026, 3, 15, 21, 30).getTime();
     const fc: Forecast = {
       fetchedAt: now,
@@ -855,12 +873,18 @@ describe('lot 2 : états périmés et seuils sûrs', () => {
   });
 
   it('saison ancienne : nuit bloquée par prudence dans le programme', () => {
-    const oldSeason = prepareRows(Array.from({ length: 8 }, (_, i) =>
-      record({
-        t: base - (100 - i) * H, seasonCode: 2,
-        salonTemp: 22, salonHumidity: 52,
-      }))).rows;
     const night = new Date(2026, 11, 14, 21).getTime();
+    // Base récente saine mais sans code Saison : le dernier code
+    // Saison connu reste vieux de plus de 48 h, donc inconnu.
+    const oldSeason = prepareRows([
+      ...Array.from({ length: 8 }, (_, i) =>
+        record({
+          t: base - (100 - i) * H, seasonCode: 2,
+          salonTemp: 22, salonHumidity: 52,
+        })),
+      record({ t: night - 2 * H, seasonCode: null, salonTemp: 22, salonHumidity: 52 }),
+      record({ t: night - H, seasonCode: null, salonTemp: 22, salonHumidity: 52 }),
+    ]).rows;
     const fc: Forecast = {
       fetchedAt: night,
       hours: Array.from({ length: 30 }, (_, i) => ({
@@ -905,8 +929,129 @@ describe('lot 2 : états périmés et seuils sûrs', () => {
       connected: true, at: base - 16 * 60_000, salonTempC: 22,
       salonRhPct: 52, incomingTempC: 9, incomingRhPct: 80, seasonCode: 1,
     }, DEFAULT_THRESHOLDS, base);
-    expect(verdict.status).toBe('indisponible');
-    expect(verdict.headline).toContain('Synchronise pour obtenir un verdict');
+    expect(verdict.status).toBe('indetermine');
+    expect(verdict.headline).toContain('Indéterminé');
     expect(verdict.reasons.join(' ')).toContain('valeur acceptée trop ancienne');
+    expect(verdict.reasons.join(' ')).toContain('16 min');
+  });
+});
+
+describe('P1 indéterminé : péremption par mesure, futur borné, base ancienne', () => {
+  const now = new Date(2026, 11, 14, 20).getTime();
+  const favorable = {
+    connected: true, salonTempC: 22.3, salonRhPct: 52,
+    incomingTempC: 9.5, incomingRhPct: 100, seasonCode: 1,
+  };
+
+  it('horodatage futur : jamais prêt, âge négatif borné à 2 min', () => {
+    const future = startVerdict({ ...favorable, at: now + H }, DEFAULT_THRESHOLDS, now);
+    expect(future.status).toBe('indetermine');
+    expect(future.mode).toBe(1);
+    expect(future.reasons.join(' ')).toContain('dans le futur');
+    // Voisin sain : petit décalage d'horloge, borne incluse.
+    expect(startVerdict({ ...favorable, at: now + 60_000 },
+      DEFAULT_THRESHOLDS, now).status).toBe('pret');
+    expect(startVerdict({ ...favorable, at: now + 2 * 60_000 },
+      DEFAULT_THRESHOLDS, now).status).toBe('pret');
+    expect(startVerdict({ ...favorable, at: now + 2 * 60_000 + 1 },
+      DEFAULT_THRESHOLDS, now).status).toBe('indetermine');
+    // Horodatage invalide : indéterminé, jamais favorable par accident.
+    expect(startVerdict({ ...favorable, at: Number.NaN },
+      DEFAULT_THRESHOLDS, now).status).toBe('indetermine');
+  });
+
+  it('péremption par mesure : chaque flux jugé sur son âge, âge affiché', () => {
+    const staleIncoming = startVerdict({
+      ...favorable, at: now, salonAt: now, incomingAt: now - 16 * 60_000,
+    }, DEFAULT_THRESHOLDS, now);
+    expect(staleIncoming.status).toBe('indetermine');
+    expect(staleIncoming.reasons.join(' ')).toContain('air entrant');
+    expect(staleIncoming.reasons.join(' ')).toContain('16 min');
+    // Voisin sain : exactement 15 min, borne incluse des deux côtés.
+    expect(startVerdict({
+      ...favorable, at: now, salonAt: now - 15 * 60_000,
+      incomingAt: now - 15 * 60_000,
+    }, DEFAULT_THRESHOLDS, now).status).toBe('pret');
+    const staleSalon = startVerdict({
+      ...favorable, at: now, salonAt: now - 42 * 60_000, incomingAt: now,
+    }, DEFAULT_THRESHOLDS, now);
+    expect(staleSalon.status).toBe('indetermine');
+    expect(staleSalon.reasons.join(' ')).toContain('salon');
+    expect(staleSalon.reasons.join(' ')).toContain('42 min');
+  });
+
+  it('donnée invalide ou absente : indéterminé, retour manuel conseillé', () => {
+    for (const input of [
+      { ...favorable, at: now, salonTempC: Number.NaN },
+      { ...favorable, at: now, salonRhPct: 101 },
+      { ...favorable, at: now, incomingRhPct: -1 },
+      { ...favorable, at: now, salonRhPct: null },
+      { ...favorable, at: undefined },
+    ]) {
+      const v = startVerdict(input, DEFAULT_THRESHOLDS, now);
+      expect(v.status).toBe('indetermine');
+      expect(v.mode).toBe(1);
+      expect(v.headline).toContain('Indéterminé');
+      expect(v.headline).toContain('reviens manuellement en mode 1');
+      expect(v.headline).not.toContain('déjà revenu');
+      expect(`${v.headline} ${v.reasons.join(' ')}`).toContain('pause de 1 h');
+    }
+    // Voisin sain : HR salon à 100 % exactement reste une mesure valide.
+    expect(startVerdict({
+      ...favorable, at: now, salonTempC: 22, salonRhPct: 100,
+      incomingTempC: 9, incomingRhPct: 80,
+    }, DEFAULT_THRESHOLDS, now).status).toBe('pret');
+    // Déconnecté : indisponible, pas indéterminé (pas de donnée en cause).
+    expect(startVerdict({ ...favorable, connected: false, at: now },
+      DEFAULT_THRESHOLDS, now).status).toBe('indisponible');
+  });
+
+  it('état mode 2 ancien + mesures fraîches favorables : indéterminé, pas prêt', () => {
+    const v = startVerdict({
+      ...favorable, at: now,
+      state: { phase: 'indetermine', since: now - 26 * H },
+    }, DEFAULT_THRESHOLDS, now);
+    expect(v.status).toBe('indetermine');
+    expect(v.mode).toBe(1);
+    expect(v.decision?.category).toBe('indetermine');
+    expect(v.reasons.join(' ')).toContain('26 h');
+    expect(v.headline).toContain('reviens manuellement en mode 1');
+  });
+
+  it('base trop ancienne : bloqueur et aucune fenêtre mode supérieur', () => {
+    const profileRows = (daysAgo: number[]) => prepareRows(
+      daysAgo.flatMap((d) => [14, 15].map((hour) => record({
+        t: new Date(2026, 11, 14 - d, hour).getTime(),
+        salonTemp: 22, salonHumidity: 52,
+        incomingTemp: 9, incomingHumidity: 80,
+      })))).rows;
+    // Dernier relevé il y a 3 jours : profil 7 j encore favorable,
+    // mais base récente absente, le programme ne propose rien.
+    const old = dailyProgramme(profileRows([3, 4, 5, 6]),
+      forecast(9, 80), DEFAULT_THRESHOLDS, base);
+    expect(old.recentBasisAvailable).toBe(false);
+    expect(old.blockers.join(' ')).toContain('base salon récente');
+    expect(old.windows.every((w) => w.mode === 1)).toBe(true);
+    expect(old.windows.every((w) => w.category === 'base-ancienne')).toBe(true);
+    expect(old.windows[0]!.reason).toContain('base salon récente');
+    // Voisin sain : base récente présente, fenêtre mode 2 proposée.
+    const fresh = dailyProgramme(profileRows([1, 2, 3, 4]),
+      forecast(9, 80), DEFAULT_THRESHOLDS, base);
+    expect(fresh.recentBasisAvailable).toBe(true);
+    expect(fresh.windows.some((w) => w.mode >= 2)).toBe(true);
+  });
+});
+
+describe('P1 symétrie déconnexion et état ancien', () => {
+  it('déconnecté + état indéterminé : retour manuel conseillé quand même', () => {
+    const now = new Date(2026, 11, 14, 20).getTime();
+    const v = startVerdict({
+      connected: false, at: now, salonTempC: 22, salonRhPct: 52,
+      incomingTempC: 9, incomingRhPct: 80,
+      state: { phase: 'indetermine', since: now - 26 * H },
+    }, DEFAULT_THRESHOLDS, now);
+    expect(v.status).toBe('indetermine');
+    expect(v.headline).toContain('reviens manuellement en mode 1');
+    expect(v.reasons.join(' ')).toContain('26 h');
   });
 });

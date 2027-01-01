@@ -920,7 +920,9 @@ export function App(): React.JSX.Element {
           liveConditionsAt={snap.data.roomAcceptedAt !== undefined
             && snap.data.incomingAcceptedAt !== undefined
             ? Math.min(snap.data.roomAcceptedAt, snap.data.incomingAcceptedAt)
-            : undefined} />
+            : undefined}
+          liveSalonAt={snap.data.roomAcceptedAt}
+          liveIncomingAt={snap.data.incomingAcceptedAt} />
       )}
       {tab === 'historique' && (
         <>

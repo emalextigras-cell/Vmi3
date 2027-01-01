@@ -31,7 +31,7 @@ const hourOnly = (t: number): string =>
  */
 export function RegulationSection({
   regulation, recentRows, forecast, forecastTried, conditions,
-  connected, liveConditionsAt, thresholds, onThresholdsChange,
+  connected, liveConditionsAt, liveSalonAt, liveIncomingAt, thresholds, onThresholdsChange,
   onProgrammeJournal, journalOk, journalLines,
 }: {
   regulation: RegulationSummary | null;
@@ -48,6 +48,9 @@ export function RegulationSection({
    * déclarer fraîches des mesures salon/entrant anciennes.
    */
   liveConditionsAt: number | undefined;
+  /** Horodatages acceptés par mesure, pour la péremption par flux. */
+  liveSalonAt?: number | undefined;
+  liveIncomingAt?: number | undefined;
   /** Seuils canoniques de la session, détenus par App. */
   thresholds: TrialThresholds;
   /** false = appliqués en session mais non enregistrés durablement. */
@@ -95,6 +98,8 @@ export function RegulationSection({
   const verdict = startVerdict({
     connected,
     at: live ? liveConditionsAt : undefined,
+    salonAt: live ? liveSalonAt : undefined,
+    incomingAt: live ? liveIncomingAt : undefined,
     salonTempC: live?.indoor.temp ?? null,
     salonRhPct: live?.indoor.rh ?? null,
     incomingTempC: live?.incoming.temp ?? null,
@@ -166,7 +171,9 @@ export function RegulationSection({
                     Synchronise pour obtenir un verdict sur mesures fraîches.
                   </p>
                 )
-                : <p><strong>Verdict frais :</strong> {verdict.headline}</p>}
+                : verdict.status === 'indetermine'
+                  ? <p><strong>Verdict :</strong> {verdict.headline}</p>
+                  : <p><strong>Verdict frais :</strong> {verdict.headline}</p>}
             </>
           );
         })()}

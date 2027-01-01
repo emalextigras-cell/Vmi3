@@ -105,6 +105,115 @@ describe('protocole VMI', () => {
       .toMatchObject({ kind: 'room', temperature: 0 });
   });
 
+  it('caractérisation : padding après la trame déclarée accepté, length = trame déclarée', () => {
+    // Capture réelle : notification de 182 octets, trame utile plus
+    // courte, padding zéro ensuite. Refuser l'excédent casserait le réel.
+    const frame = notification(0x01, new Array<number>(55).fill(0));
+    const padded = new Uint8Array(182);
+    padded.set(frame);
+    const decoded = decodeNotification(padded);
+    expect(decoded?.kind).toBe('state');
+    if (decoded?.kind === 'state') {
+      expect(decoded.rawFrame).toHaveLength(61);
+    }
+    // Même excédent non nul : accepté aujourd'hui, règle firmware
+    // indéterminée — caractérisé, pas promu en garantie.
+    const nonzero = new Uint8Array(62);
+    nonzero.set(frame);
+    nonzero[61] = 0xff;
+    expect(decodeNotification(nonzero)?.kind).toBe('state');
+    // Voisin sain sans padding : même décodage.
+    expect(decodeNotification(frame)?.kind).toBe('state');
+  });
+
+  it('caractérisation : longueur déclarée supérieure au minimum acceptée', () => {
+    const longerState = notification(0x01, new Array<number>(56).fill(0));
+    expect(longerState).toHaveLength(62);
+    expect(decodeNotification(longerState)?.kind).toBe('state');
+    // Historique déclaré 117 au lieu des 116 observés : accepté aussi.
+    const payload = new Array<number>(111).fill(0);
+    payload[4] = 7; // séquence octet 9
+    payload[9] = 'x'.charCodeAt(0); // texte octet 14
+    const history = notification(0x30, payload);
+    expect(history).toHaveLength(117);
+    expect(decodeNotification(history)).toMatchObject({
+      kind: 'history', valid: true, length: 117, sequence: 7,
+    });
+  });
+
+  it('caractérisation : octet juste avant le checksum hors somme', () => {
+    // hasValidChecksum exclut frameLength-2 ; sa règle firmware est
+    // indéterminée (zéro de padding dans la capture), donc aucun
+    // durcissement : le muter ne change pas le verdict.
+    const frame = notification(0x01, new Array<number>(55).fill(0));
+    frame[59] = 0xff;
+    expect(decodeNotification(frame)?.kind).toBe('state');
+    const bad = notification(0x01, new Array<number>(55).fill(0));
+    bad[58] = 0xff; // octet couvert par la somme : rejeté
+    expect(decodeNotification(bad)).toMatchObject({ kind: 'invalid', reason: 'checksum' });
+  });
+
+  it('caractérisation : prédicats booléens asymétriques, holiday > 0 contre === 1', () => {
+    const payload = new Array<number>(55).fill(0);
+    payload[38] = 2; // octet 43 holiday
+    payload[39] = 2; // octet 44 boost
+    payload[40] = 2; // octet 45 fixedAirflow
+    payload[48] = 2; // octet 53 preheatOn
+    const decoded = decodeNotification(notification(0x01, payload));
+    expect(decoded?.kind).toBe('state');
+    if (decoded?.kind === 'state') {
+      // Indéterminé firmware : caractérisé tel quel, pas harmonisé.
+      expect(decoded.holiday).toBe(true);
+      expect(decoded.boost).toBe(false);
+      expect(decoded.fixedAirflow).toBe(false);
+      expect(decoded.preheatOn).toBe(false);
+    }
+    payload[38] = 1; payload[39] = 1; payload[40] = 1; payload[48] = 1;
+    const ones = decodeNotification(notification(0x01, payload));
+    if (ones?.kind === 'state') {
+      expect([ones.holiday, ones.boost, ones.fixedAirflow, ones.preheatOn])
+        .toEqual([true, true, true, true]);
+    }
+  });
+
+  it('unknown : causes distinguées et length = longueur réelle de notification', () => {
+    const pad = (frame: Uint8Array): Uint8Array => {
+      const padded = new Uint8Array(182);
+      padded.set(frame);
+      return padded;
+    };
+    const room = new Array<number>(10).fill(0);
+    room[5] = 0x04; // discriminant pièce inattendu (attendu 0x03)
+    expect(decodeNotification(pad(notification(0x02, room)))).toEqual({
+      kind: 'unknown', type: 0x02, length: 182, reason: 'room-discriminant',
+    });
+    const count = new Array<number>(6).fill(0);
+    count[0] = 0x03; // sous-type compteur inattendu (attendu 0x02)
+    expect(decodeNotification(pad(notification(0x04, count)))).toEqual({
+      kind: 'unknown', type: 0x04, length: 182, reason: 'history-count-discriminant',
+    });
+    // Type inconnu : ni longueur ni checksum vérifiés (écho 0x10 attendu).
+    expect(decodeNotification(pad(new Uint8Array([0xa5, 0xb6, 0x10, 0, 0])))).toEqual({
+      kind: 'unknown', type: 0x10, length: 182, reason: 'type',
+    });
+    // Voisins sains : discriminants attendus reconnus.
+    room[5] = 0x03;
+    expect(decodeNotification(notification(0x02, room))?.kind).toBe('room');
+    count[0] = 0x02;
+    expect(decodeNotification(notification(0x04, count))?.kind).toBe('history-count');
+  });
+
+  it('caractérisation : sondes sans discriminant, localisations libres', () => {
+    const probes = new Array<number>(10).fill(0);
+    probes[0] = 99; probes[1] = 20; probes[3] = 40;
+    probes[5] = 98; probes[6] = 19; probes[8] = 55;
+    // Asymétrie avec la pièce (discriminant exigé) : le tri par
+    // localisation se fait en aval, le décodeur ne refuse rien ici.
+    expect(decodeNotification(notification(0x03, probes))).toMatchObject({
+      kind: 'probes', firstLocation: 99, secondLocation: 98,
+    });
+  });
+
   it('rejette checksum invalide et en-tête inconnu', () => {
     const bad = notification(0x02, new Array<number>(10).fill(0));
     bad[bad.length - 1] = (bad[bad.length - 1] ?? 0) ^ 0xff;

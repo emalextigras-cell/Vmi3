@@ -17,6 +17,7 @@ class FakeChar implements BleCharacteristic {
   constructor(private opts: {
     hangNotifications?: boolean; hangTimes?: number; rejectNotifications?: boolean;
     onWrite?: (f: Uint8Array) => void; label?: string; order?: string[];
+    writeDelayMs?: number | ((f: Uint8Array) => number) | undefined;
     uuid?: string; indicateOnly?: boolean; emitOnStart?: boolean;
     stopHang?: boolean | undefined; stopReject?: boolean | undefined; hangFromCall?: number | undefined;
   } = {}) {
@@ -47,6 +48,9 @@ class FakeChar implements BleCharacteristic {
     const frame = new Uint8Array(value as ArrayBuffer);
     this.writes.push(frame);
     this.opts.onWrite?.(frame);
+    const delay = typeof this.opts.writeDelayMs === 'function'
+      ? this.opts.writeDelayMs(frame) : this.opts.writeDelayMs ?? 0;
+    if (delay > 0) await sleep(delay);
   }
   addEventListener(_t: 'characteristicvaluechanged', l: (e: BleValueEvent) => void): void { this.listeners.add(l); }
   removeEventListener(_t: 'characteristicvaluechanged', l: (e: BleValueEvent) => void): void { this.listeners.delete(l); }
@@ -118,6 +122,7 @@ function makeWorld(opts: {
   clockAck?: boolean; historyInactivityMs?: number; historyNoLineMs?: number; historyMaxMs?: number; historyResponder?: (frame: Uint8Array, emit: (b: Uint8Array) => void) => void;
   pollIntervalMs?: number; watchdogMs?: number; silentState?: boolean; historyDrainSilenceMs?: number; historyDrainSafetyMs?: number; silentPoll?: boolean;
   wakeLock?: WakeLockLike | null; visibility?: VisibilityLike | null; now?: () => number;
+  writeMs?: number; commandWriteDelayMs?: number | ((f: Uint8Array) => number);
 } = {}) {
   const order: string[] = [];
   const telemetry = new FakeChar({
@@ -132,6 +137,7 @@ function makeWorld(opts: {
   const command = new FakeChar({
     uuid: '0003cbb1-0000-1000-8000-00805f9b0131',
     label: 'command', order, stopHang: opts.stopHang,
+    writeDelayMs: opts.commandWriteDelayMs,
     onWrite: (frame) => {
       if (frame[2] === 0x1a && opts.clockAck !== false) {
         if (telemetry.notificationsEnabled) queueMicrotask(() => telemetry.emit(notificationFrame(0x23, [0])));
@@ -218,6 +224,7 @@ function makeWorld(opts: {
     locks: opts.withLocks === false ? null : locks,
     timeouts: {
       telemetryNotificationsMs: 30, commandNotificationsMs: 30, responseMs: 50,
+      ...(opts.writeMs !== undefined ? { writeMs: opts.writeMs } : {}),
       pollIntervalMs: opts.pollIntervalMs ?? 10_000,
       watchdogMs: opts.watchdogMs ?? 60_000, disconnectMs: 200,
       retryDelayMs: 10, retryLongDelayMs: 10, preNotificationDelayMs: 1, settleAfterConnectMs: 1,
@@ -248,6 +255,45 @@ describe('VmiBleSession', () => {
     expect(session.snapshot().status).toBe('idle');
     await sleep(0);
     expect(isLockHeld()).toBe(false);
+  });
+
+  it('timeout d’écriture GATT : canal tenu jusqu’à terminaison réelle, pas d’écriture concurrente', async () => {
+    // Écriture état pendante 90 ms, timeout local 20 ms : avant le
+    // correctif, l'exécution retournait au timeout et le registre
+    // suivant partait pendant que l'écriture était encore en vol.
+    const { session, command } = makeWorld({
+      silentPoll: true, writeMs: 20,
+      commandWriteDelayMs: (f) => (f[5] === 3 ? 90 : 0),
+    });
+    const connecting = session.connect();
+    await sleep(60);
+    expect(command.writes.map((f) => f[5])).toEqual([3]);
+    await connecting;
+    // Après terminaison réelle, le polling a repris son cours.
+    expect(command.writes.map((f) => f[5])).toContain(6);
+    expect(session.snapshot().diagnostic.some((d) => d.step === 'gatt.write'
+      && d.message.includes('canal tenu'))).toBe(true);
+    await session.disconnect();
+  });
+
+  it('caractérisation : waiter par genre, une trame spontanée du même genre confirme le polling', async () => {
+    // Aucun identifiant de corrélation dans le protocole : une trame
+    // état arrivée pendant l'écriture, sans réponse au registre lu,
+    // résout l'attente. Indéterminé firmware, caractérisé tel quel.
+    const { session, command } = makeWorld({
+      silentPoll: true, writeMs: 200,
+      commandWriteDelayMs: (f) => (f[5] === 3 ? 60 : 0),
+    });
+    const connecting = session.connect();
+    // Première écriture registre 3 = sonde de connexion ; la deuxième
+    // est le polling initial dont on caractérise le waiter.
+    while (command.writes.filter((f) => f[5] === 3).length < 2) await sleep(5);
+    command.emit(stateFrame());
+    await connecting;
+    expect(session.snapshot().data.state?.volume).toBe(100);
+    expect(session.snapshot().diagnostic.some((d) => d.step === 'poll'
+      && d.message.includes('pas de réponse state'))).toBe(false);
+    await session.disconnect();
   });
 
   it('télémétrie rejetée franchement -> mode dégradé viable, polling OK', async () => {

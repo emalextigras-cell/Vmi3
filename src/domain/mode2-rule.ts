@@ -68,7 +68,7 @@ export interface Mode2Conditions {
   seasonCode: number | null;
 }
 
-export type Mode2Phase = 'mode1' | 'mode2' | 'pause';
+export type Mode2Phase = 'mode1' | 'mode2' | 'pause' | 'indetermine';
 
 export interface Mode2State {
   phase: Mode2Phase;
@@ -78,7 +78,7 @@ export interface Mode2State {
 
 export interface Mode2Decision {
   phase: Mode2Phase;
-  action: 'entrer' | 'rester-mode2' | 'sortir' | 'rester-mode1' | 'pause';
+  action: 'entrer' | 'rester-mode2' | 'sortir' | 'rester-mode1' | 'pause' | 'indetermine';
   /** Mode conseillé maintenant (3 = fenêtre mode 2 à écart très fort). */
   mode: 1 | 2 | 3;
   category: string;
@@ -266,7 +266,6 @@ function comfortExits(raw: Mode2Conditions, rawConfig: Mode2Config): string[] {
   const c = sanitizeConditions(raw);
   const config = sanitizeConfig(rawConfig);
   const exits: string[] = [];
-  if (!Number.isFinite(c.t)) exits.push('heure de la mesure inconnue : retour mode 1 par prudence');
   if (c.salonRhPct !== null && c.salonRhPct <= MODE2_EXIT_RH_PCT) {
     exits.push(
       `humidité du salon redescendue à ${fmtFr(c.salonRhPct, 0)} % HR `
@@ -312,6 +311,29 @@ export function evaluateMode2(
   const advisedMode = (): 2 | 3 =>
     c.deltaHa !== null && c.deltaHa > config.mode3DeltaHa ? 3 : 2;
 
+  if (state.phase === 'indetermine') {
+    // Sortie du mode 2 non vérifiable (dernier relevé mode 2 trop
+    // vieux, bloc au-delà de fenêtre + pause, ou aucun relevé avec
+    // mode) : on ne sait pas dans quel mode est l'appareil, même si
+    // les mesures fraîches sont favorables. Indéterminé distinct,
+    // retour manuel conseillé, jamais « déjà revenu en mode 1 ».
+    const ageMs = c.t - state.since;
+    const age = ageMs >= 3_600_000
+      ? `dernier relevé mode 2 il y a ${Math.round(ageMs / 3_600_000)} h`
+      : ageMs > 0
+        ? `dernier relevé mode 2 il y a ${Math.round(ageMs / 60_000)} min`
+        : 'aucun relevé avec mode récent';
+    return {
+      ...base, phase: 'indetermine', action: 'indetermine', mode: 1,
+      category: 'indetermine',
+      reasons: [
+        `état indéterminé : ${age}, sortie du mode 2 non vérifiable ; `
+        + 'si tu es en mode 2, reviens manuellement en mode 1, puis '
+        + 'pause de 1 h avant nouvelle vérification sur mesures fraîches'],
+      nextState: { phase: 'pause', since: Number.isFinite(c.t) ? c.t : state.since },
+    };
+  }
+
   if (state.phase === 'pause' && c.t < state.since + MODE2_PAUSE_MS) {
     const until = new Date(state.since + MODE2_PAUSE_MS);
     return {
@@ -339,13 +361,15 @@ export function evaluateMode2(
     }
     // Inconnu ne vaut jamais favorable (audit ChatGPT 17/12) : sans
     // mesures essentielles, on ne prolonge pas une fenêtre mode 2.
-    if (c.salonTempC === null || c.salonRhPct === null
+    if (!Number.isFinite(c.t) || c.salonTempC === null || c.salonRhPct === null
       || c.incomingTempC === null || c.deltaHa === null || exit === null) {
       return {
-        ...base, phase: 'pause', action: 'sortir', mode: 1, category: 'sortie',
-        reasons: ['données essentielles inconnues : retour mode 1 par prudence, '
+        ...base, phase: 'pause', action: 'sortir', mode: 1, category: 'indetermine',
+        reasons: ['données essentielles inconnues ou invalides pendant une '
+          + 'fenêtre mode 2 : état indéterminé, si tu es en mode 2, '
+          + 'reviens manuellement en mode 1, puis pause de 1 h avant '
           + 'nouvelle vérification complète quand les mesures reviennent'],
-        nextState: { phase: 'pause', since: c.t },
+        nextState: { phase: 'pause', since: Number.isFinite(c.t) ? c.t : state.since },
       };
     }
     if (c.deltaHa !== null && exit !== null && c.deltaHa < exit) {
@@ -427,11 +451,18 @@ export function deriveMode2State(rows: PreparedRow[], now: number): Mode2State {
     .filter((r) => r.record.mode !== null && r.record.t <= now)
     .sort((a, b) => a.record.t - b.record.t);
   const last = sorted[sorted.length - 1];
-  if (!last) return { phase: 'mode1', since: now };
+  // Aucun relevé avec mode : donnée absente, état indéterminé.
+  if (!last) return { phase: 'indetermine', since: now };
   // Historique trop vieux : l'état réel est inconnu. Ne pas inventer
-  // une fenêtre mode 2 ou une pause à partir d'un relevé ancien.
+  // une fenêtre mode 2 ou une pause à partir d'un relevé ancien, et
+  // ne pas rendre « mode 1 » si le dernier mode connu est le mode 2 :
+  // sa sortie n'est pas vérifiable, c'est un indéterminé daté du
+  // relevé. Un dernier relevé mode 1, même ancien, prouve au moins
+  // que la sortie a eu lieu.
   if (!isHistoryFresh(last.record.t, now, HISTORY_STATE_MAX_AGE_MS)) {
-    return { phase: 'mode1', since: now };
+    return last.record.mode !== null && last.record.mode >= 2
+      ? { phase: 'indetermine', since: last.record.t }
+      : { phase: 'mode1', since: now };
   }
   if (last.record.mode !== 1 && last.record.mode !== null && last.record.mode >= 2) {
     let since = last.record.t;
@@ -446,7 +477,10 @@ export function deriveMode2State(rows: PreparedRow[], now: number): Mode2State {
     // mode 2 est récent dans un bloc ancien, l'état ne peut plus
     // être cette fenêtre.
     if (now >= since + MODE2_MAX_MS + MODE2_PAUSE_MS) {
-      return { phase: 'mode1', since: now };
+      // Fenêtre maximale et pause écoulées alors que le dernier
+      // relevé dit encore mode 2 : sortie non vérifiable, indéterminé
+      // daté du dernier relevé, pas un mode 1 inventé.
+      return { phase: 'indetermine', since: last.record.t };
     }
     return { phase: 'mode2', since };
   }
