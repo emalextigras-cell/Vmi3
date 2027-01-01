@@ -53,7 +53,7 @@ jobs:
           java-version: 21
       # Pas de gradle-wrapper.jar dans le dépôt (aucun binaire) : Gradle
       # est installé par setup-gradle, épinglé par SHA, version alignée
-      # sur android/gradle/wrapper/gradle-wrapper.properties (8.11.1) —
+      # sur android/gradle/wrapper/gradle-wrapper.properties (8.14.9) —
       # mettre les deux à jour ensemble. cache-provider: basic choisit
       # le cache open source (MIT) plutôt que le fournisseur propriétaire
       # « enhanced » par défaut en v6. Pas de cache: gradle sur
@@ -61,7 +61,7 @@ jobs:
       # ensemble se marchent dessus.
       - uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
         with:
-          gradle-version: '8.11.1'
+          gradle-version: '8.14.9'
           cache-provider: basic
       - run: node scripts/verify-vendor.mjs
       - run: npm ci

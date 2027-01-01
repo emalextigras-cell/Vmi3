@@ -121,9 +121,10 @@ describe('points de corrélation identifiables', () => {
     const first = deterministicShownScatterPoints(points);
     const second = deterministicShownScatterPoints(points);
     expect(first.map((p) => p.index)).toEqual(second.map((p) => p.index));
-    expect(first[0]?.step).toBe(4);
+    expect(first[0]?.step).toBe(3);
     expect(first.length).toBeLessThanOrEqual(1500);
-    expect(first.slice(0, 4).map((p) => p.index)).toEqual([0, 4, 8, 12]);
+    expect(first).toHaveLength(1500);
+    expect(first[first.length - 1]?.index).toBe(4500);
   });
 
   it('verts rares hors pas : tous dessinés, borne et dernier tenus', () => {
@@ -144,14 +145,17 @@ describe('points de corrélation identifiables', () => {
     expect(shown[shown.length - 1]?.index).toBe(3001);
   });
 
-  it('voisin sans vert rare : échantillonnage historique inchangé', () => {
-    const points: ScatterPoint[] = Array.from({ length: 3002 }, (_, i) =>
-      ({ x: i, y: i }));
-    const shown = deterministicShownScatterPoints(points);
-    expect(shown[0]?.step).toBe(3);
-    expect(shown.slice(0, 4).map((p) => p.index)).toEqual([0, 3, 6, 9]);
-    expect(shown.length).toBe(1002);
-    expect(shown[shown.length - 1]?.index).toBe(3001);
+  it('pas de chute de densité dès la borne dépassée', () => {
+    // Cas fautif historique : 1501 éligibles donnaient environ 751
+    // dessinés (pas entier 2). Voisin sain : 1500 éligibles tous
+    // dessinés, et la borne reste tenue au-delà.
+    const at = (count: number) => deterministicShownScatterPoints(
+      Array.from({ length: count }, (_, i) => ({ x: i, y: i })));
+    expect(at(1500)).toHaveLength(1500);
+    expect(at(1501)).toHaveLength(1500);
+    expect(at(1501)[1499]?.index).toBe(1500);
+    expect(at(3002)).toHaveLength(1500);
+    expect(at(3002)[0]?.step).toBe(2);
   });
 
   it('verts trop nombreux pour la borne : échantillonnés, pas débordés', () => {

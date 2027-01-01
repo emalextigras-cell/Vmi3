@@ -33,6 +33,7 @@ import {
 import {
   mergeDecisionJournal, parseDecisionJournal, type DecisionJournal,
 } from './decision-journal';
+import { SerialQueue } from './data-operation';
 
 const DB_NAME = 'vmi3';
 const DB_VERSION = 2;
@@ -787,14 +788,18 @@ export async function appendClockJournalEntry(
     (local) => appendClockJournal(local, entry), [entry]);
 }
 
-// --- Journal décisions mode 2 : stockage typé, NON branché à l'UI ---
-// Conception retenue : IndexedDB, store kv, clé decision-logs-v1.
-// Ces fonctions ne sont appelées nulle part dans l'interface au
-// 22/12/2026 : aucun journal n'est en service, aucune décision n'est
-// persistée par l'application. Le branchement devra ajouter appels,
-// mode dégradé visible, export et test téléphone avant de changer le
-// wording affiché.
-export async function loadDecisionJournal(): Promise<{
+// --- Journal décisions mode 2 : stockage typé, branché à l'UI ---
+// IndexedDB, store kv, clé decision-logs-v1. Branché le 01/01/2027 :
+// annonce du programme dans Analyses, mode dégradé visible, export
+// Données, sauvegarde v7. Preuve Pixel encore à faire.
+// Toutes les opérations du journal passent par cette file série :
+// un export de sauvegarde lancé pendant une écriture en cours attend
+// sa fin et inclut son résultat, et deux ajouts concurrents
+// (lire-fusionner-écrire) ne s'écrasent pas. Les fonctions *Raw ne
+// sont appelées que depuis la file, jamais en réentrance.
+const decisionJournalQueue = new SerialQueue();
+
+async function loadDecisionJournalRaw(): Promise<{
   ok: boolean; journal: DecisionJournal; discarded: number;
 }> {
   try {
@@ -807,7 +812,13 @@ export async function loadDecisionJournal(): Promise<{
   }
 }
 
-export async function saveDecisionJournal(
+export function loadDecisionJournal(): Promise<{
+  ok: boolean; journal: DecisionJournal; discarded: number;
+}> {
+  return decisionJournalQueue.run(loadDecisionJournalRaw);
+}
+
+async function saveDecisionJournalRaw(
   journal: DecisionJournal,
 ): Promise<{ ok: boolean }> {
   try {
@@ -820,15 +831,23 @@ export async function saveDecisionJournal(
 
 /**
  * Fusionne puis enregistre. Si la lecture échoue, on n'écrase pas un
- * journal existant illisible : ok=false, mode dégradé à afficher par
- * l'appelant quand le branchement existera.
+ * journal existant illisible : ok=false, mode dégradé affiché par
+ * l'appelant, rien n'est écrasé.
  */
-export async function appendDecisionJournal(
+export function saveDecisionJournal(
+  journal: DecisionJournal,
+): Promise<{ ok: boolean }> {
+  return decisionJournalQueue.run(() => saveDecisionJournalRaw(journal));
+}
+
+export function appendDecisionJournal(
   incoming: DecisionJournal,
 ): Promise<{ ok: boolean; journal: DecisionJournal; discarded: number }> {
-  const loaded = await loadDecisionJournal();
-  if (!loaded.ok) return { ok: false, journal: incoming, discarded: 0 };
-  const journal = mergeDecisionJournal(loaded.journal, incoming);
-  const saved = await saveDecisionJournal(journal);
-  return { ok: saved.ok, journal, discarded: loaded.discarded };
+  return decisionJournalQueue.run(async () => {
+    const loaded = await loadDecisionJournalRaw();
+    if (!loaded.ok) return { ok: false, journal: incoming, discarded: 0 };
+    const journal = mergeDecisionJournal(loaded.journal, incoming);
+    const saved = await saveDecisionJournalRaw(journal);
+    return { ok: saved.ok, journal, discarded: loaded.discarded };
+  });
 }

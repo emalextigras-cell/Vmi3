@@ -147,19 +147,23 @@ public class Vmi3NativePlugin extends Plugin {
         }
 
         downloadExecutor.execute(() -> {
+            boolean installerLaunched = false;
             try {
                 File apk = downloadApk(url);
                 verifyApkIdentity(apk, expectedVersionCode);
-                launchInstaller(apk);
-                JSObject result = new JSObject();
-                result.put("launched", true);
-                call.resolve(result);
+                // Le verrou reste posé pendant que l'installeur système
+                // est ouvert : il n'est libéré qu'au retour de son
+                // activité (installerResult), donc aucun second
+                // téléchargement ni second installeur en séquence, et
+                // un nouvel essai reste possible après annulation.
+                launchInstaller(call, apk);
+                installerLaunched = true;
             } catch (NativeException e) {
                 call.reject(e.getMessage(), e.code);
             } catch (Exception e) {
                 call.reject("Échec de la mise à jour : " + safeMessage(e), "DOWNLOAD_FAILED", e);
             } finally {
-                downloadInProgress.set(false);
+                if (!installerLaunched) downloadInProgress.set(false);
             }
         });
     }
@@ -461,7 +465,7 @@ public class Vmi3NativePlugin extends Plugin {
         return digests;
     }
 
-    private void launchInstaller(File apk) throws NativeException {
+    private void launchInstaller(PluginCall call, File apk) throws NativeException {
         // Revérifier : l'autorisation a pu être retirée pendant le téléchargement.
         if (!canInstallPackages()) {
             openUnknownSourcesSettings();
@@ -474,17 +478,38 @@ public class Vmi3NativePlugin extends Plugin {
         Uri uri = FileProvider.getUriForFile(context, context.getPackageName() + ".fileprovider", apk);
         Intent intent = new Intent(Intent.ACTION_VIEW);
         intent.setDataAndType(uri, "application/vnd.android.package-archive");
-        intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
+        intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
         // ClipData assure la propagation du droit de lecture à l'installeur.
         intent.setClipData(ClipData.newRawUri("", uri));
         try {
-            context.startActivity(intent);
+            // startActivityForResult : le résultat revient quand
+            // l'installeur se ferme (annulation comprise), ce qui
+            // libère le verrou dans installerResult.
+            mainHandler.post(() -> {
+                try {
+                    startActivityForResult(call, intent, "installerResult");
+                } catch (Exception e) {
+                    downloadInProgress.set(false);
+                    call.reject(
+                        "Aucun installeur de paquets disponible sur cet appareil.",
+                        "NO_INSTALLER", e);
+                }
+            });
         } catch (ActivityNotFoundException e) {
             throw new NativeException(
                 "Aucun installeur de paquets disponible sur cet appareil.",
                 "NO_INSTALLER"
             );
         }
+    }
+
+    @ActivityCallback
+    private void installerResult(PluginCall call, ActivityResult result) {
+        downloadInProgress.set(false);
+        if (call == null) return;
+        JSObject launched = new JSObject();
+        launched.put("launched", true);
+        call.resolve(launched);
     }
 
     // --------------------------------------- service de transfert historique
@@ -728,17 +753,21 @@ public class Vmi3NativePlugin extends Plugin {
 
     /**
      * Nettoyage borné du cache de partage : exports de plus de 7 jours
-     * supprimés, au plus 20 fichiers conservés. Le fichier en cours de
-     * préparation n'est jamais supprimé ici.
+     * supprimés, au plus 20 fichiers conservés au total, fichier en
+     * cours de préparation compris. Le fichier courant n'est jamais
+     * supprimé ici.
      */
     private void cleanupSharedCache(File dir, String currentFileName) {
         File[] files = dir.listFiles();
         if (files == null) return;
         long cutoff = System.currentTimeMillis() - 7L * 24L * 60L * 60L * 1000L;
         Arrays.sort(files, Comparator.comparingLong(File::lastModified).reversed());
+        // Le fichier courant compte dans les 20 : sinon on gardait
+        // 20 autres fichiers plus le courant, soit 21 au total.
         int kept = 0;
         for (File file : files) {
-            if (!file.isFile() || file.getName().equals(currentFileName)) continue;
+            if (!file.isFile()) continue;
+            if (file.getName().equals(currentFileName)) { kept++; continue; }
             kept++;
             if ((file.lastModified() < cutoff || kept > 20) && !file.delete()) {
                 Log.w("Vmi3Native", "Ancien export partagé non nettoyé : " + file.getName());

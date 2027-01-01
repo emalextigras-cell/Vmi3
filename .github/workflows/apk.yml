@@ -1,0 +1,96 @@
+name: Construire l'APK Android
+
+on:
+  push:
+    branches: [main]
+    paths-ignore: ['docs/**', '**/*.md']
+  workflow_dispatch:
+
+# Écriture nécessaire uniquement pour publier la Release GitHub.
+permissions:
+  contents: write
+
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    env:
+      VERSION_CODE: ${{ github.run_number }}
+    steps:
+      # Garde version : build 159 installé, versionCode = run_number + 100
+      # doit le dépasser, sinon Android refuse la mise à jour par-dessus.
+      - name: Vérifier la version supérieure au build 159
+        run: |
+          version_code=$((VERSION_CODE + 100))
+          echo "versionCode prévu : $version_code"
+          test "$version_code" -gt 159
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 22
+          cache: npm
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
+        with:
+          distribution: temurin
+          java-version: 21
+      # Gradle aligné sur android/gradle/wrapper/gradle-wrapper.properties
+      # (8.14.9) et sur ci.yml — mettre les trois à jour ensemble.
+      # cache-provider: basic, comme ci.yml.
+      - uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
+        with:
+          gradle-version: '8.14.9'
+          cache-provider: basic
+      - name: Installer les dépendances
+        run: |
+          node scripts/verify-vendor.mjs
+          npm ci
+      - name: Contrôles et build web
+        run: |
+          npm run typecheck
+          npm run lint
+          npm test
+          npm run build
+      - name: Synchroniser Capacitor
+        run: npx cap sync android
+      - name: Décoder le keystore de signature
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+        run: |
+          test -n "$ANDROID_KEYSTORE_BASE64"
+          echo "$ANDROID_KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/vmi3-release.keystore"
+          test -s "$RUNNER_TEMP/vmi3-release.keystore"
+      - name: Construire l'APK release signé
+        working-directory: android
+        env:
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+        run: |
+          test -n "$ANDROID_KEYSTORE_PASSWORD"
+          test -n "$ANDROID_KEY_ALIAS"
+          gradle assembleRelease \
+            -PVMI3_STORE_FILE="$RUNNER_TEMP/vmi3-release.keystore" \
+            -PVMI3_STORE_PASSWORD="$ANDROID_KEYSTORE_PASSWORD" \
+            -PVMI3_KEY_ALIAS="$ANDROID_KEY_ALIAS"
+      # Pas d'upload-artifact : action non épinglée par SHA connu, et la
+      # Release GitHub ci-dessous est la voie de livraison de l'APK.
+      - name: Publier la Release GitHub (mise à jour intégrée)
+        if: github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version_code=$((VERSION_CODE + 100))
+          tag="vmi3-$version_code"
+          apk="Vmi3-$version_code.apk"
+          cp android/app/build/outputs/apk/release/app-release.apk "$apk"
+          if gh release view "$tag" >/dev/null 2>&1; then
+            gh release upload "$tag" "$apk" --clobber
+          else
+            latest_code="$(gh release view --json tagName --jq '.tagName' 2>/dev/null | sed -n 's/^vmi3-\([0-9][0-9]*\)$/\1/p' || true)"
+            latest_flag="--latest"
+            if [ -n "$latest_code" ] && [ "$latest_code" -gt "$version_code" ]; then
+              latest_flag="--latest=false"
+            fi
+            gh release create "$tag" "$apk" \
+              --title "Vmi3 build $version_code" \
+              --generate-notes \
+              "$latest_flag"
+          fi

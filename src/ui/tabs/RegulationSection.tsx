@@ -6,7 +6,7 @@ import {
   thresholdsDifferFromFrozenBase, thresholdsToDraft, validateThresholdDraft,
   visibleProgrammeBlockers,
   WEATHER_PLACE,
-  type AnalysisFloor, type Forecast, type RegulationSummary,
+  type AnalysisFloor, type DailyProgramme, type Forecast, type RegulationSummary,
   type TrialThresholds,
 } from '../../domain/regulation';
 import { fmt } from '../common';
@@ -32,6 +32,7 @@ const hourOnly = (t: number): string =>
 export function RegulationSection({
   regulation, recentRows, forecast, forecastTried, conditions,
   connected, liveConditionsAt, thresholds, onThresholdsChange,
+  onProgrammeJournal, journalOk, journalLines,
 }: {
   regulation: RegulationSummary | null;
   recentRows: PreparedRow[];
@@ -51,6 +52,10 @@ export function RegulationSection({
   thresholds: TrialThresholds;
   /** false = appliqués en session mais non enregistrés durablement. */
   onThresholdsChange: (thresholds: TrialThresholds) => boolean;
+  /** Journalise l'annonce affichée, dédupliquée par contenu côté App. */
+  onProgrammeJournal?: ((programme: DailyProgramme, seasonCode: number | null) => void) | undefined;
+  journalOk?: boolean | null | undefined;
+  journalLines?: number | undefined;
 }): React.JSX.Element {
   const [draft, setDraft] = useState(() => thresholdsToDraft(thresholds));
   useEffect(() => { setDraft(thresholdsToDraft(thresholds)); }, [thresholds]);
@@ -70,6 +75,13 @@ export function RegulationSection({
   const programme = useMemo(
     () => dailyProgramme(recentRows, forecast, thresholds, now),
     [recentRows, forecast, thresholds, now]);
+  // Journal des décisions : seule l'annonce réellement affichée ici
+  // est journalisée. Recalcul chaque minute dédupliqué par contenu
+  // côté App ; échec de stockage = mode dégradé visible ci-dessous,
+  // programme toujours affiché, rien annoncé comme enregistré.
+  useEffect(() => {
+    onProgrammeJournal?.(programme, recentSeasonCode(recentRows, now));
+  }, [programme, recentRows, now, onProgrammeJournal]);
   // Verdict calculé par l'application sur mesures fraîches live
   // seulement : déconnecté ou valeurs anciennes, indisponible dit.
   // « Connecté » vient de la session Bluetooth, jamais de la
@@ -160,6 +172,23 @@ export function RegulationSection({
         })()}
       </div>
 
+      {journalOk === false && (
+        <p className="warning" aria-live="polite">
+          Journal des décisions NON enregistré : stockage local illisible
+          ou plein. Le programme ci-dessous reste affiché, mais cette
+          annonce n’est pas journalisée et la sauvegarde complète est
+          bloquée tant que ça dure. Redémarre l’application ; si le
+          message persiste, exporte ce que tu peux depuis Historique
+          et Données avant tout effacement.
+        </p>
+      )}
+      {journalOk === true && (
+        <p className="muted small">
+          Journal des décisions : annonce ci-dessous journalisée
+          localement ({journalLines ?? 0} ligne(s) au total, export
+          dans Historique et Données).
+        </p>
+      )}
       <h3>1. Programme prévu (prochaines 24 h, prévision météo du jour)</h3>
       <p className="muted small">
         {programme.source === 'meteo'
@@ -244,7 +273,9 @@ export function RegulationSection({
           et stock d’humidité lent autour de 9 g/m³ sont définies,
           mais pas encore affichées ni journalisées. Elles ne changent
           pas le verdict frais. Fenêtre nocturne hors hiver : non
-          validée. Journal par créneau : pas encore en service.
+          validée. Journal par créneau : annonce journalisée
+          localement, confirmation a posteriori branchée,
+          preuve sur téléphone à faire.
         </p>
       </details>
       <details className="fold">

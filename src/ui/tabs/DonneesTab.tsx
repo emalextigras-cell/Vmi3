@@ -19,6 +19,9 @@ import {
   historyRetentionLevel, HISTORY_MAX_ROWS, HISTORY_WARN_ROWS,
 } from '../../domain/history';
 import { Card, download, exportFile, type ExportAction } from '../common';
+import {
+  decisionJournalExportFiles, type DecisionJournal,
+} from '../../domain/decision-journal';
 import { isNative, nativeAppInfo } from '../native-services';
 
 const formatDate = (t: number): string => new Date(t).toLocaleDateString('fr-FR');
@@ -32,6 +35,7 @@ export function DonneesTab({
   fileRef, backupRef, onImport, onRestore, onBackupExport, onEraseHistory,
   onEraseImports, dataOperationLabel, dataReady, lastBackupExportAt, backupReady, thresholds,
   overview, periodSelection, dataLoading,
+  decisionJournal, journalOk, journalDiscarded,
 }: {
   history: HistorySnapshot;
   storedRows: HistorySnapshot['store']['rows']; imported: VmiRecord[];
@@ -49,6 +53,9 @@ export function DonneesTab({
   overview?: DataOverview | undefined;
   periodSelection?: PeriodSelection | undefined;
   dataLoading?: boolean | undefined;
+  decisionJournal?: DecisionJournal | undefined;
+  journalOk?: boolean | null | undefined;
+  journalDiscarded?: number | undefined;
 }): React.JSX.Element {
   const dataBusy = dataOperationLabel !== null;
   // Pendant le chargement local initial, compteurs et listes sont
@@ -318,6 +325,66 @@ export function DonneesTab({
         </details>
       )}
 
+      <h3>Journal des décisions</h3>
+      {journalOk === false ? (
+        <p className="warning" aria-live="polite">
+          Journal des décisions illisible ou non enregistré : export du
+          journal et sauvegarde complète bloqués pour ne pas produire
+          un fichier présenté complet alors qu’il omettrait le journal.
+          Redémarre l’application ; si le message persiste, ne rien
+          effacer avant d’avoir exporté le reste.
+        </p>
+      ) : journalOk === null || !decisionJournal ? (
+        <p className="muted small">Chargement du journal des décisions…</p>
+      ) : (
+        <>
+          <p className="muted small">
+            {decisionJournal
+              ? `${decisionJournal.executions.length} annonce(s) de programme, `
+                + `${decisionJournal.lines.length} ligne(s) de créneau, dont `
+                + `${decisionJournal.lines.filter((l) => l.reference).length} `
+                + 'annonce(s) de référence (calculées au moins 3 h avant le '
+                + 'début). Résultats a posteriori : '
+                + `${decisionJournal.lines.filter((l) => l.outcome === 'confirme').length} `
+                + 'confirmée(s), '
+                + `${decisionJournal.lines.filter((l) => l.outcome === 'non_confirme').length} `
+                + 'non confirmée(s), '
+                + `${decisionJournal.lines.filter((l) => l.outcome === 'absent').length} `
+                + 'absente(s) (aucun relevé complet à ±30 min du début, '
+                + 'réparable par un téléchargement ultérieur), '
+                + `${decisionJournal.lines.filter((l) => l.outcome === 'en_attente').length} `
+                + 'en attente.'
+              : 'Chargement du journal des décisions…'}
+            {(journalDiscarded ?? 0) > 0
+              ? ` ${journalDiscarded} entrée(s) invalide(s) écartée(s) à la relecture et comptée(s).`
+              : ''}
+          </p>
+          <div className="actions">
+            {decisionJournal && decisionJournalExportFiles(
+              decisionJournal, Date.now()).map((file) => (
+              native ? (
+                <span key={file.name}>
+                  <button type="button" disabled={dataBusy || dataLoading}
+                    onClick={() => void exportFile(file.name, file.content, file.mime, 'save')}>
+                    Enregistrer {file.name.endsWith('.json') ? 'le journal JSON' : 'le journal CSV'}
+                  </button>
+                  <button type="button" disabled={dataBusy || dataLoading}
+                    onClick={() => void exportFile(file.name, file.content, file.mime, 'share')}>
+                    Partager {file.name.endsWith('.json') ? 'le journal JSON' : 'le journal CSV'}
+                  </button>
+                </span>
+              ) : (
+                <button key={file.name} type="button"
+                  disabled={dataBusy || dataLoading}
+                  onClick={() => void exportFile(file.name, file.content, file.mime, 'share')}>
+                  Télécharger {file.name.endsWith('.json') ? 'le journal JSON' : 'le journal CSV'}
+                </button>
+              )
+            ))}
+          </div>
+        </>
+      )}
+
       <h3>Sauvegarde</h3>
       <input ref={backupRef} type="file" accept=".json" hidden
         onChange={(e) => {
@@ -368,12 +435,14 @@ export function DonneesTab({
       </p>
       <p className="muted small">
         La VMI ne garde que ~800 relevés : sauvegarde régulièrement.
-        Sauvegarde v6 : relevés importés, historique BLE, réglages et
-        fichiers originaux importés inclus partiellement si nécessaire
-        pour garder le JSON partageable ; toute exclusion d’archive est
-        chiffrée dans le manifeste et le message d’export. Restauration
-        compatible Vmi3 v4-v6 et Vmi2 v1-v3 ; les réglages ne sont
-        restaurés qu’après confirmation.
+        Sauvegarde v7 : relevés importés, historique BLE, réglages,
+        journal des décisions et fichiers originaux importés inclus
+        partiellement si nécessaire pour garder le JSON partageable ;
+        toute exclusion d’archive est chiffrée dans le manifeste et le
+        message d’export. Restauration compatible Vmi3 v4-v7 et Vmi2
+        v1-v3 ; les réglages ne sont restaurés qu’après confirmation,
+        le journal des décisions est fusionné sans jamais remplacer
+        le journal local.
       </p>
       {dataMessage && <p aria-live="polite">{dataMessage}</p>}
 

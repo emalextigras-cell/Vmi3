@@ -11,7 +11,7 @@ import { motorPlainConclusion } from '../../domain/conclusions';
 import { Card, fmt } from '../common';
 import type { MotorTrend } from '../../domain/surveillance';
 import type {
-  AnalysisFloor, Forecast, RegulationSummary, TrialThresholds,
+  AnalysisFloor, DailyProgramme, Forecast, RegulationSummary, TrialThresholds,
 } from '../../domain/regulation';
 import { AnalysisFloorSection, RegulationSection } from './RegulationSection';
 import type { ConditionsSnapshot } from '../../domain/conditions';
@@ -24,6 +24,7 @@ export function AnalysesTab({
   onAnalysisFloorChange,
   forecast, forecastTried, conditions, connected, liveConditionsAt,
   thresholds, onThresholdsChange, dataLoading,
+  onProgrammeJournal, journalOk, journalLines,
 }: {
   period: PeriodId; setPeriod: (p: PeriodId) => void;
   periodRows: { rows: PreparedRow[]; quality: QualityReport };
@@ -53,6 +54,9 @@ export function AnalysesTab({
   connected?: boolean | undefined;
   liveConditionsAt?: number | undefined;
   thresholds: TrialThresholds;
+  onProgrammeJournal?: ((programme: DailyProgramme, seasonCode: number | null) => void) | undefined;
+  journalOk?: boolean | null | undefined;
+  journalLines?: number | undefined;
   /** Applique les seuils canoniques ; false = persistance locale échouée. */
   onThresholdsChange: (thresholds: TrialThresholds) => boolean;
   dataLoading?: boolean | undefined;
@@ -71,7 +75,9 @@ export function AnalysesTab({
           conditions={conditions ?? null}
           connected={connected ?? false}
           liveConditionsAt={liveConditionsAt} thresholds={thresholds}
-          onThresholdsChange={onThresholdsChange} />
+          onThresholdsChange={onThresholdsChange}
+          onProgrammeJournal={onProgrammeJournal} journalOk={journalOk}
+          journalLines={journalLines} />
       )}
 
           {analysisFloor && onAnalysisFloorChange && (

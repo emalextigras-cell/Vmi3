@@ -18,7 +18,8 @@ import { latestSettings } from '../domain/settings';
 import { IMPORT_LIMITS, importFile, sha256Hex, type ImportReport } from '../domain/import';
 import {
   backupExportGate, base64ToBuffer, bufferToBase64, getArchive, listArchives,
-  loadClockJournalStrict, loadImportedRecords, loadLastBackupExportAt, saveArchiveChecked,
+  appendDecisionJournal, loadClockJournalStrict, loadDecisionJournal,
+  loadImportedRecords, loadLastBackupExportAt, saveArchiveChecked,
   saveImportedRecords, saveLastBackupExportAt, type SourceArchive,
 } from '../domain/storage';
 import {
@@ -43,6 +44,11 @@ import {
   type AnalysisFloor, type Forecast,
 } from '../domain/regulation';
 import { buildDataOverview } from '../domain/overview';
+import {
+  buildDecisionJournalFromProgramme, resolveDecisionJournal,
+  type DecisionJournal,
+} from '../domain/decision-journal';
+import type { DailyProgramme } from '../domain/regulation';
 import { AccueilTab } from './tabs/AccueilTab';
 import { DirectTab } from './tabs/DirectTab';
 import { HistoriqueTab } from './tabs/HistoriqueTab';
@@ -92,6 +98,13 @@ export function App(): React.JSX.Element {
   const [lastBackupExportAt, setLastBackupExportAt] =
     useState<number | null>(() => loadLastBackupExportAt());
   const [analysisFloor, setAnalysisFloor] = useState<AnalysisFloor>(() => loadAnalysisFloor());
+  const [decisionJournal, setDecisionJournal] =
+    useState<DecisionJournal>({ executions: [], lines: [] });
+  // null = chargement, true = relu, false = illisible/non enregistré
+  // (mode dégradé visible, jamais un faux « enregistré »).
+  const [journalOk, setJournalOk] = useState<boolean | null>(null);
+  const [journalDiscarded, setJournalDiscarded] = useState(0);
+  const journaledExecutionRef = useRef<string | null>(null);
   const [forecast, setForecast] = useState<Forecast | null>(null);
   const [forecastTried, setForecastTried] = useState(false);
   const [dataLoaded, setDataLoaded] = useState(false);
@@ -106,6 +119,39 @@ export function App(): React.JSX.Element {
     return saved;
   }, []);
   const [appInfo, setAppInfo] = useState<{ versionCode: number; versionName: string } | null>(null);
+  // Journal des décisions : l'annonce affichée dans Analyses est
+  // journalisée une fois par contenu de programme (executionId par
+  // contenu, recalcul chaque minute dédupliqué). Échec de stockage :
+  // programme toujours affiché, mode dégradé visible, nouvel essai
+  // au prochain recalcul, rien d'écrasé.
+  const onProgrammeJournal = useCallback((
+    programme: DailyProgramme, seasonCode: number | null,
+  ): void => {
+    const built = buildDecisionJournalFromProgramme(programme, {
+      computedAtMs: Date.now(),
+      forecastFetchedAtMs: forecast?.fetchedAt ?? null,
+      thresholds,
+      appVersion: __APP_VERSION__,
+      appBuild: appInfo?.versionCode ?? null,
+      seasonCode,
+      stock: {
+        valueGm3: null, percentile: null, ageMs: null, classe: 'inconnu',
+        unavailableReason: 'stock lent en observation, non branché au journal',
+      },
+    });
+    const executionId = built.executions[0]?.executionId ?? null;
+    if (executionId === null || executionId === journaledExecutionRef.current) return;
+    void appendDecisionJournal(built).then((result) => {
+      if (result.ok) {
+        journaledExecutionRef.current = executionId;
+        setDecisionJournal(result.journal);
+        setJournalOk(true);
+        setJournalDiscarded(result.discarded);
+      } else {
+        setJournalOk(false);
+      }
+    });
+  }, [forecast, thresholds, appInfo]);
   const [update, setUpdate] = useState<UpdateCheckResult | null>(null);
   const [updateBusy, setUpdateBusy] = useState<string | null>(null);
   const [updateInstalling, setUpdateInstalling] = useState(false);
@@ -146,6 +192,11 @@ export function App(): React.JSX.Element {
           + 'import et restauration bloqués pour ne pas écraser les données existantes. '
           + 'Redémarre l’application ; si le message persiste, exporte la sauvegarde de l’historique BLE (imports signalés manquants) avant tout effacement.');
       }
+    });
+    void loadDecisionJournal().then((loaded) => {
+      setDecisionJournal(loaded.journal);
+      setJournalOk(loaded.ok);
+      setJournalDiscarded(loaded.discarded);
     });
     void listArchives().then((inv) => { setArchives(inv.archives); setArchivesOk(inv.ok); setArchivesLoaded(true); if (!inv.ok) setDataMessage('Lecture de l’inventaire des archives impossible : sauvegarde complète bloquée pour ne pas omettre les fichiers sources. Redémarre l’application.'); });
   }, []);
@@ -247,7 +298,7 @@ export function App(): React.JSX.Element {
       await nativeDownloadAndInstall(update.latest.downloadUrl, update.latest.versionCode, (percent) => {
         setUpdateBusy(`Téléchargement de la mise à jour… ${percent} %`);
       });
-      setUpdateBusy('Installeur Android ouvert : confirme l’installation, tes données sont conservées.');
+      setUpdateBusy('Installeur Android fermé : si tu as annulé, tu peux relancer la mise à jour.');
     } catch (error) {
       setUpdateBusy(error instanceof Error ? error.message : String(error));
     } finally {
@@ -290,6 +341,34 @@ export function App(): React.JSX.Element {
       falseClock: falseClockExcluded(merged.records),
     };
   }, [analysisRows, imported]);
+
+  // Confirmation a posteriori du journal : dès que des relevés
+  // éligibles sont là (ouverture, téléchargement historique, import),
+  // les lignes dont la fenêtre ±30 min est fermée sont résolues
+  // (confirme/non_confirme/absent, absent réparable par un
+  // téléchargement ultérieur). Pure et idempotente : sans changement,
+  // aucune écriture ; échec de stockage = mode dégradé visible,
+  // nouvel essai au prochain changement de relevés, rien écrasé.
+  const journalResolveRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (journalOk !== true) return;
+    const resolved = resolveDecisionJournal(
+      decisionJournal, allRecords.eligible, Date.now());
+    if (resolved === decisionJournal) return;
+    const signature = resolved.lines
+      .map((l) => `${l.lineId}:${l.outcome}`).join('|');
+    if (signature === journalResolveRef.current) return;
+    journalResolveRef.current = signature;
+    void appendDecisionJournal(resolved).then((result) => {
+      if (result.ok) {
+        setDecisionJournal(result.journal);
+        setJournalDiscarded(result.discarded);
+      } else {
+        journalResolveRef.current = null;
+        setJournalOk(false);
+      }
+    });
+  }, [decisionJournal, allRecords, journalOk]);
 
   // Plancher d'analyse réversible : relevés mal datés avant la date
   // choisie exclus des analyses (jamais du stockage ni des archives).
@@ -436,6 +515,34 @@ export function App(): React.JSX.Element {
           ? await session.restoreHistoryLines(restored.historyRows, restored.historyHeader)
           : { added: 0, saved: true, rejected: 0 };
 
+        // Journal des décisions : fusionné, jamais remplacé, une
+        // ligne locale confirmée ne redescend jamais en attente.
+        let journalMessage = '';
+        if (restored.decisionJournal.executions.length > 0
+          || restored.decisionJournal.lines.length > 0) {
+          const mergedJournal = await appendDecisionJournal(
+            restored.decisionJournal);
+          if (mergedJournal.ok) {
+            setDecisionJournal(mergedJournal.journal);
+            setJournalOk(true);
+            journalMessage = ` Journal des décisions fusionné : `
+              + `${restored.decisionJournal.lines.length} ligne(s) de la `
+              + `sauvegarde, ${mergedJournal.journal.lines.length} ligne(s) `
+              + `au total après fusion, `
+              + `${restored.report.rejected.decisionJournal} entrée(s) `
+              + 'invalide(s) écartée(s) et comptée(s).';
+          } else {
+            setJournalOk(false);
+            journalMessage = ' Journal des décisions NON fusionné : '
+              + 'stockage local illisible ou plein, journal local '
+              + 'conservé tel quel, rien écrasé.';
+          }
+        } else if (restored.report.rejected.decisionJournal > 0) {
+          journalMessage = ` Journal des décisions : `
+            + `${restored.report.rejected.decisionJournal} entrée(s) `
+            + 'invalide(s) écartée(s) et comptée(s), aucune ligne retenue.';
+        }
+
         let settingsMessage = restored.settings === null
           ? ' Réglages non restaurés : absents ou invalides dans cette sauvegarde, réglages actuels conservés.'
           : ' Réglages non restaurés : confirmation refusée, réglages actuels conservés.';
@@ -463,6 +570,7 @@ export function App(): React.JSX.Element {
         const rejected = restored.report.rejected;
         const rejectedTotal = rejected.importedRecords + rejected.historyRows
           + rejected.sourceArchives + rejected.settings
+          + rejected.decisionJournal
           + archiveVerificationRejected + historyRestore.rejected;
         const sections = [...restored.report.sectionsNotRestored];
         if (historyRestore.refused) sections.push('historique BLE');
@@ -488,7 +596,7 @@ export function App(): React.JSX.Element {
           + (sections.length
             ? ` Sections non restaurées ou non enregistrées durablement : ${[...new Set(sections)].join(', ')}.`
             : '')
-          + settingsMessage
+          + settingsMessage + journalMessage
           + (restored.excluded.length
             ? ` Non inclus dans cette sauvegarde : ${restored.excluded.join(' ')}` : ''));
       } catch (error) {
@@ -521,12 +629,22 @@ export function App(): React.JSX.Element {
             + 'illisible ou corrompu, une sauvegarde complète ne peut pas être '
             + 'garantie. Aucune sauvegarde incomplète n’a été produite.');
         }
+        const journalLoaded = await loadDecisionJournal();
+        if (!journalLoaded.ok) {
+          throw new Error('Export de sauvegarde interrompu : journal des '
+            + 'décisions illisible, une sauvegarde complète ne peut pas '
+            + 'être garantie. Aucune sauvegarde incomplète n’a été produite.');
+        }
+        setDecisionJournal(journalLoaded.journal);
+        setJournalOk(true);
+        setJournalDiscarded(journalLoaded.discarded);
         const backup = makeBackup(
           imported, storedRows, history.store.header, fullArchives, {
             thresholds,
             analysisFloor,
             clockJournal: clockJournal.entries,
-          }, importedLoadOk ? [] : [importedLoadExclusion(imported.length)]);
+          }, importedLoadOk ? [] : [importedLoadExclusion(imported.length)],
+          journalLoaded.journal);
         const json = JSON.stringify(backup, null, 2);
         const bytes = new TextEncoder().encode(json).length;
         const mib = (bytes / (1024 * 1024)).toFixed(1).replace('.', ',');
@@ -535,13 +653,20 @@ export function App(): React.JSX.Element {
             + 'au-delà du budget partageable de 30 Mio malgré l’exclusion des archives. '
             + 'Exporte aussi le CSV brut et réduis l’historique local avant de réessayer.');
         }
-        const summary = `Sauvegarde v6 prête : ${mib} Mio, `
+        const summary = `Sauvegarde v7 prête : ${mib} Mio, `
           + `${backup.contents.importedRecords} relevé(s) importé(s), `
           + `${backup.contents.historyLines} ligne(s) d’historique, `
           + `${backup.contents.sourceArchives} archive(s) incluse(s), `
           + `${backup.contents.sourceArchivesExcluded} archive(s) exclue(s) `
           + `(${(backup.contents.sourceArchivesExcludedBytes / (1024 * 1024)).toFixed(1).replace('.', ',')} Mio d’originaux), `
-          + 'réglages inclus.'
+          + 'réglages inclus, '
+          + `${backup.contents.decisionJournalLines} ligne(s) de journal `
+          + 'des décisions incluse(s).'
+          + (journalLoaded.discarded > 0
+            ? `\n\nAttention : ${journalLoaded.discarded} entrée(s) `
+              + 'invalide(s) du journal des décisions écartée(s) à la '
+              + 'relecture, non incluses dans cette sauvegarde.'
+            : '')
           + (clockJournal.invalidOriginalKept
             ? '\n\nAttention : un ancien journal d’horloge invalide, réparé, '
               + 'est conservé tel quel dans le stockage local du téléphone '
@@ -573,7 +698,7 @@ export function App(): React.JSX.Element {
           + `${backup.contents.sourceArchives} archive(s) incluse(s), `
           + `${backup.contents.sourceArchivesExcluded} archive(s) exclue(s) `
           + `(${(backup.contents.sourceArchivesExcludedBytes / (1024 * 1024)).toFixed(1).replace('.', ',')} Mio d’originaux), `
-          + 'réglages inclus. Vérifie que le fichier est bien conservé hors du téléphone.');
+          + 'réglages et journal des décisions inclus. Vérifie que le fichier est bien conservé hors du téléphone.');
       } catch (error) {
         setDataMessage(error instanceof Error ? error.message : String(error));
       }
@@ -788,6 +913,8 @@ export function App(): React.JSX.Element {
             return saved;
           }}
           forecast={forecast} forecastTried={forecastTried} conditions={conditions}
+          onProgrammeJournal={onProgrammeJournal} journalOk={journalOk}
+          journalLines={decisionJournal.lines.length}
           connected={connected} thresholds={thresholds}
           onThresholdsChange={applyThresholds} dataLoading={dataLoading}
           liveConditionsAt={snap.data.roomAcceptedAt !== undefined
@@ -816,7 +943,9 @@ export function App(): React.JSX.Element {
             lastBackupExportAt={lastBackupExportAt}
             backupReady={backupExportAllowed(dataLoaded, history.status === 'downloading')}
             thresholds={thresholds} dataLoading={dataLoading}
-            overview={overview} periodSelection={selection} />
+            overview={overview} periodSelection={selection}
+            decisionJournal={decisionJournal} journalOk={journalOk}
+            journalDiscarded={journalDiscarded} />
         </>
       )}
       </div>

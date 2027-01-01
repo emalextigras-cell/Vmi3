@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import {
   buildDecisionJournal, buildDecisionJournalFromProgramme, confirmDecisionLine, confirmDecisionLineFromRecords, decisionJournalCsv, decisionJournalExportFiles,
-  decisionJournalJson, isDecisionSlotLine, isoParis, mergeDecisionJournal, parseDecisionJournal,
+  decisionJournalJson, isDecisionSlotLine, isoParis, markAbsentDecisionLine, mergeDecisionJournal, parseDecisionJournal,
+  resolveDecisionJournal,
   type BuildDecisionJournalInput,
 } from './decision-journal';
 import { DEFAULT_THRESHOLDS, type DailyProgramme, type ProgrammeWindow } from './regulation';
@@ -16,6 +17,9 @@ function window(partial: Partial<ProgrammeWindow> = {}): ProgrammeWindow {
     details: [], limit: false, expectedDeltaHa: 1.8,
     outdoorTempC: 9, outdoorRhPct: 80, nominalAirflow: 151,
     renewalPerHour: 0.45, salonTempC: 21, salonRhPct: 52,
+    category: 'mode2', outdoorHaGm3: 6.5, salonHaGm3: 8.3,
+    salonDecisionTempC: 20.4, salonProfileCountMin: 3,
+    salonProfileHoursUsed: 3, hoursCount: 3,
     startConditions: 'conditions', ...partial,
   };
 }
@@ -23,7 +27,10 @@ function window(partial: Partial<ProgrammeWindow> = {}): ProgrammeWindow {
 function input(partial: Partial<BuildDecisionJournalInput> = {}): BuildDecisionJournalInput {
   return {
     computedAtMs: start - 4 * 3_600_000,
-    source: 'meteo', forecastFetchedAtMs: start - 4 * 3_600_000,
+    source: 'meteo', weatherSource: 'open-meteo',
+    sourceReason: 'prévisions météo contiguës sur 24 h',
+    salonProfile: [{ hour: 19, count: 3, tempC: 21, decisionTempC: 20.4, rhPct: 52, ha: 8.3 }],
+    forecastFetchedAtMs: start - 4 * 3_600_000,
     thresholds: { ...DEFAULT_THRESHOLDS }, appVersion: '0.6.0', appBuild: 159,
     historyAgeMs: 3_600_000, salonProfileReadings: 120, seasonCode: 1,
     stock: { valueGm3: 9.4, percentile: 80, ageMs: 3_600_000, classe: 'haut' },
@@ -31,7 +38,29 @@ function input(partial: Partial<BuildDecisionJournalInput> = {}): BuildDecisionJ
   };
 }
 
-describe('cœur journal décisions, non branché', () => {
+describe('cœur journal décisions', () => {
+  it('recalcul même programme dédupliqué, première annonce gardée', () => {
+    const first = buildDecisionJournal(input());
+    // Recalcul une minute plus tard, puis après redémarrage avec
+    // météo récupérée à nouveau : même contenu annoncé.
+    const again = buildDecisionJournal(input({
+      computedAtMs: start - 4 * 3_600_000 + 60_000,
+      forecastFetchedAtMs: start - 3 * 3_600_000,
+      historyAgeMs: 3_660_000,
+    }));
+    expect(again.executions[0]!.executionId).toBe(first.executions[0]!.executionId);
+    const merged = mergeDecisionJournal(first, again);
+    expect(merged.executions).toHaveLength(1);
+    expect(merged.lines).toHaveLength(1);
+    expect(merged.executions[0]!.computedAtMs).toBe(start - 4 * 3_600_000);
+    // Voisin sain : un créneau différent est une nouvelle annonce.
+    const other = buildDecisionJournal(input({
+      windows: [window({ mode: 1, category: 'besoin-faible' })],
+    }));
+    expect(other.executions[0]!.executionId).not.toBe(first.executions[0]!.executionId);
+    expect(mergeDecisionJournal(first, other).lines).toHaveLength(2);
+  });
+
   it('annonce de référence seulement à au moins 3 h du début', () => {
     expect(buildDecisionJournal(input()).lines[0]!.reference).toBe(true);
     expect(buildDecisionJournal(input({ computedAtMs: start - 3 * 3_600_000 }))
@@ -131,6 +160,7 @@ describe('cœur journal décisions, non branché', () => {
     const programme: DailyProgramme = {
       windows: [window()], source: 'historique', blockers: ['nuit'],
       alerts: [], salonTempC: 21, salonRhPct: 52, salonProfileReadings: 120,
+      salonProfile: [{ hour: 19, count: 3, tempC: 21, decisionTempC: 20.4, rhPct: 52, ha: 8.3 }],
       sourceReason: 'sans réseau', latestHistoryAgeMs: 3_600_000,
       recentBasisAvailable: true, historyAgeLabel: 'il y a 1 h',
     };
@@ -170,6 +200,8 @@ describe('cœur journal décisions, non branché', () => {
     const csv = decisionJournalCsv(journal);
     expect(csv).toContain('categorie;reference');
     expect(csv).toContain('franche;oui;1,8');
+    expect(csv).toContain('resultat');
+    expect(csv).toContain('en_attente');
     const files = decisionJournalExportFiles(journal, start);
     expect(files.map((f) => f.name)).toEqual([
       'vmi-journal-decisions-2026-12-22.json',
@@ -178,5 +210,97 @@ describe('cœur journal décisions, non branché', () => {
     const empty = decisionJournalExportFiles({ executions: [], lines: [] }, start);
     expect(empty[0]!.content).toContain('"lines": []');
     expect(empty[1]!.content.trim().split('\n')).toHaveLength(1);
+  });
+
+  it('champs non reconstructibles gelés, dénominateurs et pause', () => {
+    const journal = buildDecisionJournal(input({
+      windows: [window(), window({ start: start + 3_600_000, mode: 1, category: 'pause' })],
+    }));
+    const exec = journal.executions[0]!;
+    expect(exec.weatherSource).toBe('open-meteo');
+    expect(exec.sourceReason).toContain('contiguës');
+    expect(exec.ruleFingerprint).toMatch(/^rule-/);
+    expect(exec.salonProfile[0]!.decisionTempC).toBe(20.4);
+    expect(exec.windowCount).toBe(2);
+    expect(exec.referenceWindowCount).toBe(2);
+    expect(exec.mode2WindowCount).toBe(1);
+    expect(journal.lines[0]!.outdoorHaGm3).toBe(6.5);
+    expect(journal.lines[0]!.salonHaGm3).toBe(8.3);
+    expect(journal.lines[0]!.salonProfileCountMin).toBe(3);
+    expect(journal.lines[1]!.pause).toBe(true);
+    expect(journal.lines[1]!.blockerCategories).toEqual(['pause']);
+    expect(journal.lines[1]!.outcome).toBe('en_attente');
+  });
+
+  it('absent seulement après ±30 min, borne exacte encore en attente', () => {
+    const line = buildDecisionJournal(input()).lines[0]!;
+    expect(markAbsentDecisionLine(line, start + 30 * 60_000)).toBe(line);
+    const absent = markAbsentDecisionLine(line, start + 30 * 60_000 + 1);
+    expect(absent.outcome).toBe('absent');
+    expect(absent.confirmed).toBeNull();
+    const confirmed = confirmDecisionLine(line, {
+      confirmed: false, readingAtMs: start, measurementId: 'm1',
+      modeApplied: 1, p0TempC: null, p1TempC: null, preheatRatePct: null,
+    });
+    expect(confirmed.outcome).toBe('non_confirme');
+    const merged = mergeDecisionJournal(
+      { executions: [], lines: [absent] },
+      { executions: [], lines: [confirmed] },
+    );
+    expect(merged.lines[0]!.outcome).toBe('non_confirme');
+    const mergedBack = mergeDecisionJournal(merged, { executions: [], lines: [line] });
+    expect(mergedBack.lines[0]!.outcome).toBe('non_confirme');
+  });
+
+  it('résolution a posteriori : fenêtre fermée, relevé complet, absent réparable', () => {
+    const journal = buildDecisionJournal(input({
+      windows: [window(), window({ start: start + 3_600_000, mode: 1, category: 'besoin-faible' })],
+    }));
+    const base = {
+      rawDate: '', reconstructed: false, event: null, mode: 1,
+      consRes: null, consHydroR: null, consTmax: null, seasonCode: 1,
+      systemStateCode: null, failureCode: null, speedCode: null,
+      airflow: 121, rpm: null, pwm: null, volume: 337, durationDays: null,
+      filterIndexPct: null, filterDays: null, consDp: null,
+      bypassPosition: null, trmnC: null, probeManufacturerHa: null,
+      incomingManufacturerHa: null, assistantAttenuation: null,
+      assistantAbsent: false, softwareVersion: null, motorPressure: null,
+      outdoorTemp: 9, probeTemp: 9.2, probeHumidity: null,
+      incomingTemp: 9.1, incomingHumidity: 80,
+      salonTemp: 21, salonHumidity: 52, source: 'ble' as const,
+      preheatDutyPct: 0,
+    };
+    const good: VmiRecord = { ...base, t: start + 25 * 60_000 };
+    const incomplete: VmiRecord = { ...base, t: start + 60_000, salonTemp: null };
+    // Cas fautif : fenêtre encore ouverte, rien résolu même avec relevé.
+    expect(resolveDecisionJournal(journal, [good], start + 30 * 60_000)).toBe(journal);
+    // Voisin sain : fenêtre fermée, le relevé complet à +25 min est
+    // retenu malgré un incomplet plus proche ; conditions remplies,
+    // ligne mode 2 confirmée, ligne mode 1 (début +1 h, même relevé
+    // à -35 min hors fenêtre) absente sans relevé complet.
+    const resolved = resolveDecisionJournal(
+      journal, [incomplete, good], start + 2 * 3_600_000);
+    expect(resolved.lines[0]!.outcome).toBe('confirme');
+    expect(resolved.lines[0]!.confirmationReadingAtMs).toBe(start + 25 * 60_000);
+    expect(resolved.lines[1]!.outcome).toBe('absent');
+    // Absent réparable : l'historique téléchargé plus tard apporte
+    // un relevé froid pour la ligne mode 1, conditions non remplies,
+    // donc confirmée ; la ligne déjà confirmée ne bouge pas.
+    const cold: VmiRecord = {
+      ...base, t: start + 65 * 60_000, salonTemp: 12, salonHumidity: 67,
+      incomingTemp: 8, incomingHumidity: 99,
+    };
+    const repaired = resolveDecisionJournal(
+      resolved, [good, cold], start + 3 * 3_600_000);
+    expect(repaired.lines[0]!.outcome).toBe('confirme');
+    expect(repaired.lines[1]!.outcome).toBe('confirme');
+    expect(repaired.lines[1]!.confirmed).toBe(true);
+    // Idempotent : re-résoudre ne change plus rien.
+    expect(resolveDecisionJournal(repaired, [good, cold], start + 4 * 3_600_000))
+      .toBe(repaired);
+    // Sans aucun relevé : absent, jamais non_confirme inventé.
+    const empty = resolveDecisionJournal(journal, [], start + 2 * 3_600_000);
+    expect(empty.lines.every((l) => l.outcome === 'absent')).toBe(true);
+    expect(empty.lines.every((l) => l.confirmed === null)).toBe(true);
   });
 });

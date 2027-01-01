@@ -1,6 +1,6 @@
 /**
  * Rapports et exports — repris de Vmi2 après audit :
- * CSV analytique, sauvegarde JSON v6 (lecture Vmi3 v4/v5 et Vmi2 v1-v3),
+ * CSV analytique, sauvegarde JSON v7 (lecture Vmi3 v4-v6 et Vmi2 v1-v3),
  * diagnostic IA assaini, rapport texte. Les archives sources originales
  * ne sont incluses dans la sauvegarde que si l'appelant les fournit
  * explicitement (opt-in) et sous un plafond de taille ; dans tous les
@@ -15,6 +15,9 @@ import {
   isClockJournalEntry, CLOCK_JOURNAL_MAX, type ClockJournalEntry,
 } from './clock-journal';
 import type { AnalysisFloor, TrialThresholds } from './regulation';
+import {
+  parseDecisionJournal, type DecisionJournal,
+} from './decision-journal';
 import {
   DELTA_HA_ENTREE_PAR_DEGRE, DELTA_HA_ENTREE_PLANCHER,
   DELTA_HA_SORTIE_PAR_DEGRE, DELTA_HA_SORTIE_PLANCHER,
@@ -228,6 +231,8 @@ export const BACKUP_LIMITS = {
   sourceArchives: 1_000,
   historyLineChars: 10_000,
   fileNameChars: 512,
+  decisionExecutions: 20_000,
+  decisionLines: 100_000,
   excludedMessages: 50,
   excludedMessageChars: 2_000,
 } as const;
@@ -241,6 +246,9 @@ const ARCHIVES_NOT_INCLUDED = 'Archives sources originales (fichiers CSV/XLSX im
 const SETTINGS_NOT_INCLUDED = 'Réglages non inclus dans cette sauvegarde : seuils, '
   + 'plancher d’analyse et journal de décalage d’horloge restent uniquement '
   + 'dans l’application actuelle.';
+const DECISION_JOURNAL_NOT_INCLUDED = 'Journal des décisions non inclus dans '
+  + 'cette sauvegarde : les annonces de programme journalisées restent '
+  + 'uniquement dans l’application actuelle.';
 
 export interface BackupContents {
   importedRecords: number;
@@ -249,6 +257,8 @@ export interface BackupContents {
   sourceArchivesExcluded: number;
   sourceArchivesExcludedBytes: number;
   settingsIncluded: boolean;
+  decisionJournalExecutions: number;
+  decisionJournalLines: number;
   /** Ce que la sauvegarde ne contient pas, en clair. */
   excluded: string[];
 }
@@ -259,9 +269,9 @@ export interface BackupHistoryRow {
   abandoned?: boolean;
 }
 
-export interface BackupV6 {
+export interface BackupV7 {
   schema: 'vmi3-backup';
-  version: 6;
+  version: 7;
   exportedAt: string;
   importedRecords: VmiRecord[];
   historyLines: string[];
@@ -269,16 +279,18 @@ export interface BackupV6 {
   historyHeader: string | null;
   sourceArchives: BackupSourceArchive[];
   settings: BackupSettings | null;
+  decisionJournal: DecisionJournal | null;
   contents: BackupContents;
 }
 /** Ancien nom conservé pour les appelants/tests existants. */
-export type BackupV4 = BackupV6;
+export type BackupV6 = BackupV7;
+export type BackupV4 = BackupV7;
 
 const mib = (bytes: number): string =>
   (bytes / (1024 * 1024)).toFixed(1).replace('.', ',');
 
 /**
- * Sauvegarde manuelle v6. `sourceArchives` : fournir les archives pour
+ * Sauvegarde manuelle v7. `sourceArchives` : fournir les archives pour
  * les inclure partiellement sous le budget JSON, `[]` s'il n'y en a
  * aucune, ou omettre le paramètre si l'appelant ne les a pas chargées.
  * `settings` suit la même logique : inclus seulement si fourni.
@@ -291,7 +303,8 @@ export function makeBackup(
   sourceArchives?: BackupSourceArchive[],
   settings?: BackupSettings | null,
   extraExcluded: string[] = [],
-): BackupV6 {
+  decisionJournal?: DecisionJournal | null,
+): BackupV7 {
   const records = dedupeRecords(importedRecords).records;
   const byLine = new Map<string, BackupHistoryRow>();
   for (const item of historyInput) {
@@ -309,16 +322,23 @@ export function makeBackup(
     clockJournal: settings.clockJournal.slice(-CLOCK_JOURNAL_MAX),
   } : null;
   if (!includedSettings) excluded.push(SETTINGS_NOT_INCLUDED);
+  const includedJournal = decisionJournal
+    ? parseDecisionJournal(decisionJournal).journal : null;
+  if (!includedJournal) excluded.push(DECISION_JOURNAL_NOT_INCLUDED);
 
-  const base: BackupV6 = {
-    schema: 'vmi3-backup', version: 6, exportedAt: new Date().toISOString(),
+  const base: BackupV7 = {
+    schema: 'vmi3-backup', version: 7, exportedAt: new Date().toISOString(),
     importedRecords: records, historyLines: lines, historyRows, historyHeader,
     sourceArchives: [], settings: includedSettings,
+    decisionJournal: includedJournal,
     contents: {
       importedRecords: records.length, historyLines: lines.length,
       sourceArchives: 0, sourceArchivesExcluded: 0,
       sourceArchivesExcludedBytes: 0,
-      settingsIncluded: includedSettings !== null, excluded,
+      settingsIncluded: includedSettings !== null,
+      decisionJournalExecutions: includedJournal?.executions.length ?? 0,
+      decisionJournalLines: includedJournal?.lines.length ?? 0,
+      excluded,
     },
   };
 
@@ -364,12 +384,14 @@ export interface BackupRestoreReport {
     historyLines: number | null;
     sourceArchives: number | null;
     settingsIncluded: boolean | null;
+    decisionJournalLines: number | null;
   };
   rejected: {
     importedRecords: number;
     historyRows: number;
     sourceArchives: number;
     settings: number;
+    decisionJournal: number;
   };
   duplicates: { importedRecords: number; historyRows: number };
   manifestDiscrepancies: string[];
@@ -384,6 +406,8 @@ export interface RestoredBackup {
   /** Archives candidates : SHA-256 encore à recalculer avant écriture. */
   sourceArchives: BackupSourceArchive[];
   settings: BackupSettings | null;
+  /** Journal des décisions à fusionner (jamais remplacer le local). */
+  decisionJournal: DecisionJournal;
   /** Ce que la sauvegarde déclare ne pas contenir (manifeste). */
   excluded: string[];
   origin: string;
@@ -393,9 +417,12 @@ export interface RestoredBackup {
 const emptyReport = (): BackupRestoreReport => ({
   declared: {
     importedRecords: null, historyLines: null,
-    sourceArchives: null, settingsIncluded: null,
+    sourceArchives: null, settingsIncluded: null, decisionJournalLines: null,
   },
-  rejected: { importedRecords: 0, historyRows: 0, sourceArchives: 0, settings: 0 },
+  rejected: {
+    importedRecords: 0, historyRows: 0, sourceArchives: 0, settings: 0,
+    decisionJournal: 0,
+  },
   duplicates: { importedRecords: 0, historyRows: 0 },
   manifestDiscrepancies: [], sectionsNotRestored: [],
 });
@@ -501,7 +528,7 @@ function compareManifest(
 }
 
 /**
- * Restauration bornée : Vmi3 v4-v6, et lecture des sauvegardes Vmi2
+ * Restauration bornée : Vmi3 v4-v7, et lecture des sauvegardes Vmi2
  * v1-v3 pour migration. Les archives rendues restent candidates tant
  * que l'appelant n'a pas recalculé leur SHA-256 avant écriture.
  */
@@ -515,13 +542,14 @@ export function parseBackup(json: string): RestoredBackup {
     throw new Error('Sauvegarde illisible : JSON invalide.');
   }
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-    throw new Error('Sauvegarde non reconnue (ni Vmi3 v4-v6, ni Vmi2 v1-v3).');
+    throw new Error('Sauvegarde non reconnue (ni Vmi3 v4-v7, ni Vmi2 v1-v3).');
   }
   const data = parsed as Record<string, unknown>;
   const report = emptyReport();
 
   if (data.schema === 'vmi3-backup'
-    && (data.version === 4 || data.version === 5 || data.version === 6)) {
+    && (data.version === 4 || data.version === 5 || data.version === 6
+      || data.version === 7)) {
     const rawRecords = assertCount(
       data.importedRecords, 'relevés importés', BACKUP_LIMITS.importedRecords);
     const validRecords = rawRecords.filter(isValidRecord);
@@ -580,7 +608,8 @@ export function parseBackup(json: string): RestoredBackup {
         .slice(0, BACKUP_LIMITS.excludedMessages)
         .map((line) => line.slice(0, BACKUP_LIMITS.excludedMessageChars))
       : [];
-    const settings = data.version === 6 && data.settings !== null
+    const settings = (data.version === 6 || data.version === 7)
+      && data.settings !== null
       && data.settings !== undefined
       ? validSettings(data.settings, report) : null;
     if (report.declared.settingsIncluded === true && settings === null) {
@@ -594,7 +623,7 @@ export function parseBackup(json: string): RestoredBackup {
     }
     const excluded = [...declaredExcluded];
     if (settings === null && !excluded.some((line) => line.includes('Réglages'))) {
-      excluded.push(data.version === 6
+      excluded.push(data.version >= 6
         ? SETTINGS_NOT_INCLUDED
         : 'Réglages absents de cette ancienne sauvegarde : seuils, plancher '
           + 'd’analyse et journal de décalage d’horloge ne sont pas restaurés.');
@@ -604,7 +633,31 @@ export function parseBackup(json: string): RestoredBackup {
       && !excluded.some((line) => line.includes('Archives sources'))) {
       excluded.push(ARCHIVES_NOT_INCLUDED);
     }
+    // Journal des décisions (v7) : borné, invalides écartées et
+    // comptées, fusionné par l'appelant sans jamais remplacer le
+    // journal local. Absent des anciennes sauvegardes : dit, pas tu.
+    let decisionJournal: DecisionJournal = { executions: [], lines: [] };
+    const rawJournal = data.decisionJournal as Record<string, unknown> | null;
+    if (rawJournal && typeof rawJournal === 'object') {
+      assertCount(rawJournal.executions, 'exécutions du journal des décisions',
+        BACKUP_LIMITS.decisionExecutions);
+      assertCount(rawJournal.lines, 'lignes du journal des décisions',
+        BACKUP_LIMITS.decisionLines);
+      const parsedJournal = parseDecisionJournal(rawJournal);
+      decisionJournal = parsedJournal.journal;
+      report.rejected.decisionJournal = parsedJournal.discarded;
+    }
+    report.declared.decisionJournalLines =
+      declaredCount(contents?.decisionJournalLines);
+    compareManifest(report, 'lignes du journal des décisions',
+      report.declared.decisionJournalLines, decisionJournal.lines.length);
+    if (!rawJournal
+      && !excluded.some((line) => line.includes('Journal des décisions'))) {
+      excluded.push(DECISION_JOURNAL_NOT_INCLUDED);
+      report.sectionsNotRestored.push('journal des décisions');
+    }
     return {
+      decisionJournal,
       importedRecords,
       historyLines: historyRows.map((row) => row.line),
       historyRows,
@@ -701,14 +754,17 @@ export function parseBackup(json: string): RestoredBackup {
         + 'non migrées (pas d’équivalent Vmi3) ; elles restent dans le fichier d’origine.');
       report.sectionsNotRestored.push(...notMigrated);
     }
+    excluded.push(DECISION_JOURNAL_NOT_INCLUDED);
+    report.sectionsNotRestored.push('journal des décisions');
     return {
+      decisionJournal: { executions: [], lines: [] },
       importedRecords, historyLines: [], historyRows: [], historyHeader: null,
       sourceArchives, settings: null, excluded,
       origin: `sauvegarde Vmi2 v${String(data.version ?? '?')} (${importedRecords.length} relevés)`,
       report,
     };
   }
-  throw new Error('Sauvegarde non reconnue (ni Vmi3 v4-v6, ni Vmi2 v1-v3).');
+  throw new Error('Sauvegarde non reconnue (ni Vmi3 v4-v7, ni Vmi2 v1-v3).');
 }
 
 /** Doublons exacts hors relevés d’événement (event non nul exclu). */

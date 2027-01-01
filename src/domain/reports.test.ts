@@ -125,7 +125,7 @@ describe('sauvegarde manuelle : archives sources et manifeste', () => {
       { line: 'partielle', partial: true, abandoned: true },
       { line: 'certifiee', partial: false },
     ], null, []);
-    expect(backup.version).toBe(6);
+    expect(backup.version).toBe(7);
     expect(parseBackup(JSON.stringify(backup)).historyRows).toEqual([
       { line: 'partielle', partial: true, abandoned: true },
       { line: 'certifiee', partial: false },
@@ -148,10 +148,11 @@ describe('sauvegarde manuelle : archives sources et manifeste', () => {
     expect(restored.excluded.join(' ')).toContain('Réglages');
   });
 
-  it('aucune archive existante ([] explicite) : seuls les réglages absents sont signalés', () => {
+  it('aucune archive existante ([] explicite) : réglages et journal absents signalés', () => {
     const backup = makeBackup([], [], null, []);
-    expect(backup.contents.excluded).toHaveLength(1);
+    expect(backup.contents.excluded).toHaveLength(2);
     expect(backup.contents.excluded[0]).toContain('Réglages non inclus');
+    expect(backup.contents.excluded[1]).toContain('Journal des décisions non inclus');
   });
 
   it('archives au-delà du plafond : exclues, manifeste chiffré', () => {
@@ -190,7 +191,7 @@ describe('sauvegarde manuelle : archives sources et manifeste', () => {
   });
 });
 
-describe('sauvegarde v6 : réglages, inclusion partielle, bilan restauration', () => {
+describe('sauvegarde v7 : réglages, inclusion partielle, bilan restauration', () => {
   const settings = {
     thresholds: {
       minOutdoorTempC: 5, minSalonTempC: 19, maxSalonRhPct: 65,
@@ -205,8 +206,9 @@ describe('sauvegarde v6 : réglages, inclusion partielle, bilan restauration', (
   };
 
   it('inclut seuils, plancher et journal d’horloge, manifeste explicite', () => {
-    const backup = makeBackup([], [], null, [], settings);
-    expect(backup.version).toBe(6);
+    const backup = makeBackup([], [], null, [], settings, [],
+      { executions: [], lines: [] });
+    expect(backup.version).toBe(7);
     expect(backup.contents.settingsIncluded).toBe(true);
     expect(backup.contents.excluded).toEqual([]);
     const restored = parseBackup(JSON.stringify(backup));
@@ -243,6 +245,35 @@ describe('sauvegarde v6 : réglages, inclusion partielle, bilan restauration', (
     expect(restored.report.rejected.sourceArchives).toBe(1);
     expect(restored.report.duplicates.importedRecords).toBe(1);
     expect(restored.report.manifestDiscrepancies.join(' ')).toContain('archives');
+  });
+
+  it('journal des décisions inclus, invalides comptées, absent dit', () => {
+    const line = {
+      schema: 2, lineId: 'exec-x:1:2', executionId: 'exec-x',
+      announcedAtMs: 1, startMs: 2, endMs: 3, mode: 2,
+      categorie: 'franche', reference: true, headline: 'Fenêtre.',
+      category: 'mode2', blockerCategories: [], pause: false,
+      outcome: 'en_attente', salonProfileCountMin: 3,
+      salonProfileHoursUsed: 3, hoursCount: 1,
+    };
+    const backup = makeBackup([], [], null, [], settings, [], {
+      executions: [], lines: [line as never],
+    });
+    expect(backup.contents.decisionJournalLines).toBe(1);
+    const tampered = JSON.parse(JSON.stringify(backup)) as Record<string, unknown>;
+    (tampered.decisionJournal as Record<string, unknown>).lines =
+      [line, { schema: 99 }];
+    const restored = parseBackup(JSON.stringify(tampered));
+    expect(restored.decisionJournal.lines).toHaveLength(1);
+    expect(restored.report.rejected.decisionJournal).toBe(1);
+    // Voisin sain : sans journal fourni, exclusion dite en clair.
+    const without = makeBackup([], [], null, [], settings);
+    expect(without.contents.excluded.join(' '))
+      .toContain('Journal des décisions non inclus');
+    const restoredWithout = parseBackup(JSON.stringify(without));
+    expect(restoredWithout.decisionJournal.lines).toEqual([]);
+    expect(restoredWithout.excluded.join(' '))
+      .toContain('Journal des décisions non inclus');
   });
 
   it('refuse les listes au-delà des bornes avant déduplication', () => {

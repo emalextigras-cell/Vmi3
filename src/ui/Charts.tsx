@@ -491,7 +491,11 @@ export function deterministicShownScatterPoints(
   points: readonly ScatterPoint[], maxShown = SCATTER_MAX_SHOWN,
 ): ShownScatterPoint[] {
   if (maxShown <= 0 || points.length === 0) return [];
-  const step = Math.max(1, Math.ceil(points.length / maxShown));
+  // Pas moyen affiché : 1 quand presque tout tient (1501 points pour
+  // une borne de 1500), 3 vers 4500 points. L'ancien pas entier
+  // ceil(n / borne) créait une chute de densité : 1500 dessinés à
+  // 1500 éligibles, environ 751 à 1501.
+  const step = Math.max(1, Math.round(points.length / maxShown));
   const lastIndex = points.length - 1;
   const highlightIndices = points.flatMap((point, index) =>
     point.highlight ? [index] : []);
@@ -508,21 +512,13 @@ export function deterministicShownScatterPoints(
         Math.floor((i * highlightIndices.length) / slots)]!);
     }
   } else {
-    selected = new Set(points.flatMap((_, index) =>
-      index % step === 0 ? [index] : []));
-    if (!selected.has(lastIndex)) {
-      if (selected.size < maxShown) selected.add(lastIndex);
-      else {
-        // Remplace le dernier point du pas, comme avant, sauf si
-        // c'est un vert à garder : on retire alors le plus grand
-        // indice non vert et non dernier.
-        const removable = [...selected].filter((index) =>
-          index !== lastIndex && !points[index]!.highlight);
-        const victim = removable[removable.length - 1];
-        if (victim !== undefined) selected.delete(victim);
-        selected.add(lastIndex);
-      }
-    }
+    // Indices régulièrement répartis sur tout l'intervalle, dernier
+    // relevé inclus par construction : la densité descend en pente
+    // douce au lieu de chuter de moitié dès la borne dépassée.
+    const target = Math.min(maxShown, points.length);
+    selected = new Set(target === 1 ? [lastIndex]
+      : Array.from({ length: target }, (_, i) =>
+        Math.floor((i * lastIndex) / (target - 1))));
     const missing = highlightIndices.filter((index) => !selected.has(index));
     if (missing.length > 0) {
       const overflow = selected.size + missing.length - maxShown;

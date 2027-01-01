@@ -536,6 +536,14 @@ export interface ProgrammeWindow {
   salonTempC: number | null;
   /** HR salon prévue (profil 7 j), moyenne de la fenêtre. */
   salonRhPct: number | null;
+  /** Champs non reconstructibles gelés pour le journal (1er janv. 2027). */
+  category: string;
+  outdoorHaGm3: number | null;
+  salonHaGm3: number | null;
+  salonDecisionTempC: number | null;
+  salonProfileCountMin: number;
+  salonProfileHoursUsed: number;
+  hoursCount: number;
   /** Conditions explicites de démarrage (fenêtres de montée). */
   startConditions: string | null;
 }
@@ -553,6 +561,8 @@ export interface DailyProgramme {
   salonRhPct: number | null;
   /** Relevés des 7 derniers jours ayant servi au profil horaire salon. */
   salonProfileReadings: number;
+  /** Profil horaire complet, gelé tel quel dans le journal. */
+  salonProfile: SalonHourProfile[];
   /** Pourquoi cette source : météo complète ou repli explicite. */
   sourceReason: string;
   /** Âge du dernier relevé historique, null si aucun. */
@@ -575,6 +585,10 @@ interface HourInput {
   /** Température de décision d'entrée (quantile bas, voir profil). */
   salonDecisionTempC: number | null;
   salonRhPct: number | null;
+  outdoorHaGm3: number | null;
+  salonHaGm3: number | null;
+  salonProfileCount: number;
+  salonProfileUsed: boolean;
   /** Code Saison VMI le plus récent (0 été, 1 hiver, 2 intersaison). */
   seasonCode: number | null;
 }
@@ -784,6 +798,8 @@ export function dailyProgramme(
         : basisFresh ? salonRhPct : null,
       ha: usable && slot.ha !== null ? slot.ha
         : basisFresh ? salonHa : null,
+      profileCount: slot.count,
+      profileUsed: usable,
     };
   };
 
@@ -822,6 +838,9 @@ export function dailyProgramme(
             ? salon.ha - outHa : null,
           salonTempC: salon.tempC, salonDecisionTempC: salon.decisionTempC,
           salonRhPct: salon.rhPct,
+          outdoorHaGm3: outHa, salonHaGm3: salon.ha,
+          salonProfileCount: salon.profileCount,
+          salonProfileUsed: salon.profileUsed,
           seasonCode: latestSeason,
         });
       }
@@ -841,6 +860,10 @@ export function dailyProgramme(
         expectedDeltaHa: medianOfNullable(sameHour.map((r) => r.psychro.deltaHa)),
         salonTempC: salon.tempC, salonDecisionTempC: salon.decisionTempC,
         salonRhPct: salon.rhPct,
+        outdoorHaGm3: medianOfNullable(sameHour.map((r) => r.psychro.haOut)),
+        salonHaGm3: salon.ha,
+        salonProfileCount: salon.profileCount,
+        salonProfileUsed: salon.profileUsed,
         seasonCode: latestSeason,
       });
     }
@@ -995,13 +1018,21 @@ export function dailyProgramme(
       expectedDeltaHa,
       outdoorTempC,
       outdoorRhPct,
+      category: segment.category,
+      outdoorHaGm3: meanOf(segment.hours.map((h) => h.outdoorHaGm3)),
+      salonHaGm3: meanOf(segment.hours.map((h) => h.salonHaGm3)),
+      salonDecisionTempC: meanOf(segment.hours.map((h) => h.salonDecisionTempC)),
+      salonProfileCountMin: Math.min(...segment.hours.map((h) => h.salonProfileCount)),
+      salonProfileHoursUsed: segment.hours.filter((h) => h.salonProfileUsed).length,
+      hoursCount: segment.hours.length,
       nominalAirflow: airflow,
       renewalPerHour: airflow !== null && volume ? airflow / volume : null,
     };
   });
   return {
     windows: merged, source, sourceReason, blockers, alerts, salonTempC,
-    salonRhPct, salonProfileReadings, latestHistoryAgeMs: historyAgeMs,
+    salonRhPct, salonProfileReadings, salonProfile: profile,
+    latestHistoryAgeMs: historyAgeMs,
     recentBasisAvailable: basis.length > 0, historyAgeLabel,
   };
 }

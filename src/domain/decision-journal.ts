@@ -1,21 +1,31 @@
 /**
  * Cœur pur du journal par créneau mode 2.
  *
- * État au 22/12/2026 : module local, NON branché à l'interface ni à
- * IndexedDB. Aucun journal n'est en service tant que les appels, le
- * mode dégradé visible, l'export depuis Données, la sauvegarde et le
- * test sur téléphone ne sont pas faits.
+ * État au 01/01/2027 : branché à l'interface (annonce du programme
+ * dans Analyses, mode dégradé visible, export depuis Données,
+ * inclusion en sauvegarde v7). Pas encore prouvé sur téléphone :
+ * ne pas dire « en service » avant la première ligne relue après
+ * redémarrage sur le Pixel.
  *
- * Définitions figées avant première ligne : annonce de référence si
- * elle est calculée au moins 3 h avant le début du créneau ;
- * confirmation cherchée sur un relevé à ±30 min du début ; catégorie
- * franche/limite conservée telle quelle dans le journal, même si
- * l'écran affiche marge large/marge juste.
+ * Définitions figées avant première ligne (schéma 2, 1er janv. 2027) :
+ * annonce de référence si elle est calculée au moins 3 h avant le
+ * début du créneau, 3 h pile incluse ; confirmation cherchée sur un
+ * relevé à ±30 min du début, bornes incluses ; résultat explicite
+ * en_attente, confirme, non_confirme ou absent, absent seulement
+ * après la fenêtre ±30 min sans relevé ; catégorie franche/limite
+ * conservée telle quelle, même si l'écran affiche marge large/juste.
+ * Champs non reconstructibles gelés : source météo explicite et heure
+ * de récupération, humidités absolues prévues dehors et salon, profil
+ * salon horaire complet, température de décision, relevés par heure,
+ * empreinte de la règle, bloqueurs par ligne en catégorie stable,
+ * marqueur pause, identifiant de mesure de confirmation, dénominateurs.
  */
-import type { DailyProgramme, ProgrammeWindow, TrialThresholds } from './regulation';
+import type { DailyProgramme, ProgrammeWindow, SalonHourProfile, TrialThresholds } from './regulation';
 import type { VmiRecord } from './records';
+import { conditionsEntreeInstantaneesRemplies } from './mode2-rule';
+import { absoluteHumidity } from './psychrometry';
 
-export const DECISION_JOURNAL_SCHEMA = 1;
+export const DECISION_JOURNAL_SCHEMA = 2;
 export const REFERENCE_MIN_LEAD_MS = 3 * 3_600_000;
 export const CONFIRMATION_TOLERANCE_MS = 30 * 60_000;
 
@@ -38,8 +48,15 @@ export interface DecisionExecution {
   computedAtMs: number;
   computedAtIsoParis: string;
   source: 'meteo' | 'historique';
+  weatherSource: string;
+  sourceReason: string;
   forecastFetchedAtMs: number | null;
   thresholds: TrialThresholds;
+  ruleFingerprint: string;
+  salonProfile: SalonHourProfile[];
+  windowCount: number;
+  referenceWindowCount: number;
+  mode2WindowCount: number;
   appVersion: string | null;
   appBuild: number | null;
   historyAgeMs: number | null;
@@ -69,9 +86,20 @@ export interface DecisionSlotLine {
   salonTempC: number | null;
   salonRhPct: number | null;
   nominalAirflowM3h: number | null;
+  category: string;
+  blockerCategories: string[];
+  pause: boolean;
+  outdoorHaGm3: number | null;
+  salonHaGm3: number | null;
+  salonDecisionTempC: number | null;
+  salonProfileCountMin: number;
+  salonProfileHoursUsed: number;
+  hoursCount: number;
+  outcome: 'en_attente' | 'confirme' | 'non_confirme' | 'absent';
   /** Rempli a posteriori seulement, jamais à l'annonce. */
   confirmed: boolean | null;
   confirmationReadingAtMs: number | null;
+  confirmationMeasurementId: string | null;
   modeApplied: number | null;
   p0TempC: number | null;
   p1TempC: number | null;
@@ -121,8 +149,11 @@ export function executionFingerprint(value: unknown): string {
 export interface BuildDecisionJournalInput {
   computedAtMs: number;
   source: 'meteo' | 'historique';
+  weatherSource?: string;
+  sourceReason?: string;
   forecastFetchedAtMs: number | null;
   thresholds: TrialThresholds;
+  salonProfile?: SalonHourProfile[];
   appVersion: string | null;
   appBuild: number | null;
   historyAgeMs: number | null;
@@ -146,15 +177,42 @@ export function buildDecisionJournal(input: BuildDecisionJournalInput): Decision
       outdoorTempC: finiteOrNull(w.outdoorTempC), outdoorRhPct: finiteOrNull(w.outdoorRhPct),
       salonTempC: finiteOrNull(w.salonTempC), salonRhPct: finiteOrNull(w.salonRhPct),
       nominalAirflow: finiteOrNull(w.nominalAirflow),
+      category: w.category || 'inconnu',
+      outdoorHaGm3: finiteOrNull(w.outdoorHaGm3),
+      salonHaGm3: finiteOrNull(w.salonHaGm3),
+      salonDecisionTempC: finiteOrNull(w.salonDecisionTempC),
+      salonProfileCountMin: Math.max(0, Math.floor(w.salonProfileCountMin) || 0),
+      salonProfileHoursUsed: Math.max(0, Math.floor(w.salonProfileHoursUsed) || 0),
+      hoursCount: Math.max(1, Math.floor(w.hoursCount) || 1),
     }));
+  const salonProfile = (input.salonProfile ?? []).map((h) => ({
+    hour: h.hour, count: Math.max(0, Math.floor(h.count) || 0),
+    tempC: finiteOrNull(h.tempC), decisionTempC: finiteOrNull(h.decisionTempC),
+    rhPct: finiteOrNull(h.rhPct), ha: finiteOrNull(h.ha),
+  }));
+  const weatherSource = input.weatherSource
+    ?? (input.source === 'meteo' ? 'meteo' : 'historique');
+  const sourceReason = input.sourceReason ?? '';
+  const ruleFingerprint = executionFingerprint({
+    schema: DECISION_JOURNAL_SCHEMA, thresholds: input.thresholds,
+    referenceMinLeadMs: REFERENCE_MIN_LEAD_MS,
+    confirmationToleranceMs: CONFIRMATION_TOLERANCE_MS,
+  }).replace('exec-', 'rule-');
+  // Identité par contenu annoncé, pas par heure de calcul : le
+  // programme est recalculé chaque minute dans Analyses et après
+  // chaque redémarrage. Même source, mêmes seuils, mêmes créneaux
+  // (début, fin, mode, catégorie, limite, phrase) = même annonce,
+  // la fusion garde la première heure. Les champs volatils ou de
+  // détail (computedAt, âge historique, heure météo, profil exact,
+  // valeurs prévues) restent gelés dans la première exécution sans
+  // créer de doublon qui gonflerait les dénominateurs.
   const fingerprintInput = {
-    computedAtMs: input.computedAtMs, source: input.source,
-    forecastFetchedAtMs: finiteOrNull(input.forecastFetchedAtMs),
-    thresholds: input.thresholds, appVersion: input.appVersion,
-    appBuild: finiteOrNull(input.appBuild), historyAgeMs: finiteOrNull(input.historyAgeMs),
-    salonProfileReadings: input.salonProfileReadings,
-    seasonCode: finiteOrNull(input.seasonCode), stock: input.stock,
-    blockers: input.blockers, windows,
+    source: input.source, weatherSource, ruleFingerprint,
+    thresholds: input.thresholds,
+    windows: windows.map((w) => ({
+      start: w.start, end: w.end, mode: w.mode, limit: w.limit,
+      category: w.category, headline: w.headline,
+    })),
   };
   const executionId = executionFingerprint(fingerprintInput);
   const execution: DecisionExecution = {
@@ -163,8 +221,14 @@ export function buildDecisionJournal(input: BuildDecisionJournalInput): Decision
     computedAtMs: input.computedAtMs,
     computedAtIsoParis: isoParis(input.computedAtMs),
     source: input.source,
+    weatherSource, sourceReason,
     forecastFetchedAtMs: finiteOrNull(input.forecastFetchedAtMs),
     thresholds: { ...input.thresholds },
+    ruleFingerprint, salonProfile,
+    windowCount: windows.length,
+    referenceWindowCount: windows.filter(
+      (w) => w.start - input.computedAtMs >= REFERENCE_MIN_LEAD_MS).length,
+    mode2WindowCount: windows.filter((w) => w.mode >= 2).length,
     appVersion: input.appVersion,
     appBuild: finiteOrNull(input.appBuild),
     historyAgeMs: finiteOrNull(input.historyAgeMs),
@@ -203,8 +267,19 @@ export function buildDecisionJournal(input: BuildDecisionJournalInput): Decision
     salonTempC: w.salonTempC,
     salonRhPct: w.salonRhPct,
     nominalAirflowM3h: w.nominalAirflow,
+    category: w.category,
+    blockerCategories: w.mode === 1 ? [w.category] : [],
+    pause: w.category === 'pause' || w.category === 'sortie',
+    outdoorHaGm3: w.outdoorHaGm3,
+    salonHaGm3: w.salonHaGm3,
+    salonDecisionTempC: w.salonDecisionTempC,
+    salonProfileCountMin: w.salonProfileCountMin,
+    salonProfileHoursUsed: w.salonProfileHoursUsed,
+    hoursCount: w.hoursCount,
+    outcome: 'en_attente' as const,
     confirmed: null,
     confirmationReadingAtMs: null,
+    confirmationMeasurementId: null,
     modeApplied: null,
     p0TempC: null,
     p1TempC: null,
@@ -224,11 +299,11 @@ export function mergeDecisionJournal(
   const lines = new Map<string, DecisionSlotLine>();
   for (const line of [...current.lines, ...incoming.lines]) {
     const existing = lines.get(line.lineId);
-    // Une confirmation a posteriori remplace la ligne non confirmée,
-    // jamais l'inverse.
-    if (!existing || (existing.confirmed === null && line.confirmed !== null)) {
-      lines.set(line.lineId, line);
-    }
+    // Confirmation > absent > en attente, jamais l'inverse.
+    const rank = (l: DecisionSlotLine): number =>
+      l.outcome === 'confirme' || l.outcome === 'non_confirme' ? 2
+        : l.outcome === 'absent' ? 1 : 0;
+    if (!existing || rank(line) > rank(existing)) lines.set(line.lineId, line);
   }
   return {
     executions: [...executions.values()].sort((a, b) => a.computedAtMs - b.computedAtMs),
@@ -239,6 +314,7 @@ export function mergeDecisionJournal(
 export interface ConfirmationInput {
   confirmed: boolean;
   readingAtMs: number;
+  measurementId?: string | null;
   modeApplied: number | null;
   p0TempC: number | null;
   p1TempC: number | null;
@@ -258,8 +334,10 @@ export function confirmDecisionLine(
   }
   return {
     ...line,
+    outcome: input.confirmed ? 'confirme' as const : 'non_confirme' as const,
     confirmed: input.confirmed,
     confirmationReadingAtMs: input.readingAtMs,
+    confirmationMeasurementId: input.measurementId ?? null,
     modeApplied: finiteOrNull(input.modeApplied),
     p0TempC: finiteOrNull(input.p0TempC),
     p1TempC: finiteOrNull(input.p1TempC),
@@ -267,8 +345,21 @@ export function confirmDecisionLine(
   };
 }
 
+/**
+ * Marque absent seulement après la fenêtre ±30 min passée sans relevé.
+ * À la borne exacte, encore en attente : un relevé à +30 min reste valide.
+ */
+export function markAbsentDecisionLine(
+  line: DecisionSlotLine, nowMs: number,
+): DecisionSlotLine {
+  if (line.outcome !== 'en_attente' || !Number.isFinite(nowMs)
+    || nowMs <= line.startMs + CONFIRMATION_TOLERANCE_MS) return line;
+  return { ...line, outcome: 'absent' as const };
+}
+
 export interface ProgrammeJournalContext {
   computedAtMs: number;
+  weatherSource?: string;
   forecastFetchedAtMs: number | null;
   thresholds: TrialThresholds;
   appVersion: string | null;
@@ -278,9 +369,8 @@ export interface ProgrammeJournalContext {
 }
 
 /**
- * Adaptateur programme réel -> journal. Toujours pur et non branché :
- * l'appelant futur devra décider quand persister, afficher le mode
- * dégradé et prouver l'export sur téléphone.
+ * Adaptateur programme réel -> journal. Pur : l'appelant (App)
+ * persiste, affiche le mode dégradé et déduplique par executionId.
  */
 export function buildDecisionJournalFromProgramme(
   programme: DailyProgramme, context: ProgrammeJournalContext,
@@ -288,6 +378,10 @@ export function buildDecisionJournalFromProgramme(
   return buildDecisionJournal({
     computedAtMs: context.computedAtMs,
     source: programme.source,
+    weatherSource: context.weatherSource
+      ?? (programme.source === 'meteo' ? 'open-meteo' : 'historique'),
+    sourceReason: programme.sourceReason,
+    salonProfile: programme.salonProfile,
     forecastFetchedAtMs: programme.source === 'meteo'
       ? context.forecastFetchedAtMs : null,
     thresholds: context.thresholds,
@@ -325,11 +419,97 @@ export function confirmDecisionLineFromRecords(
   return confirmDecisionLine(line, {
     confirmed,
     readingAtMs: nearest.t,
+    measurementId: `${nearest.t}:${nearest.mode ?? 'inconnu'}:${nearest.source}`,
     modeApplied: nearest.mode,
     p0TempC: nearest.probeTemp,
     p1TempC: nearest.incomingTemp,
     preheatRatePct: nearest.preheatDutyPct,
   });
+}
+
+/**
+ * Résolution a posteriori de tout le journal, pure et idempotente.
+ *
+ * Une ligne n'est résolue que fenêtre ±30 min fermée (maintenant
+ * strictement après début + 30 min) : avant, un relevé plus proche
+ * peut encore arriver et changer le relevé choisi. Le relevé retenu
+ * est le plus proche du début parmi les relevés complets (salon et
+ * entrant, température et HR, ΔHA calculable) ; un relevé incomplet
+ * ne vaut ni favorable ni défavorable et ne bloque pas un relevé
+ * complet voisin dans la fenêtre. Sans relevé complet dans la
+ * fenêtre : absent. Une ligne déjà absente est re-résolue si
+ * l'historique téléchargé plus tard apporte le relevé : absent
+ * monte en confirme/non_confirme, jamais l'inverse, et une ligne
+ * confirmée ne bouge plus.
+ *
+ * « Confirme » recalcute les conditions d'entrée instantanées sur le
+ * relevé retenu avec les seuils gelés dans l'exécution annoncée,
+ * jamais les seuils courants : ligne mode ≥ 2 confirmée si les
+ * conditions sont remplies, ligne mode 1 confirmée si elles ne le
+ * sont pas. Limite dite : l'état pause éventuel au début du
+ * créneau n'est pas connu du journal, la confirmation juge les
+ * conditions instantanées hors pause. Exécution introuvable (seuils
+ * gelés inconnus) : ligne laissée telle quelle, rien supposé.
+ */
+export function resolveDecisionJournal(
+  journal: DecisionJournal,
+  records: readonly VmiRecord[],
+  nowMs: number,
+): DecisionJournal {
+  if (!Number.isFinite(nowMs)) return journal;
+  const executions = new Map(journal.executions.map((e) => [e.executionId, e]));
+  let changed = false;
+  const lines = journal.lines.map((line) => {
+    if (line.outcome === 'confirme' || line.outcome === 'non_confirme') return line;
+    if (nowMs <= line.startMs + CONFIRMATION_TOLERANCE_MS) return line;
+    const execution = executions.get(line.executionId);
+    if (!execution) return line;
+    let nearest: VmiRecord | null = null;
+    let nearestDeltaHa: number | null = null;
+    for (const record of records) {
+      if (!Number.isFinite(record.t)
+        || Math.abs(record.t - line.startMs) > CONFIRMATION_TOLERANCE_MS) continue;
+      if (record.salonTemp === null || record.salonHumidity === null
+        || record.incomingTemp === null || record.incomingHumidity === null) continue;
+      const salonHa = absoluteHumidity(record.salonTemp, record.salonHumidity);
+      const incomingHa = absoluteHumidity(record.incomingTemp, record.incomingHumidity);
+      if (salonHa === null || incomingHa === null) continue;
+      const distance = Math.abs(record.t - line.startMs);
+      if (!nearest || distance < Math.abs(nearest.t - line.startMs)
+        || (distance === Math.abs(nearest.t - line.startMs) && record.t < nearest.t)) {
+        nearest = record;
+        nearestDeltaHa = salonHa - incomingHa;
+      }
+    }
+    if (!nearest) {
+      const absent = markAbsentDecisionLine(
+        { ...line, outcome: 'en_attente' as const }, nowMs);
+      if (absent.outcome !== line.outcome) changed = true;
+      return absent;
+    }
+    const thresholds = execution.thresholds;
+    const entryMet = conditionsEntreeInstantaneesRemplies({
+      t: nearest.t,
+      salonTempC: nearest.salonTemp,
+      salonRhPct: nearest.salonHumidity,
+      incomingTempC: nearest.incomingTemp,
+      incomingRhPct: nearest.incomingHumidity,
+      deltaHa: nearestDeltaHa,
+      seasonCode: nearest.seasonCode,
+    }, {
+      salonExitTempC: thresholds.minSalonTempC,
+      outdoorExitTempC: thresholds.minOutdoorTempC,
+      salonRhAlertPct: thresholds.maxSalonRhPct,
+      incomingSaturationRhPct: thresholds.maxIncomingRhPct,
+      mode3DeltaHa: thresholds.mode3DeltaHa,
+    });
+    const resolved = confirmDecisionLineFromRecords(
+      { ...line, outcome: 'en_attente' as const }, [nearest],
+      line.mode >= 2 ? entryMet : !entryMet);
+    if (resolved.outcome !== line.outcome) changed = true;
+    return resolved;
+  });
+  return changed ? { executions: journal.executions, lines } : journal;
 }
 
 const isRecord = (v: unknown): v is Record<string, unknown> =>
@@ -346,7 +526,15 @@ export function isDecisionSlotLine(value: unknown): value is DecisionSlotLine {
     && (value.mode === 1 || value.mode === 2 || value.mode === 3)
     && (value.categorie === 'franche' || value.categorie === 'limite' || value.categorie === 'mode1')
     && typeof value.reference === 'boolean'
-    && typeof value.headline === 'string';
+    && typeof value.headline === 'string'
+    && typeof value.category === 'string'
+    && Array.isArray(value.blockerCategories)
+    && typeof value.pause === 'boolean'
+    && (value.outcome === 'en_attente' || value.outcome === 'confirme'
+      || value.outcome === 'non_confirme' || value.outcome === 'absent')
+    && Number.isFinite(value.salonProfileCountMin)
+    && Number.isFinite(value.salonProfileHoursUsed)
+    && Number.isFinite(value.hoursCount);
 }
 
 export function isDecisionExecution(value: unknown): value is DecisionExecution {
@@ -355,6 +543,13 @@ export function isDecisionExecution(value: unknown): value is DecisionExecution 
     && typeof value.executionId === 'string'
     && Number.isFinite(value.computedAtMs)
     && (value.source === 'meteo' || value.source === 'historique')
+    && typeof value.weatherSource === 'string'
+    && typeof value.sourceReason === 'string'
+    && typeof value.ruleFingerprint === 'string'
+    && Array.isArray(value.salonProfile)
+    && Number.isFinite(value.windowCount)
+    && Number.isFinite(value.referenceWindowCount)
+    && Number.isFinite(value.mode2WindowCount)
     && isRecord(value.thresholds)
     && isRecord(value.stock)
     && Array.isArray(value.blockers);
@@ -381,7 +576,9 @@ export function decisionJournalJson(journal: DecisionJournal): string {
     timeZone: 'Europe/Paris',
     definitions: {
       reference: 'annonce calculée au moins 3 h avant le début du créneau',
-      confirmation: 'relevé à ±30 min du début du créneau',
+      confirmation: 'relevé à ±30 min du début du créneau, bornes incluses',
+      outcome: 'en_attente, confirme, non_confirme, absent seulement après la fenêtre ±30 min sans relevé',
+      frozenFields: 'source météo, humidités absolues prévues, profil salon horaire, température de décision, relevés par heure, empreinte de la règle, bloqueurs par ligne, pause, dénominateurs',
       categorie: 'franche/limite du moteur, marge large/marge juste à l’écran seulement',
     },
     executions: journal.executions,
@@ -402,14 +599,20 @@ export function decisionJournalCsv(journal: DecisionJournal): string {
     'line_id', 'execution_id', 'annonce_iso_paris', 'debut_iso_paris', 'fin_iso_paris',
     'mode', 'categorie', 'reference', 'delta_ha_prevu_g_m3', 'exterieur_prevu_C',
     'exterieur_prevu_hr_pct', 'salon_prevu_C', 'salon_prevu_hr_pct',
-    'debit_nominal_m3_h', 'confirme', 'mode_applique', 'p0_C', 'p1_C',
+    'debit_nominal_m3_h', 'categorie_blocage', 'pause', 'ha_dehors_prevue_g_m3',
+    'ha_salon_prevue_g_m3', 'salon_decision_C', 'profil_releves_min',
+    'profil_heures_utilisees', 'heures_creneau', 'resultat', 'confirme',
+    'mesure_confirmation_id', 'mode_applique', 'p0_C', 'p1_C',
     'prechauffage_taux_pct', 'phrase',
   ];
   const rows = journal.lines.map((l) => [
     l.lineId, l.executionId, l.announcedAtIsoParis, l.startIsoParis, l.endIsoParis,
     l.mode, l.categorie, l.reference, l.expectedDeltaHa, l.outdoorTempC,
     l.outdoorRhPct, l.salonTempC, l.salonRhPct, l.nominalAirflowM3h,
-    l.confirmed, l.modeApplied, l.p0TempC, l.p1TempC, l.preheatRatePct, l.headline,
+    l.category, l.pause, l.outdoorHaGm3, l.salonHaGm3, l.salonDecisionTempC,
+    l.salonProfileCountMin, l.salonProfileHoursUsed, l.hoursCount, l.outcome,
+    l.confirmed, l.confirmationMeasurementId, l.modeApplied, l.p0TempC,
+    l.p1TempC, l.preheatRatePct, l.headline,
   ].map(csvCell).join(';'));
   return `\uFEFF${[header.join(';'), ...rows].join('\n')}\n`;
 }
