@@ -49,10 +49,13 @@
 
     <uses-permission android:name="android.permission.INTERNET" />
     <!-- Le plugin BLE fusionne une localisation grossière sans plafond :
-         retirée, le scan est neverForLocation. -->
+         remplacée par la même, plafonnée à Android 11 comme la fine
+         ci-dessous (lint CoarseFineLocation exige les deux ensemble) ;
+         au-delà, le scan est neverForLocation. -->
     <uses-permission
         android:name="android.permission.ACCESS_COARSE_LOCATION"
-        tools:node="remove" />
+        android:maxSdkVersion="30"
+        tools:node="replace" />
     <!-- Bluetooth LE natif (VMI) : scan sans dérivation de localisation. -->
     <uses-permission
         android:name="android.permission.BLUETOOTH_SCAN"
