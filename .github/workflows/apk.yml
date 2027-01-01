@@ -66,7 +66,7 @@ jobs:
         run: |
           test -n "$ANDROID_KEYSTORE_PASSWORD"
           test -n "$ANDROID_KEY_ALIAS"
-          gradle assembleRelease \
+          gradle :app:testDebugUnitTest assembleRelease \
             -PVMI3_STORE_FILE="$RUNNER_TEMP/vmi3-release.keystore" \
             -PVMI3_STORE_PASSWORD="$ANDROID_KEYSTORE_PASSWORD" \
             -PVMI3_KEY_ALIAS="$ANDROID_KEY_ALIAS"

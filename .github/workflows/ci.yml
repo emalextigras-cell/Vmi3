@@ -69,4 +69,4 @@ jobs:
       - run: npx cap sync android
       - name: Construction et lint Android natif
         working-directory: android
-        run: gradle :app:assembleDebug :app:lintDebug
+        run: gradle :app:testDebugUnitTest :app:assembleDebug :app:lintDebug

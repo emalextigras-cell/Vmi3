@@ -118,8 +118,13 @@ public class Vmi3NativePlugin extends Plugin {
     @PluginMethod
     public void downloadAndInstall(PluginCall call) {
         final String url = call.getString("url");
-        final Long expectedVersionCode = call.getLong("expectedVersionCode");
-        if (expectedVersionCode == null || expectedVersionCode <= 0) {
+        // Pas call.getLong : Capacitor livre 163 comme Integer et getLong
+        // rend alors null. ExpectedVersionCode accepte Integer et Long,
+        // refuse tout le reste (voir son test).
+        final Long expectedVersionCode = ExpectedVersionCode.parse(
+            call.getData().opt("expectedVersionCode")
+        );
+        if (expectedVersionCode == null) {
             call.reject("Version attendue de la mise à jour manquante, installation annulée.", "INVALID_APK");
             return;
         }
