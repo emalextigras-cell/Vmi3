@@ -761,7 +761,14 @@ public class Vmi3NativePlugin extends Plugin {
         File[] files = dir.listFiles();
         if (files == null) return;
         long cutoff = System.currentTimeMillis() - 7L * 24L * 60L * 60L * 1000L;
-        Arrays.sort(files, Comparator.comparingLong(File::lastModified).reversed());
+        // Tri décroissant par date, sans Comparator.comparingLong
+        // (API 24) : minSdk 23, lint CI en erreur le 1er janv. 2027.
+        Arrays.sort(files, new Comparator<File>() {
+            @Override
+            public int compare(File a, File b) {
+                return Long.compare(b.lastModified(), a.lastModified());
+            }
+        });
         // Le fichier courant compte dans les 20 : sinon on gardait
         // 20 autres fichiers plus le courant, soit 21 au total.
         int kept = 0;
