@@ -1,7 +1,7 @@
 {
   "dependencies": {
     "@capacitor-community/bluetooth-le": "^7.3.2",
-    "@capacitor/android": "^7.6.11",
+    "@capacitor/android": "^9.2.1",
     "@capacitor/core": "^7.6.11",
     "react": "^19.1.0",
     "react-dom": "^19.1.0"
