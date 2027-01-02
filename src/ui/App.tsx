@@ -39,7 +39,7 @@ import {
 import { buildAssistantSummary } from '../domain/assistant';
 import { codeAlerts, motorTrend } from '../domain/surveillance';
 import {
-  applyAnalysisFloor, fetchForecast, loadAnalysisFloor, loadThresholds,
+  applyAnalysisFloor, fetchForecast, loadAnalysisFloor, loadThresholds, shouldRefreshForecast,
   regulationSummary, saveAnalysisFloor, saveThresholds, thresholdsDifferFromFrozenBase,
   type AnalysisFloor, type Forecast,
 } from '../domain/regulation';
@@ -178,11 +178,33 @@ export function App(): React.JSX.Element {
   };
 
   useEffect(() => session.subscribe(setSnap), [session]);
-  // Météo Open-Meteo à l'ouverture (Saint-Saud-Lacoussière) : seules les
+  // Météo Open-Meteo à l'ouverture puis au retour au premier plan si
+  // la prévision a plus de 3 h (suites audit 02/01/2027) : seules les
   // coordonnées de la commune sortent du téléphone. Sans réseau, le
-  // programme journalier retombe sur l'historique seul, dit dans l'UI.
+  // programme journalier retombe sur l'historique seul, dit dans l'UI ;
+  // un échec ne remplace jamais une prévision déjà récupérée.
+  const forecastRef = useRef<Forecast | null>(null);
+  const forecastAttemptRef = useRef<number | null>(null);
+  const forecastInFlightRef = useRef(false);
   useEffect(() => {
-    void fetchForecast().then((result) => { setForecast(result); setForecastTried(true); });
+    const refresh = (): void => {
+      if (document.visibilityState !== 'visible' || forecastInFlightRef.current) return;
+      if (!shouldRefreshForecast(
+        forecastRef.current?.fetchedAt ?? null, forecastAttemptRef.current, Date.now())) return;
+      forecastInFlightRef.current = true;
+      forecastAttemptRef.current = Date.now();
+      void fetchForecast().then((result) => {
+        if (result !== null) { forecastRef.current = result; setForecast(result); }
+        setForecastTried(true);
+      }).finally(() => { forecastInFlightRef.current = false; });
+    };
+    refresh();
+    document.addEventListener('visibilitychange', refresh);
+    window.addEventListener('focus', refresh);
+    return () => {
+      document.removeEventListener('visibilitychange', refresh);
+      window.removeEventListener('focus', refresh);
+    };
   }, []);
   useEffect(() => {
     void loadImportedRecords().then((loaded) => {

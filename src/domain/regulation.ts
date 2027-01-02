@@ -364,6 +364,19 @@ export function parseOpenMeteo(json: unknown, fetchedAt = Date.now()): Forecast 
 /** Délai maximal de récupération météo : au-delà, repli historique. */
 export const FORECAST_TIMEOUT_MS = 10_000;
 
+/** Rechargement météo au retour au premier plan : seulement si la
+ * prévision récupérée a plus de 3 h (borne exacte non incluse), ou
+ * si aucun essai n'a encore eu lieu. Un échec récent ne relance pas
+ * en boucle : nouvel essai au plus tôt 15 min après le dernier. */
+export const FORECAST_REFRESH_AFTER_MS = 3 * 3_600_000;
+export const FORECAST_RETRY_AFTER_MS = 15 * 60_000;
+export function shouldRefreshForecast(
+  fetchedAt: number | null, lastAttemptAt: number | null, now: number,
+): boolean {
+  if (fetchedAt !== null) return now - fetchedAt > FORECAST_REFRESH_AFTER_MS;
+  return lastAttemptAt === null || now - lastAttemptAt >= FORECAST_RETRY_AFTER_MS;
+}
+
 /** Récupère les prévisions ; null sans réseau, réponse invalide ou
  * délai dépassé (le programme retombe alors sur l'historique seul,
  * dit explicitement, au lieu de rester « en cours » indéfiniment). */

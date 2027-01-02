@@ -6,7 +6,7 @@ décision explicite, expurgation et relecture humaine des données
 personnelles, habitudes, dates et décisions internes.
 
 Conseil seulement, aucun pilotage : lecture et compréhension d'une VMI Ventilairsec Purevent, Alexis choisit le mode.
-État daté à lire d'abord : docs/etat-2026-12-28.md, prochaine échéance essai build 159 retour Alexis puis journal avant 15/01/2027.
+État daté à lire d'abord : docs/etat-2026-12-28.md (historique). Mise à jour 02/01/2027 : journal en service depuis le 01/01/2027 (build 164), observation gelée jusqu'au 31/03/2027, workflow APK en déclenchement manuel seul, lots 4 à 6 en attente de décision.
 
 Lecteur visé : Alexis Malgras, propriétaire de la VMI, ou Blob, son
 assistant, ayant tout oublié, en mars 2027 ou 2028.
@@ -60,7 +60,7 @@ Index stable, état daté séparé : docs/etat-2026-12-28.md
 - En vigueur : isolation processus, docs/audit-isolation-flood-2026-12-15.md
 - En vigueur : points restants, docs/audit-points-restants-2026-12-17.md
 - En vigueur : audit du 20/12/2026, docs/audit-2026-12-20.md, lots données, états faux, usage quotidien, Android/maintenance ; lot 1 publié build 158, lot 2 publié build 159 essai complet en attente retour Alexis, lots 3 et 4 faits en local non publiés
-- Proposition non en vigueur : workflow APK release signé, docs/workflow-apk-github-actions.md ; aucun apk.yml présent au 28/12/2026, CI locale en APK debug de contrôle seulement, sans signature release ni Release. Dependabot mensuel npm et GitHub Actions confirmé dans le dépôt local, fiche docs/permissions-ci-et-dependances.md
+- Historique remplacé : proposition workflow APK, docs/workflow-apk-github-actions.md ; chaîne réelle en vigueur dans .github/workflows/apk.yml, déclenchement manuel seul depuis le 02/01/2027, contrôles avant publication. Dependabot mensuel npm et GitHub Actions confirmé dans le dépôt local, fiche docs/permissions-ci-et-dependances.md
 - En vigueur : permissions, docs/permissions-ci-et-dependances.md
 - En vigueur : README.md, présentation
 - Historique : navigation 4 onglets, docs/navigation-4-onglets-inventaire.md, utile

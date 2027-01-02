@@ -1,4 +1,12 @@
-# Proposition de workflow GitHub Actions — APK release signé (non en vigueur)
+# Workflow GitHub Actions — APK release signé
+
+> **Mise à jour 02/01/2027, ce document est historique.** La chaîne
+> existe désormais dans `.github/workflows/apk.yml`, en déclenchement
+> **manuel seul** depuis le 02/01/2027 (aucun push ne publie d'APK),
+> avec contrôles complets avant publication et écriture limitée au
+> job APK. La proposition ci-dessous (push automatique, contenu YAML
+> d'époque) est **remplacée** : ne pas la suivre, lire le workflow
+> réel et le README. Le reste est conservé comme trace datée.
 
 > Proposition non en vigueur au 28/12/2026 : aucun fichier
 > `.github/workflows/apk.yml` n'est présent dans ce dépôt, et aucun

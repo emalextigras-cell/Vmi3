@@ -126,3 +126,14 @@ describe('lot usage : identité, compteurs et chargement', () => {
     expect(donnees).toContain('disabled={dataBusy || dataLoading}');
   });
 });
+
+describe('suites audit 02/01/2027 : météo premier plan', () => {
+  it('rechargement borné branché, échec sans écrasement', () => {
+    const app = source('./App.tsx');
+    expect(app).toContain('shouldRefreshForecast(');
+    expect(app).toContain("document.addEventListener('visibilitychange', refresh)");
+    expect(app).toContain('if (result !== null) { forecastRef.current = result; setForecast(result); }');
+    expect(source('./tabs/RegulationSection.tsx'))
+      .toContain('rechargée au retour au premier plan si elle a plus de 3 h');
+  });
+});

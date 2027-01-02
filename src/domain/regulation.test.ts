@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { VmiRecord } from './records';
 import { prepareRows } from './quality';
 import {
-  applyAnalysisFloor, commitThresholds, dailyProgramme, fetchForecast, forecastAgeLabel, nominalAirflow,
+  applyAnalysisFloor, commitThresholds, dailyProgramme, fetchForecast, forecastAgeLabel, shouldRefreshForecast, nominalAirflow,
   parseAnalysisFloor, parseOpenMeteo, parseThresholds,
   regulationSummary, startVerdict, summarizeBySeasonMode,
   thresholdsDifferFromFrozenBase, thresholdsToDraft, validateThresholdDraft,
@@ -120,6 +120,15 @@ describe('météo Open-Meteo', () => {
           reject(new DOMException('aborted', 'AbortError')));
       })) as typeof fetch;
     await expect(fetchForecast(hanging, 20)).resolves.toBeNull();
+  });
+
+  it('rechargement premier plan : plus de 3 h, borne exacte exclue, échec borné', () => {
+    expect(shouldRefreshForecast(base, base, base + 3 * H)).toBe(false);
+    expect(shouldRefreshForecast(base, base, base + 3 * H + 1)).toBe(true);
+    expect(shouldRefreshForecast(base, base, base + H)).toBe(false);
+    expect(shouldRefreshForecast(null, null, base)).toBe(true);
+    expect(shouldRefreshForecast(null, base, base + 14 * 60_000)).toBe(false);
+    expect(shouldRefreshForecast(null, base, base + 15 * 60_000)).toBe(true);
   });
 });
 
