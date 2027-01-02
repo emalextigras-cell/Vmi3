@@ -1,6 +1,6 @@
 /**
  * Analyses hygrométrique, temporelle, fonctionnement, énergie, hebdomadaire.
- * Reprises de Vmi2 après audit (voir docs/inventaire-ecart-vmi2-vmi3.md) :
+ * Reprises de Vmi2 après audit :
  * - interpolation ΔHA bornée à 2 h, trous jamais extrapolés ;
  * - médiane des médianes journalières, jours communs pour comparer ;
  * - seuil ΔHA ±1 g/m³ de l'ordre de l'incertitude des sondes : verdicts en

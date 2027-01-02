@@ -18,8 +18,8 @@ android {
     }
     signingConfigs {
         release {
-            // Propriétés injectées par la CI depuis les secrets GitHub
-            // (voir docs/workflow-apk-github-actions.md). Sans elles, le
+            // Propriétés injectées par la CI depuis les secrets GitHub.
+            // Sans elles, le
             // build release reste non signé et le debug local fonctionne.
             if (project.hasProperty('VMI3_STORE_FILE')) {
                 storeFile file(project.property('VMI3_STORE_FILE'))

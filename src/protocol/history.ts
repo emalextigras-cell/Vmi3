@@ -1,9 +1,7 @@
 /**
  * Protocole historique VMI — pur, sans navigateur ni React.
- * Vérifié le 2026-12-12 contre la capture BTSnoop VMI+ d'Alexis et
- * l'implémentation Vmi2 (bluetooth-decoder.js, bluetooth-history-stream.js,
- * bluetooth-runtime.js, sync.js) : concordance complète, voir
- * docs/btsnoop-vmiplus-analyse.md.
+ * Vérifié le 2026-12-12 contre une capture BTSnoop VMI+ et
+ * l'implémentation Vmi2 : concordance complète.
  *
  * Séquence : registre 0x2C → réponse 0x50 ; 0x20 → 0x04 compteur de lignes
  * annoncées ; 0x22 → flood de trames 0x30 sans acquittement ni pagination.

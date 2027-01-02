@@ -20,9 +20,9 @@ firmware peut différer, les écarts rapportés aident le projet.
   Bluetooth ; sur certains téléphones la reconnexion web coince,
   l'APK natif contourne.
 - Documentation publique : protocole et niveaux de preuve dans
-  `docs/protocole-public.md`. L'index de reprise interne n'est pas une
-  documentation contributeur ; sa publication éventuelle demande une
-  décision et une relecture séparées.
+  `docs/protocole-public.md`, règle du mode 2 dans
+  `docs/regle-mode2-2026-12-18.md`. Les notes de travail internes
+  ne sont pas publiées dans ce dépôt.
 
 - Android natif et version web secondaire.
 - Tests automatisés, dont des rejeux sur diagnostics réels et des

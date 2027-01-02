@@ -66,10 +66,8 @@ const BUSY: Record<SessionSnapshot['status'], boolean> = {
   discovering: true, 'enabling-notifications': true, connected: false,
   degraded: false, retrying: true, disconnecting: true, error: false,
 };
-// Navigation 4 onglets (demande Alexis 15/12/2026) : Accueil fusionne
-// Direct + Diagnostic (replié), Historique fusionne Données,
-// Graphiques plein onglet. Aucun bloc supprimé : inventaire dans
-// docs/navigation-4-onglets-inventaire.md.
+// Navigation 4 onglets : Accueil fusionne Direct + Diagnostic
+// (replié), Historique fusionne Données, Graphiques plein onglet.
 const TABS = [
   { id: 'accueil', label: 'Accueil' },
   { id: 'graphiques', label: 'Graphiques' },
