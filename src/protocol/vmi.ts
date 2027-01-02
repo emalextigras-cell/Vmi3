@@ -29,9 +29,15 @@ function assertByte(name: string, value: number): void {
   }
 }
 
+/** Seules écritures autorisées : lectures 3/6/7 et historique, valeur 0. */
+export const COMMAND_REGISTER_ALLOWLIST = [3, 6, 7, 0x20, 0x22, 0x2c] as const;
+
 export function commandFrame(register: number, value: number): Uint8Array<ArrayBuffer> {
   assertByte('register', register);
   assertByte('value', value);
+  if (!(COMMAND_REGISTER_ALLOWLIST as readonly number[]).includes(register) || value !== 0) {
+    throw new RangeError('écriture Bluetooth hors liste autorisée (lecture/historique, valeur 0)');
+  }
   const d = [0xa5, 0xb6, 0x10, 0x06, 0x05, register, 0, 0, 0, value];
   return new Uint8Array([...d, crc(d)]);
 }

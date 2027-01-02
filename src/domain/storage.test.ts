@@ -5,8 +5,8 @@ import {
 } from './history';
 import type { VmiRecord } from './records';
 import {
-  appendClockJournalEntry, backupExportGate, base64ToBuffer, bufferToBase64, clearBleHistory,
-  CLOCK_JOURNAL_INVALID_ORIGINAL_KEY, getArchive, listArchives, loadBleHistory,
+  appendClockJournalEntry, appendDecisionJournal, backupExportGate, base64ToBuffer, bufferToBase64, clearBleHistory,
+  CLOCK_JOURNAL_INVALID_ORIGINAL_KEY, DECISION_JOURNAL_INVALID_ORIGINAL_KEY, getArchive, loadDecisionJournal, listArchives, loadBleHistory,
   loadClockJournal, loadClockJournalStrict, loadImportedRecords,
   mergeClockJournal, repairClockJournal, requestPersistentStorage, saveArchive,
   saveBleHistoryRows,
@@ -902,5 +902,26 @@ describe('journal d’horloge : aucune perte silencieuse, réparation conservant
       ok: true, entries: [entry(1_000), entry(2_000)], discarded: 1,
     });
     expect(await loadClockJournal()).toEqual([entry(1_000), entry(2_000)]);
+  });
+});
+
+describe('journal décisions : copie brute avant écrasement', () => {
+  it('entrées invalides conservées telles quelles, valides fusionnées', async () => {
+    const fake = installFakeIndexedDb();
+    await saveImportedRecords([]);
+    const raw = { executions: [{ schema: 99, note: 'futur' }], lines: [null] };
+    fake.db.stores.get('kv')?.set('decision-logs-v1', raw);
+    const result = await appendDecisionJournal({ executions: [], lines: [] });
+    expect(result.ok).toBe(true);
+    expect(result.discarded).toBe(2);
+    expect(fake.db.stores.get('kv')?.get(DECISION_JOURNAL_INVALID_ORIGINAL_KEY)).toEqual(raw);
+    expect((await loadDecisionJournal()).journal).toEqual({ executions: [], lines: [] });
+  });
+  it('voisin sain : journal valide, aucune copie brute créée', async () => {
+    const fake = installFakeIndexedDb();
+    await saveImportedRecords([]);
+    fake.db.stores.get('kv')?.set('decision-logs-v1', { executions: [], lines: [] });
+    expect((await appendDecisionJournal({ executions: [], lines: [] })).ok).toBe(true);
+    expect(fake.db.stores.get('kv')?.has(DECISION_JOURNAL_INVALID_ORIGINAL_KEY)).toBe(false);
   });
 });

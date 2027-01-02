@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   buildDecisionJournal, buildDecisionJournalFromProgramme, confirmDecisionLine, confirmDecisionLineFromRecords, decisionJournalCsv, decisionJournalExportFiles,
   decisionJournalJson, isDecisionSlotLine, isoParis, markAbsentDecisionLine, mergeDecisionJournal, parseDecisionJournal,
-  resolveDecisionJournal,
+  referenceLinesForAnalysis, resolveDecisionJournal, ruleFingerprintFor,
   type BuildDecisionJournalInput,
 } from './decision-journal';
 import { DEFAULT_THRESHOLDS, type DailyProgramme, type ProgrammeWindow } from './regulation';
@@ -67,6 +67,29 @@ describe('cœur journal décisions', () => {
       .lines[0]!.reference).toBe(true);
     expect(buildDecisionJournal(input({ computedAtMs: start - 3 * 3_600_000 + 1 }))
       .lines[0]!.reference).toBe(false);
+  });
+
+  it('analyse références : dernière annonce de référence par créneau, lignes gardées', () => {
+    const early = buildDecisionJournal(input({ computedAtMs: start - 5 * 3_600_000 }));
+    const late = buildDecisionJournal(input({
+      computedAtMs: start - 4 * 3_600_000,
+      windows: [window({ mode: 1, category: 'besoin-faible' })],
+    }));
+    const merged = mergeDecisionJournal(early, late);
+    expect(merged.lines.filter((l) => l.reference)).toHaveLength(2);
+    const selected = referenceLinesForAnalysis(merged);
+    expect(selected).toHaveLength(1);
+    expect(selected[0]!.mode).toBe(1);
+    // Voisin sain : un autre créneau garde sa propre référence.
+    const other = buildDecisionJournal(input({ windows: [window({ start: start + 3_600_000, end: start + 4 * 3_600_000 })] }));
+    expect(referenceLinesForAnalysis(mergeDecisionJournal(merged, other))).toHaveLength(2);
+  });
+
+  it('empreinte règle : logique différente, empreinte différente à seuils égaux', () => {
+    const a = ruleFingerprintFor({ ...DEFAULT_THRESHOLDS }, 'logique-a');
+    expect(ruleFingerprintFor({ ...DEFAULT_THRESHOLDS }, 'logique-a')).toBe(a);
+    expect(ruleFingerprintFor({ ...DEFAULT_THRESHOLDS }, 'logique-b')).not.toBe(a);
+    expect(buildDecisionJournal(input()).executions[0]!.ruleFingerprint).toMatch(/^rule-/);
   });
 
   it('catégories franche, limite et mode1 conservées dans le journal', () => {

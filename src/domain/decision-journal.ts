@@ -22,7 +22,7 @@
  */
 import type { DailyProgramme, ProgrammeWindow, SalonHourProfile, TrialThresholds } from './regulation';
 import type { VmiRecord } from './records';
-import { conditionsEntreeInstantaneesRemplies } from './mode2-rule';
+import { conditionsEntreeInstantaneesRemplies, MODE2_RULE_LOGIC_ID } from './mode2-rule';
 import { absoluteHumidity } from './psychrometry';
 
 export const DECISION_JOURNAL_SCHEMA = 2;
@@ -146,6 +146,36 @@ export function executionFingerprint(value: unknown): string {
   return `exec-${hash.toString(16).padStart(8, '0')}`;
 }
 
+/** Empreinte couvrant seuils, délais gelés et logique de règle. */
+export function ruleFingerprintFor(thresholds: TrialThresholds, logicId: string): string {
+  return executionFingerprint({
+    schema: DECISION_JOURNAL_SCHEMA, thresholds, logicId,
+    referenceMinLeadMs: REFERENCE_MIN_LEAD_MS,
+    confirmationToleranceMs: CONFIRMATION_TOLERANCE_MS,
+  }).replace('exec-', 'rule-');
+}
+
+/**
+ * Définition d'analyse des références multiples (2 janv. 2027, avant
+ * bilan) : les lignes écrites ne changent pas, mais pour compter un
+ * créneau on retient la dernière annonce de référence (au moins 3 h
+ * avant le début) pour ce créneau début-fin. Égalité d'heure : plus
+ * grand lineId, déterministe.
+ */
+export function referenceLinesForAnalysis(journal: DecisionJournal): DecisionSlotLine[] {
+  const bySlot = new Map<string, DecisionSlotLine>();
+  for (const line of journal.lines) {
+    if (!line.reference) continue;
+    const key = `${line.startMs}:${line.endMs}`;
+    const current = bySlot.get(key);
+    if (!current || line.announcedAtMs > current.announcedAtMs
+      || (line.announcedAtMs === current.announcedAtMs && line.lineId > current.lineId)) {
+      bySlot.set(key, line);
+    }
+  }
+  return [...bySlot.values()].sort((a, b) => a.startMs - b.startMs || a.endMs - b.endMs);
+}
+
 export interface BuildDecisionJournalInput {
   computedAtMs: number;
   source: 'meteo' | 'historique';
@@ -193,11 +223,7 @@ export function buildDecisionJournal(input: BuildDecisionJournalInput): Decision
   const weatherSource = input.weatherSource
     ?? (input.source === 'meteo' ? 'meteo' : 'historique');
   const sourceReason = input.sourceReason ?? '';
-  const ruleFingerprint = executionFingerprint({
-    schema: DECISION_JOURNAL_SCHEMA, thresholds: input.thresholds,
-    referenceMinLeadMs: REFERENCE_MIN_LEAD_MS,
-    confirmationToleranceMs: CONFIRMATION_TOLERANCE_MS,
-  }).replace('exec-', 'rule-');
+  const ruleFingerprint = ruleFingerprintFor(input.thresholds, MODE2_RULE_LOGIC_ID);
   // Identité par contenu annoncé, pas par heure de calcul : le
   // programme est recalculé chaque minute dans Analyses et après
   // chaque redémarrage. Même source, mêmes seuils, mêmes créneaux
@@ -575,7 +601,7 @@ export function decisionJournalJson(journal: DecisionJournal): string {
     schema: DECISION_JOURNAL_SCHEMA,
     timeZone: 'Europe/Paris',
     definitions: {
-      reference: 'annonce calculée au moins 3 h avant le début du créneau',
+      reference: 'annonce calculée au moins 3 h avant le début du créneau ; analyse : dernière annonce de référence par créneau début-fin, lignes toutes conservées',
       confirmation: 'relevé à ±30 min du début du créneau, bornes incluses',
       outcome: 'en_attente, confirme, non_confirme, absent seulement après la fenêtre ±30 min sans relevé',
       frozenFields: 'source météo, humidités absolues prévues, profil salon horaire, température de décision, relevés par heure, empreinte de la règle, bloqueurs par ligne, pause, dénominateurs',

@@ -50,6 +50,9 @@ const CLOCK_JOURNAL_KEY = 'clock-journal-v1';
 export const CLOCK_JOURNAL_INVALID_ORIGINAL_KEY =
   'clock-journal-v1-original-invalide';
 const DECISION_LOGS_KEY = 'decision-logs-v1';
+/** Copie brute intacte avant écrasement si des entrées sont écartées. */
+export const DECISION_JOURNAL_INVALID_ORIGINAL_KEY =
+  'decision-logs-v1-original-invalide';
 const LAST_BACKUP_EXPORT_KEY = 'vmi3-last-backup-export-at';
 /** Ouverture bornée : une base bloquée (autre onglet) ne doit pas pendre l'UI. */
 const OPEN_TIMEOUT_MS = 15_000;
@@ -667,11 +670,11 @@ function sameStoredValue(a: unknown, b: unknown): boolean {
  */
 async function keepInvalidOriginal(
   tx: IDBTransaction, value: unknown,
+  baseKey: string = CLOCK_JOURNAL_INVALID_ORIGINAL_KEY,
+  label = 'journal d’horloge',
 ): Promise<void> {
   for (let i = 1; i <= 100; i++) {
-    const key = i === 1
-      ? CLOCK_JOURNAL_INVALID_ORIGINAL_KEY
-      : `${CLOCK_JOURNAL_INVALID_ORIGINAL_KEY}-${i}`;
+    const key = i === 1 ? baseKey : `${baseKey}-${i}`;
     const existing = await requestToPromise(tx.objectStore('kv').get(key));
     if (existing === undefined) {
       await requestToPromise(tx.objectStore('kv').put(value, key));
@@ -679,7 +682,7 @@ async function keepInvalidOriginal(
     }
     if (sameStoredValue(existing, value)) return;
   }
-  throw new Error('journal d’horloge : aucune clé libre pour conserver l’original invalide');
+  throw new Error(`${label} : aucune clé libre pour conserver l’original invalide`);
 }
 
 /**
@@ -823,16 +826,22 @@ async function saveDecisionJournalRaw(
 ): Promise<{ ok: boolean }> {
   try {
     await transact(['kv'], 'readwrite', async (tx) => {
-      tx.objectStore('kv').put(journal, DECISION_LOGS_KEY);
+      const existing = await requestToPromise(
+        tx.objectStore('kv').get(DECISION_LOGS_KEY));
+      if (existing !== undefined && parseDecisionJournal(existing).discarded > 0) {
+        await keepInvalidOriginal(
+          tx, existing, DECISION_JOURNAL_INVALID_ORIGINAL_KEY, 'journal décisions');
+      }
+      await requestToPromise(tx.objectStore('kv').put(journal, DECISION_LOGS_KEY));
     });
     return { ok: true };
   } catch { return { ok: false }; }
 }
 
 /**
- * Fusionne puis enregistre. Si la lecture échoue, on n'écrase pas un
- * journal existant illisible : ok=false, mode dégradé affiché par
- * l'appelant, rien n'est écrasé.
+ * Fusionne puis enregistre. Entrées existantes invalides : copie brute
+ * intacte sous DECISION_JOURNAL_INVALID_ORIGINAL_KEY dans la même
+ * transaction, avant écrasement, jamais de perte silencieuse.
  */
 export function saveDecisionJournal(
   journal: DecisionJournal,
@@ -844,10 +853,25 @@ export function appendDecisionJournal(
   incoming: DecisionJournal,
 ): Promise<{ ok: boolean; journal: DecisionJournal; discarded: number }> {
   return decisionJournalQueue.run(async () => {
-    const loaded = await loadDecisionJournalRaw();
-    if (!loaded.ok) return { ok: false, journal: incoming, discarded: 0 };
-    const journal = mergeDecisionJournal(loaded.journal, incoming);
-    const saved = await saveDecisionJournalRaw(journal);
-    return { ok: saved.ok, journal, discarded: loaded.discarded };
+    let computed: DecisionJournal | null = null;
+    let discarded = 0;
+    try {
+      const journal = await transact(['kv'], 'readwrite', async (tx) => {
+        const existing = await requestToPromise(
+          tx.objectStore('kv').get(DECISION_LOGS_KEY));
+        const parsed = parseDecisionJournal(existing);
+        discarded = parsed.discarded;
+        computed = mergeDecisionJournal(parsed.journal, incoming);
+        if (existing !== undefined && discarded > 0) {
+          await keepInvalidOriginal(
+            tx, existing, DECISION_JOURNAL_INVALID_ORIGINAL_KEY, 'journal décisions');
+        }
+        await requestToPromise(tx.objectStore('kv').put(computed, DECISION_LOGS_KEY));
+        return computed;
+      });
+      return { ok: true, journal, discarded };
+    } catch {
+      return { ok: false, journal: computed ?? incoming, discarded };
+    }
   });
 }

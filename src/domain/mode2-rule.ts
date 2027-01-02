@@ -6,7 +6,8 @@
  *
  * Entrée : besoin HR salon ≥ 50 % (sortie 45 %), ΔHA ≥
  * max(1,0 ; 0,09 × |ΔT|), salon ≥ seuil réglable + 0,5 °C,
- * extérieur ≥ seuil réglable + 1 °C (6 °C par défaut).
+ * extérieur ≥ seuil réglable + 1 °C (6 °C par défaut), garde-fou froid
+ * appliqué toutes saisons, pas seulement en hiver.
  * Nuit (22 h-6 h) bloquante seulement en hiver (Saison 1) ou si
  * l'extérieur est trop froid (sous le seuil) ; en été (Saison 0)
  * et en intersaison (Saison 2) douce, une fenêtre nocturne bornée
@@ -23,7 +24,15 @@
  * fenêtre de 4 h écoulée.
  * Après toute sortie : pause 1 h, puis nouvelle vérification
  * complète sur mesures fraîches avant reprise éventuelle.
+ * Mode 3 conseillé seulement si ΔHA > 2,5 g/m³ par défaut, bénéfice
+ * non validé au volume actuel, étiqueté comme tel.
  */
+/**
+ * Identifiant de la logique de règle, à changer à chaque modification
+ * de logique même à seuils égaux : il entre dans l'empreinte journalisée.
+ */
+export const MODE2_RULE_LOGIC_ID =
+  'mode2-logic-2027-01-02:garde-froid-toutes-saisons+sortie-deltaha-apres-1h+mode3-deltaha-2.5-non-valide';
 import type { PreparedRow } from './quality';
 import { HISTORY_STATE_MAX_AGE_MS, isHistoryFresh } from './history-age';
 import {
