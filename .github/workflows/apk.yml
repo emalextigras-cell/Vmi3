@@ -1,9 +1,10 @@
 name: Construire l'APK Android
 
+# Déclenchement manuel seul (décision Alexis, 2 janvier 2027) : publier
+# un APK signé est une étape finale explicite, jamais l'effet automatique
+# d'un push de code. Lancer depuis l'onglet Actions, sur main, seulement
+# sur décision de publication.
 on:
-  push:
-    branches: [main]
-    paths-ignore: ['docs/**', '**/*.md']
   workflow_dispatch:
 
 # Écriture nécessaire uniquement pour publier la Release GitHub.

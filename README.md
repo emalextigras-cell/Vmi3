@@ -86,23 +86,25 @@ Android **debug** de contrôle via `setup-gradle` épinglé par SHA,
 sans `gradle-wrapper.jar` dans le dépôt) et déploiement GitHub Pages
 (https://emalextigras-cell.github.io/Vmi3/) après typecheck, lint,
 tests avec couverture et build. L'APK debug de CI n'est ni l'APK
-release signé avec la clé fixe, ni un artefact publié, ni une Release :
-aucun workflow présent ici ne signe en release ni ne publie de Release.
-La chaîne release signée reste une proposition
-(`docs/workflow-apk-github-actions.md`), et la procédure APK réelle doit
-être vérifiée avant d'être décrite comme automatisée.
+release signé avec la clé fixe, ni un artefact publié, ni une Release.
+La chaîne release signée existe (`.github/workflows/apk.yml`) mais en
+déclenchement manuel seul (`workflow_dispatch`, décision du 2 janvier
+2027) : aucun push de code ne construit, ne signe ni ne publie d'APK.
+Publier reste une étape finale explicite, lancée à la main depuis
+l'onglet Actions sur `main` seulement sur décision de publication.
 
 ## Mise à jour intégrée (Android)
 
 L'application sait vérifier une Release GitHub si elle existe ; sa
-publication reste manuelle et sur décision, aucun push ne la publie
-automatiquement dans les workflows présents ici. Côté application,
+publication reste manuelle et sur décision : le workflow APK
+(`.github/workflows/apk.yml`) ne se déclenche qu'à la main
+(`workflow_dispatch`), aucun push ne la publie automatiquement.
+Côté application,
 `src/domain/update.ts` compare le versionCode installé à la dernière
 Release (`/releases/latest` de l'API GitHub, dépôt public, aucun secret)
 et signale une mise à jour disponible avec son lien de téléchargement,
 ses notes et sa date ; hors-ligne ou sans Release publiée, la
-vérification échoue proprement sans bloquer l'application. La procédure APK
-réelle reste à vérifier avant publication.
+vérification échoue proprement sans bloquer l'application.
 
 ## Limites connues
 
