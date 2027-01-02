@@ -7,12 +7,58 @@ name: Construire l'APK Android
 on:
   workflow_dispatch:
 
-# Écriture nécessaire uniquement pour publier la Release GitHub.
+# Lecture seule par défaut. L'écriture n'existe que dans le job de
+# publication, après les contrôles (suites audit du 2 janvier 2027,
+# préparées en local, à pousser sur décision).
 permissions:
-  contents: write
+  contents: read
 
 jobs:
+  # Contrôles complets avant toute publication : mêmes portes que la CI
+  # (couverture, audit npm des dépendances livrées, lint Android), pour
+  # qu'une Release ne parte jamais sans elles. Aucun secret, aucun jeton
+  # conservé dans la copie du dépôt.
+  controles:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 22
+          cache: npm
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
+        with:
+          distribution: temurin
+          java-version: 21
+      - uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
+        with:
+          gradle-version: '8.14.9'
+          cache-provider: basic
+      - name: Installer les dépendances
+        run: |
+          node scripts/verify-vendor.mjs
+          npm ci
+      - name: Contrôles, couverture et audit des dépendances livrées
+        run: |
+          npm run typecheck
+          npm run lint
+          npm run test:coverage
+          npm audit --omit=dev --audit-level=high
+          npm run build
+      - name: Synchroniser Capacitor et lint Android
+        run: |
+          npx cap sync android
+          cd android
+          gradle :app:testDebugUnitTest :app:lintDebug
+  # Construction signée et publication, seulement si les contrôles sont
+  # verts. Seul job avec écriture, jeton non conservé pendant npm ci.
   apk:
+    needs: controles
+    if: github.ref == 'refs/heads/main'
+    permissions:
+      contents: write
     runs-on: ubuntu-latest
     env:
       VERSION_CODE: ${{ github.run_number }}
@@ -25,6 +71,8 @@ jobs:
           echo "versionCode prévu : $version_code"
           test "$version_code" -gt 159
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 22
